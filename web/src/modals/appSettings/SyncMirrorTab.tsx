@@ -14,6 +14,15 @@ import { foreignBearerFor, isForeignUrl, serverCall, serverOrigin } from "../../
 import { DesktopSharingPanel } from "../DesktopSharingPanel";
 import type { ShowItemFn } from "./types";
 
+export type SyncModeChoice = "device" | "server" | "cloud";
+
+export function deriveSyncMode(activeUrl: string, relayEnabled: boolean): SyncModeChoice {
+  const url = (activeUrl || "").trim();
+  if (relayEnabled || /^relay:\/\//i.test(url)) return "cloud";
+  if (isLocalVaultUrl(url)) return "device";
+  return "server";
+}
+
 export interface SyncMirrorTabProps {
   activeUrl: string;
   connected: boolean;
@@ -41,6 +50,7 @@ export interface SyncMirrorTabProps {
 export function SyncMirrorTab(props: SyncMirrorTabProps) {
   const [uidCopied, setUidCopied] = createSignal(false);
   const [relayStatus, setRelayStatus] = createSignal<RelaySyncStatus | null>(null);
+  const [modeOverride, setModeOverride] = createSignal<SyncModeChoice | null>(null);
   const [relayFormOpen, setRelayFormOpen] = createSignal(false);
   const [relayMode, setRelayMode] = createSignal<"create" | "join">("create");
   const [relayUrl, setRelayUrl] = createSignal("http://127.0.0.1:7332");
@@ -55,6 +65,10 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
   const [relayRegister, setRelayRegister] = createSignal(false);
   const [relayBusy, setRelayBusy] = createSignal(false);
   const [relayError, setRelayError] = createSignal("");
+
+  const activeSyncMode = (): SyncModeChoice =>
+    deriveSyncMode(props.activeUrl, Boolean(relayStatus()?.enabled));
+  const selectedSyncMode = (): SyncModeChoice => modeOverride() ?? activeSyncMode();
 
   const activeMirrorDir = () => (parseFlatDcf(props.workspace?.settings_dcf || "").mirror_dir ?? "").trim();
   const activeMirrorGitAuto = () =>
@@ -234,75 +248,169 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
     void refreshRelayStatus();
   });
 
+  const canUseCloudRelay = () => Boolean((props.connected && props.onConnectRelay) || props.onOpenDirectRelay);
+
+  const SYNC_MODES: { id: SyncModeChoice; title: string; subtitle: string }[] = [
+    {
+      id: "device",
+      title: "This Device",
+      subtitle: "Private notes stored locally on this computer.",
+    },
+    {
+      id: "server",
+      title: "Self-Hosted Server",
+      subtitle: "Sync across devices using your own computer or server.",
+    },
+    {
+      id: "cloud",
+      title: "Encrypted Cloud Relay",
+      subtitle: "End-to-end encrypted sync with no server to maintain.",
+    },
+  ];
+
   return (
     <>
-      <Show when={!isLocalVaultUrl(props.activeUrl) && props.showItem("sync", "desktop sharing network lan tailscale local server")}>
-        <DesktopSharingPanel />
+      <Show when={props.showItem("sync", "sync mode this device self hosted server encrypted cloud relay desktop sharing network lan tailscale")}>
+        <div class="field" style="margin-top: 6px">
+          <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+            <span>Sync Mode</span>
+            <span class="muted" style="font-size: 11px; font-weight: 400">
+              Active:{" "}
+              {activeSyncMode() === "cloud"
+                ? "Encrypted Cloud Relay"
+                : activeSyncMode() === "server"
+                  ? "Self-Hosted Server"
+                  : "This Device"}
+            </span>
+          </label>
+          <div class="sync-mode-grid" role="radiogroup" aria-label="Sync mode">
+            <For each={SYNC_MODES}>
+              {(mode) => {
+                const isSelected = () => selectedSyncMode() === mode.id;
+                const isActive = () => activeSyncMode() === mode.id;
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected() ? "true" : "false"}
+                    class={`sync-mode-card ${isSelected() ? "selected" : ""}`}
+                    data-sync-mode={mode.id}
+                    onClick={() => {
+                      setModeOverride(mode.id);
+                      if (mode.id === "cloud" && !relayStatus()?.enabled) {
+                        setRelayFormOpen(true);
+                      }
+                    }}
+                  >
+                    <div class="sync-mode-card-head">
+                      <strong>{mode.title}</strong>
+                      <Show when={isActive()}>
+                        <span class="subtle-tag">Active</span>
+                      </Show>
+                    </div>
+                    <span class="muted sync-mode-card-desc">{mode.subtitle}</span>
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+        </div>
       </Show>
 
-      <Show when={((props.connected && props.onConnectRelay) || props.onOpenDirectRelay) && props.showItem("sync", "relay e2ee cloud zero knowledge encrypted sync devices")}>
-        <details class="field" style="margin-top: 10px" open={Boolean(relayStatus()?.enabled)}>
-          <summary
-            style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 500; list-style: none"
-          >
-            <span>Advanced: Zero-Knowledge E2EE Relay</span>
-            <span class="muted" style="font-size: 11px; font-weight: 400">
-              {relayStatus()?.enabled
-                ? `${props.activeUrl.startsWith("relay://") ? "Direct Offline-First" : "Active"} · Device #${relayStatus()!.device_id}`
-                : "Optional"}
-            </span>
-          </summary>
-          <div style="margin-top: 8px">
+      <Show when={selectedSyncMode() === "device" && props.showItem("sync", "this device local offline private")}>
+        <div
+          class="field"
+          style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg)"
+        >
+          <strong style="font-size: 12.5px">Stored on This Device</strong>
+          <div class="muted" style="font-size: 11.5px; margin-top: 3px; line-height: 1.45">
+            {activeSyncMode() === "device"
+              ? "Your current vault stays completely local on this device with no cloud account or network sharing required."
+              : "To keep notes only on this device, switch to a local vault in the Vault Switcher or disconnect active sync."}
+          </div>
+        </div>
+      </Show>
+
+      <Show when={selectedSyncMode() === "server" && props.showItem("sync", "desktop sharing network lan tailscale local server self hosted")}>
+        <Show
+          when={!isLocalVaultUrl(props.activeUrl)}
+          fallback={
+            <div
+              class="field"
+              style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg)"
+            >
+              <strong style="font-size: 12.5px">Self-Hosted Server</strong>
+              <div class="muted" style="font-size: 11.5px; margin-top: 3px; line-height: 1.45">
+                You are currently viewing a local-only vault. Connect to your desktop app or self-hosted Trackr server under{" "}
+                <strong>Vaults &amp; Servers</strong> to sync across devices.
+              </div>
+            </div>
+          }
+        >
+          <DesktopSharingPanel />
+        </Show>
+      </Show>
+
+      <Show when={selectedSyncMode() === "cloud" && canUseCloudRelay() && props.showItem("sync", "relay e2ee cloud encrypted sync passphrase devices")}>
+        <div
+          class="field"
+          style="margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg)"
+        >
+          <div class="row" style="justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">
+            <div>
+              <strong style="font-size: 12.5px">End-to-end encrypted sync</strong>
+              <div class="muted" style="font-size: 11.5px; margin-top: 2px">
+                Your notes are encrypted on your device before syncing — only people with your sync passphrase can read them.
+              </div>
+            </div>
+            <Show when={relayStatus()?.enabled}>
+              <span class="subtle-tag">
+                Active · Device #{relayStatus()!.device_id}
+              </span>
+            </Show>
+          </div>
+
+          <div style="margin-top: 10px">
             <Show
               when={relayStatus()?.enabled}
               fallback={
                 <div>
-                  <div class="row" style="gap: 6px; align-items: center; flex-wrap: wrap">
-                    <button
-                      type="button"
-                      class="btn compact"
-                      onClick={() => {
-                        setRelayError("");
-                        setRelayFormOpen((v) => !v);
-                      }}
-                    >
-                      {relayFormOpen() ? "Cancel" : "Set up E2EE Relay Sync…"}
-                    </button>
-                    <span class="muted" style="font-size: 11px">
-                      Zero-knowledge AES-256-GCM sync — no Tailscale required
-                    </span>
-                  </div>
-                  <Show when={relayFormOpen()}>
-                    <div
-                      style="margin-top: 8px; padding: 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg); display: flex; flex-direction: column; gap: 7px"
-                    >
+                  <Show
+                    when={relayFormOpen()}
+                    fallback={
+                      <button
+                        type="button"
+                        class="btn compact primary"
+                        onClick={() => {
+                          setRelayError("");
+                          setRelayFormOpen(true);
+                        }}
+                      >
+                        Set up end-to-end encrypted sync…
+                      </button>
+                    }
+                  >
+                    <div style="display: flex; flex-direction: column; gap: 8px">
                       <div class="row" style="gap: 6px">
                         <button
                           type="button"
                           class={`btn compact ${relayMode() === "create" ? "primary" : ""}`}
                           onClick={() => setRelayMode("create")}
                         >
-                          Create encrypted vault
+                          Create synced vault
                         </button>
                         <button
                           type="button"
                           class={`btn compact ${relayMode() === "join" ? "primary" : ""}`}
                           onClick={() => setRelayMode("join")}
                         >
-                          Join existing Vault UID
+                          Join existing vault
                         </button>
                       </div>
-                      <input
-                        type="text"
-                        placeholder="Relay URL (e.g. https://sync.yourdomain.com or http://127.0.0.1:7332)"
-                        value={relayUrl()}
-                        onInput={(e) => setRelayUrl(e.currentTarget.value)}
-                        style="font-family: var(--font-mono); font-size: 12px"
-                      />
                       <div class="row" style="gap: 6px">
                         <input
                           type="email"
-                          placeholder="Relay account email"
+                          placeholder="Account email"
                           value={relayEmail()}
                           onInput={(e) => setRelayEmail(e.currentTarget.value)}
                           style="flex: 1; font-size: 12px"
@@ -317,27 +425,20 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                       </div>
                       <input
                         type="password"
-                        placeholder="Vault Encryption Passphrase (never leaves your device)"
+                        placeholder="Sync passphrase (never leaves this device)"
                         value={relayPassphrase()}
                         onInput={(e) => setRelayPassphrase(e.currentTarget.value)}
                         style="font-size: 12px"
                       />
                       <input
                         type="text"
-                        placeholder="Device name (optional, e.g. Arch Desktop or MacBook)"
+                        placeholder="Device name (optional, e.g. Work Laptop or Desktop)"
                         value={relayDeviceName()}
                         onInput={(e) => setRelayDeviceName(e.currentTarget.value)}
                         style="font-size: 12px"
                       />
                       <Show when={relayMode() === "join"}>
-                        <div class="row" style="gap: 6px; align-items: center">
-                          <input
-                            type="text"
-                            placeholder="Vault UID to join (or click Load vaults)"
-                            value={relayVaultUid()}
-                            onInput={(e) => setRelayVaultUid(e.currentTarget.value)}
-                            style="flex: 1; font-family: var(--font-mono); font-size: 12px"
-                          />
+                        <div class="row" style="gap: 6px; align-items: center; flex-wrap: wrap">
                           <Show when={props.onListRelayVaults || props.onOpenDirectRelay}>
                             <button
                               type="button"
@@ -372,9 +473,12 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                                 })();
                               }}
                             >
-                              Load vaults
+                              Find my vaults
                             </button>
                           </Show>
+                          <span class="muted" style="font-size: 11px">
+                            Sign in above to pick an existing vault to sync with.
+                          </span>
                         </div>
                         <Show when={relayVaultList().length > 0}>
                           <div style="display: flex; flex-direction: column; gap: 4px">
@@ -399,6 +503,75 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                           </div>
                         </Show>
                       </Show>
+
+                      <details class="sync-advanced-disclosure">
+                        <summary>Advanced</summary>
+                        <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 6px">
+                          <label style="font-size: 11px; margin: 0">
+                            <span class="muted">Relay URL</span>
+                            <input
+                              type="text"
+                              placeholder="https://sync.yourdomain.com or http://127.0.0.1:7332"
+                              value={relayUrl()}
+                              onInput={(e) => setRelayUrl(e.currentTarget.value)}
+                              style="font-family: var(--font-mono); font-size: 11.5px; margin-top: 3px"
+                            />
+                          </label>
+                          <Show when={relayMode() === "join"}>
+                            <label style="font-size: 11px; margin: 0">
+                              <span class="muted">Vault UID (manual override)</span>
+                              <input
+                                type="text"
+                                placeholder="Paste Vault UID"
+                                value={relayVaultUid()}
+                                onInput={(e) => setRelayVaultUid(e.currentTarget.value)}
+                                style="font-family: var(--font-mono); font-size: 11.5px; margin-top: 3px"
+                              />
+                            </label>
+                          </Show>
+                          <div class="muted" style="font-size: 11px; line-height: 1.4">
+                            Cipher details: client-side AES-256-GCM encryption derived from your sync passphrase.
+                          </div>
+                          <Show when={props.connected && props.onOpenDirectRelay}>
+                            <div>
+                              <button
+                                type="button"
+                                class="btn compact"
+                                title="Sync directly in this browser using local browser storage without a desktop server"
+                                disabled={relayBusy()}
+                                onClick={() => {
+                                  void (async () => {
+                                    setRelayBusy(true);
+                                    setRelayError("");
+                                    try {
+                                      await props.onOpenDirectRelay!({
+                                        relay_url: relayUrl().trim(),
+                                        email: relayEmail().trim(),
+                                        password: relayPassword(),
+                                        passphrase: relayPassphrase(),
+                                        mode: relayMode(),
+                                        vault_uid: relayMode() === "join" ? relayVaultUid().trim() : undefined,
+                                        device_name: relayDeviceName().trim() || undefined,
+                                        register: relayRegister(),
+                                      });
+                                      setRelayPassword("");
+                                      setRelayPassphrase("");
+                                      setRelayFormOpen(false);
+                                    } catch (e) {
+                                      setRelayError(e instanceof Error ? e.message : String(e));
+                                    } finally {
+                                      setRelayBusy(false);
+                                    }
+                                  })();
+                                }}
+                              >
+                                {relayBusy() ? "Opening…" : "Open direct in browser (offline)"}
+                              </button>
+                            </div>
+                          </Show>
+                        </div>
+                      </details>
+
                       <div class="row" style="justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap">
                         <label style="display: flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 400; margin: 0">
                           <input
@@ -406,14 +579,13 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                             checked={relayRegister()}
                             onChange={(e) => setRelayRegister(e.currentTarget.checked)}
                           />
-                          Create new Relay account
+                          Create new sync account
                         </label>
                         <div class="row" style="gap: 6px; flex-wrap: wrap">
-                          <Show when={props.onOpenDirectRelay}>
+                          <Show when={!props.connected && props.onOpenDirectRelay}>
                             <button
                               type="button"
-                              class={`btn compact ${!props.connected ? "primary" : ""}`}
-                              title="Open & sync directly in this browser/phone with IndexedDB (no desktop server needed)"
+                              class="btn compact primary"
                               disabled={relayBusy()}
                               onClick={() => {
                                 void (async () => {
@@ -441,7 +613,7 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                                 })();
                               }}
                             >
-                              {relayBusy() ? "Opening…" : "Open Direct (Mobile/Offline)"}
+                              {relayBusy() ? "Connecting…" : relayMode() === "join" ? "Join encrypted vault" : "Enable encrypted sync"}
                             </button>
                           </Show>
                           <Show when={props.connected && props.onConnectRelay}>
@@ -476,7 +648,7 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                                 })();
                               }}
                             >
-                              {relayBusy() ? "Encrypting & connecting…" : relayMode() === "join" ? "Join on Server" : "Enable on Server"}
+                              {relayBusy() ? "Encrypting & connecting…" : relayMode() === "join" ? "Join encrypted vault" : "Enable encrypted sync"}
                             </button>
                           </Show>
                         </div>
@@ -491,31 +663,17 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                 </div>
               }
             >
-              <div
-                style="padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--subtle-bg); display: flex; flex-direction: column; gap: 6px"
-              >
+              <div style="display: flex; flex-direction: column; gap: 8px">
                 <div class="row" style="justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap">
-                  <div style="font-size: 11.5px; display: flex; flex-direction: column; gap: 2px">
-                    <div>
-                      <strong>Relay:</strong>{" "}
-                      <code style="font-size: 11px">{relayStatus()!.relay_url}</code>
-                    </div>
-                    <div>
-                      <strong>Vault UID:</strong>{" "}
-                      <code style="font-size: 11px">{relayStatus()!.vault_uid}</code>
-                    </div>
+                  <div class="muted" style="font-size: 11.5px">
+                    {relayStatus()!.pending === 0
+                      ? "All changes synced"
+                      : `${relayStatus()!.pending} pending change${relayStatus()!.pending === 1 ? "" : "s"}`}
                   </div>
-                  <div class="row" style="gap: 6px">
+                  <div class="row" style="gap: 6px; flex-wrap: wrap">
                     <button
                       type="button"
-                      class="btn compact"
-                      onClick={() => copyRelayUid(relayStatus()!.vault_uid)}
-                    >
-                      {uidCopied() ? "Copied UID" : "Copy UID"}
-                    </button>
-                    <button
-                      type="button"
-                      class="btn compact"
+                      class="btn compact primary"
                       disabled={relayBusy()}
                       onClick={() => {
                         void (async () => {
@@ -531,27 +689,6 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                     >
                       {relayBusy() ? "Syncing…" : "Sync now"}
                     </button>
-                    <Show when={props.onCompactRelay}>
-                      <button
-                        type="button"
-                        class="btn compact"
-                        title="Upload an encrypted checkpoint snapshot and prune older deltas to save space"
-                        disabled={relayBusy()}
-                        onClick={() => {
-                          void (async () => {
-                            setRelayBusy(true);
-                            try {
-                              await props.onCompactRelay?.();
-                              await refreshRelayStatus();
-                            } finally {
-                              setRelayBusy(false);
-                            }
-                          })();
-                        }}
-                      >
-                        Compact
-                      </button>
-                    </Show>
                     <Show when={props.onListRelayDevices}>
                       <button
                         type="button"
@@ -589,7 +726,7 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                   </div>
                 </div>
                 <Show when={relayDevicesOpen()}>
-                  <div style="display: flex; flex-direction: column; gap: 4px; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--border)">
+                  <div style="display: flex; flex-direction: column; gap: 4px; padding-top: 6px; border-top: 1px solid var(--border)">
                     <For each={relayDevices()}>
                       {(dev) => (
                         <div class="row" style="justify-content: space-between; align-items: center; font-size: 11px">
@@ -616,111 +753,172 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                     </For>
                   </div>
                 </Show>
-                <div class="muted" style="font-size: 11px">
-                  Seq #{relayStatus()!.pulled_seq} · {relayStatus()!.pending} pending change
-                  {relayStatus()!.pending === 1 ? "" : "s"}
-                </div>
                 <Show when={relayStatus()!.last_error}>
                   <div class="login-error" style="font-size: 11px">
                     {relayStatus()!.last_error}
                   </div>
                 </Show>
+                <details class="sync-advanced-disclosure">
+                  <summary>Advanced</summary>
+                  <div style="display: flex; flex-direction: column; gap: 6px; margin-top: 6px; font-size: 11.5px">
+                    <div>
+                      <span class="muted">Relay URL:</span>{" "}
+                      <code style="font-size: 11px">{relayStatus()!.relay_url}</code>
+                    </div>
+                    <div class="row" style="align-items: center; gap: 6px; flex-wrap: wrap">
+                      <span>
+                        <span class="muted">Vault UID:</span>{" "}
+                        <code style="font-size: 11px">{relayStatus()!.vault_uid}</code>
+                      </span>
+                      <button
+                        type="button"
+                        class="btn compact"
+                        onClick={() => copyRelayUid(relayStatus()!.vault_uid)}
+                      >
+                        {uidCopied() ? "Copied UID" : "Copy UID"}
+                      </button>
+                    </div>
+                    <div class="muted" style="font-size: 11px">
+                      Cipher: AES-256-GCM · Seq #{relayStatus()!.pulled_seq}
+                    </div>
+                    <Show when={props.onCompactRelay}>
+                      <div>
+                        <button
+                          type="button"
+                          class="btn compact"
+                          title="Upload an encrypted checkpoint snapshot and prune older deltas to save space"
+                          disabled={relayBusy()}
+                          onClick={() => {
+                            void (async () => {
+                              setRelayBusy(true);
+                              try {
+                                await props.onCompactRelay?.();
+                                await refreshRelayStatus();
+                              } finally {
+                                setRelayBusy(false);
+                              }
+                            })();
+                          }}
+                        >
+                          Compact history
+                        </button>
+                      </div>
+                    </Show>
+                  </div>
+                </details>
               </div>
             </Show>
           </div>
-        </details>
+        </div>
       </Show>
 
-      <Show when={props.connected && props.workspace && props.onSetMirrorDir && props.showItem("sync", "live folder mirror markdown git auto commit browse")}>
-        <div
-          ref={mirrorFieldRef}
-          class={props.focusMirror ? "field settings-mirror-highlight" : "field"}
-          style="margin-top: 10px"
+      <Show when={props.connected && props.workspace && props.onSetMirrorDir && props.showItem("sync", "live folder mirror markdown git auto commit browse advanced sync options")}>
+        <details
+          class="field sync-advanced-section"
+          style="margin-top: 12px"
+          open={Boolean(props.focusMirror || activeMirrorDir())}
         >
-          <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
-            <span>Live Folder Mirror</span>
+          <summary
+            style="cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 500; list-style: none"
+          >
+            <span>Advanced Sync Options</span>
             <span
               class={effectiveMirrorError() ? "login-error" : "muted"}
-              style="font-size: 11px; font-weight: 500"
+              style="font-size: 11px; font-weight: 400"
             >
-              {mirrorStatusLabel()}
+              Folder Mirror: {mirrorStatusLabel()}
             </span>
-          </label>
-          <div class="row" style="gap: 6px; align-items: center">
-            <input
-              ref={mirrorInputRef}
-              type="text"
-              placeholder="~/Notes/Personal"
-              value={mirrorDraft()}
-              onInput={(e) => {
-                setMirrorDraft(e.currentTarget.value);
-                if (mirrorPickError()) setMirrorPickError("");
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  props.onSetMirrorDir?.(mirrorDraft());
-                }
-              }}
-              style="flex: 1; font-family: var(--font-mono); font-size: 12px"
-            />
-            <Show when={canBrowseMirrorFolder()}>
-              <button
-                type="button"
-                class="btn compact"
-                disabled={pickingMirror()}
-                title="Choose a local folder using the native OS folder picker"
-                onClick={() => void pickMirrorFolder()}
+          </summary>
+          <div
+            ref={mirrorFieldRef}
+            class={props.focusMirror ? "settings-mirror-highlight" : ""}
+            style="margin-top: 8px"
+          >
+            <label style="display: flex; align-items: center; justify-content: space-between; gap: 8px">
+              <span>Live Folder Mirror</span>
+              <span
+                class={effectiveMirrorError() ? "login-error" : "muted"}
+                style="font-size: 11px; font-weight: 500"
               >
-                {pickingMirror() ? "Opening…" : "Browse…"}
-              </button>
-            </Show>
-            <button
-              type="button"
-              class="btn compact primary"
-              disabled={mirrorDraft().trim() === activeMirrorDir()}
-              onClick={() => props.onSetMirrorDir?.(mirrorDraft())}
-            >
-              {activeMirrorDir() ? "Save" : "Enable"}
-            </button>
-            <Show when={activeMirrorDir()}>
-              <button
-                type="button"
-                class="btn compact"
-                onClick={() => {
-                  setMirrorDraft("");
-                  props.onSetMirrorDir?.("");
-                }}
-              >
-                Disable
-              </button>
-            </Show>
-          </div>
-          <Show when={mirrorPickError()}>
-            <div class="login-error" style="font-size: 11px; margin-top: 6px">
-              {mirrorPickError()}
-            </div>
-          </Show>
-          <Show when={activeMirrorDir() && props.onSetMirrorGitAuto}>
-            <label style="display: flex; align-items: center; gap: 7px; margin-top: 6px; font-size: 12px; font-weight: 400; cursor: pointer">
-              <input
-                type="checkbox"
-                checked={activeMirrorGitAuto()}
-                onChange={(e) => props.onSetMirrorGitAuto?.(e.currentTarget.checked)}
-              />
-              <span>Auto-commit mirrored changes to Git (when folder has a <code>.git</code> repo)</span>
+                {mirrorStatusLabel()}
+              </span>
             </label>
-          </Show>
-          <Show when={effectiveMirrorError()}>
-            <div class="login-error" style="font-size: 11px; margin-top: 6px">
-              Mirror sync error: {effectiveMirrorError()}
+            <div class="row" style="gap: 6px; align-items: center">
+              <input
+                ref={mirrorInputRef}
+                type="text"
+                placeholder="~/Notes/Personal"
+                value={mirrorDraft()}
+                onInput={(e) => {
+                  setMirrorDraft(e.currentTarget.value);
+                  if (mirrorPickError()) setMirrorPickError("");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    props.onSetMirrorDir?.(mirrorDraft());
+                  }
+                }}
+                style="flex: 1; font-family: var(--font-mono); font-size: 12px"
+              />
+              <Show when={canBrowseMirrorFolder()}>
+                <button
+                  type="button"
+                  class="btn compact"
+                  disabled={pickingMirror()}
+                  title="Choose a local folder using the native OS folder picker"
+                  onClick={() => void pickMirrorFolder()}
+                >
+                  {pickingMirror() ? "Opening…" : "Browse…"}
+                </button>
+              </Show>
+              <button
+                type="button"
+                class="btn compact primary"
+                disabled={mirrorDraft().trim() === activeMirrorDir()}
+                onClick={() => props.onSetMirrorDir?.(mirrorDraft())}
+              >
+                {activeMirrorDir() ? "Save" : "Enable"}
+              </button>
+              <Show when={activeMirrorDir()}>
+                <button
+                  type="button"
+                  class="btn compact"
+                  onClick={() => {
+                    setMirrorDraft("");
+                    props.onSetMirrorDir?.("");
+                  }}
+                >
+                  Disable
+                </button>
+              </Show>
             </div>
-          </Show>
-          <div class="muted" style="font-size: 11px; margin-top: 4px; line-height: 1.4">
-            Mirrors this vault live on the server as clean <code>.md</code>, <code>.collection.dcf</code>,{" "}
-            <code>.canvas</code>, and <code>assets/</code> files. Ready for Git or any Markdown editor.
+            <Show when={mirrorPickError()}>
+              <div class="login-error" style="font-size: 11px; margin-top: 6px">
+                {mirrorPickError()}
+              </div>
+            </Show>
+            <Show when={activeMirrorDir() && props.onSetMirrorGitAuto}>
+              <label style="display: flex; align-items: center; gap: 7px; margin-top: 6px; font-size: 12px; font-weight: 400; cursor: pointer">
+                <input
+                  type="checkbox"
+                  checked={activeMirrorGitAuto()}
+                  onChange={(e) => props.onSetMirrorGitAuto?.(e.currentTarget.checked)}
+                />
+                <span>Auto-commit mirrored changes to Git (when folder has a <code>.git</code> repo)</span>
+              </label>
+            </Show>
+            <Show when={effectiveMirrorError()}>
+              <div class="login-error" style="font-size: 11px; margin-top: 6px">
+                Mirror sync error: {effectiveMirrorError()}
+              </div>
+            </Show>
+            <div class="muted" style="font-size: 11px; margin-top: 4px; line-height: 1.4">
+              Mirrors this vault live on disk as clean <code>.md</code>, <code>.collection.dcf</code>,{" "}
+              <code>.canvas</code>, and <code>assets/</code> files. Ready for Git or any Markdown editor.
+            </div>
           </div>
-        </div>
+        </details>
       </Show>
     </>
   );

@@ -29,6 +29,7 @@ import {
   IconTrash,
 } from "./Icons";
 import { useTheme } from "./theme";
+import { confirmDiscardChanges } from "./studioGuard";
 import {
   formatModelDisplayName,
   isValidModelName,
@@ -123,7 +124,7 @@ const FIELD_TYPES: { type: ModelFieldType; label: string; dcfHint: string }[] = 
   { type: "relation", label: "Relation", dcfHint: "i64" },
   { type: "formula", label: "Formula", dcfHint: "@formula(...)" },
   { type: "rollup", label: "Rollup", dcfHint: "@rollup(...)" },
-  { type: "dcf", label: "DCF Data", dcfHint: "dcf" },
+  { type: "dcf", label: "Structured Data (DCF)", dcfHint: "dcf" },
 ];
 
 const MODEL_PRESETS: {
@@ -1087,6 +1088,7 @@ export function ModelEditorModal({
   const [quickTypePinned, setQuickTypePinned] = useState(false);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [savedSnapshot, setSavedSnapshot] = useState("");
   const [copiedNotice, setCopiedNotice] = useState(false);
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initKeyRef = useRef<string>("");
@@ -1095,6 +1097,35 @@ export function ModelEditorModal({
   initialRef.current = initial;
   const initialFormRef = useRef(initialForm);
   initialFormRef.current = initialForm;
+  const isDirtyRef = useRef(false);
+  const savingRef = useRef(false);
+  savingRef.current = saving;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const currentSnapshot = useMemo(() => {
+    if (!visible) return "";
+    const effectiveDcf = tab === "dcf" ? rawDcf : buildModelDcfSchema(extendBase, fields);
+    const emptyFieldCount =
+      tab === "visual" ? fields.filter((f) => !f.name.trim()).length : 0;
+    return JSON.stringify({
+      name: name.trim(),
+      extendBase,
+      dcf: effectiveDcf,
+      emptyFieldCount,
+      quickName: quickName.trim(),
+    });
+  }, [visible, tab, rawDcf, extendBase, fields, name, quickName]);
+  const isDirty = Boolean(savedSnapshot) && currentSnapshot !== savedSnapshot;
+  isDirtyRef.current = isDirty;
+
+  const handleAttemptClose = () => {
+    confirmDiscardChanges(
+      isDirtyRef.current && !savingRef.current,
+      () => onCloseRef.current(),
+      "this model",
+    );
+  };
 
   useEffect(
     () => () => {
@@ -1105,13 +1136,20 @@ export function ModelEditorModal({
 
   useEffect(() => {
     if (!inline || !visible || !onRegisterBackHandler) return;
-    onRegisterBackHandler(() => false);
+    onRegisterBackHandler(() => {
+      if (isDirtyRef.current && !savingRef.current) {
+        confirmDiscardChanges(true, () => onCloseRef.current(), "this model");
+        return true;
+      }
+      return false;
+    });
     return () => onRegisterBackHandler(null);
   }, [inline, visible, onRegisterBackHandler]);
 
   useEffect(() => {
     if (!visible) {
       initKeyRef.current = "";
+      setSavedSnapshot("");
       return;
     }
     const nextKey = initial?.id !== undefined ? `edit:${initial.id}` : `new:${initialName ?? ""}`;
@@ -1121,6 +1159,7 @@ export function ModelEditorModal({
     const curInitial = initialRef.current;
     const curForm = initialFormRef.current;
 
+    const initModelName = curInitial?.name ?? initialName ?? "";
     setTab("visual");
     setError("");
     setSaving(false);
@@ -1128,14 +1167,18 @@ export function ModelEditorModal({
     setQuickName("");
     setQuickType("text");
     setQuickTypePinned(false);
-    setName(curInitial?.name ?? initialName ?? "");
+    setName(initModelName);
     const origMap = new Map<string, string>();
+    let initExtendBase = "";
+    let initFields: BuilderField[] = [];
     if (curInitial?.schema_dcf) {
       const parsed = parseModelDcfSchema(curInitial.schema_dcf);
       const loadedFields =
         parsed.fields.length > 0 || !curForm || curForm.fields.length === 0
           ? parsed.fields
           : formFieldsToBuilder(curForm);
+      initExtendBase = parsed.extendBase;
+      initFields = loadedFields;
       setExtendBase(parsed.extendBase);
       setFields(loadedFields);
       for (const f of loadedFields) {
@@ -1144,6 +1187,8 @@ export function ModelEditorModal({
       setRawDcf(curInitial.schema_dcf);
     } else if (curForm && curForm.fields.length > 0) {
       const flds = formFieldsToBuilder(curForm);
+      initExtendBase = "";
+      initFields = flds;
       setExtendBase("");
       setFields(flds);
       for (const f of flds) {
@@ -1156,6 +1201,15 @@ export function ModelEditorModal({
       setRawDcf("");
     }
     originalFieldNameByIdRef.current = origMap;
+    setSavedSnapshot(
+      JSON.stringify({
+        name: initModelName.trim(),
+        extendBase: initExtendBase,
+        dcf: buildModelDcfSchema(initExtendBase, initFields),
+        emptyFieldCount: initFields.filter((f) => !f.name.trim()).length,
+        quickName: "",
+      }),
+    );
   }, [visible, initial?.id, initialName]);
 
   const otherModels = useMemo(
@@ -1315,6 +1369,7 @@ export function ModelEditorModal({
         scope_node_id: null,
         ...(renames.length > 0 ? { renames } : {}),
       });
+      setSavedSnapshot(currentSnapshot);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       onClose();
     } catch (e) {
@@ -1369,7 +1424,13 @@ export function ModelEditorModal({
       <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom", "left", "right"]}>
         {/* Header */}
         <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-          <Pressable onPress={onClose} style={styles.headerBtn} hitSlop={8}>
+          <Pressable
+            onPress={handleAttemptClose}
+            style={styles.headerBtn}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Close Model Editor"
+          >
             <IconArrowLeft size={20} color={theme.textSoft} />
           </Pressable>
           <View style={styles.headerTitleWrap}>
@@ -1421,7 +1482,7 @@ export function ModelEditorModal({
             >
               <IconCode size={14} color={tab === "dcf" ? theme.accentText : theme.textSoft} />
               <Text style={[styles.segTxt, { color: tab === "dcf" ? theme.accentText : theme.textSoft }]}>
-                Raw DCF
+                Schema Code (DCF)
               </Text>
             </Pressable>
           </View>
@@ -2075,7 +2136,7 @@ export function ModelEditorModal({
               /* ================= RAW DCF TAB ================= */
               <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
                 <View style={styles.dcfHeader}>
-                  <Text style={[styles.label, { color: theme.textMuted }]}>DCF SCHEMA</Text>
+                  <Text style={[styles.label, { color: theme.textMuted }]}>SCHEMA DEFINITION (DCF)</Text>
                   <Pressable
                     style={[styles.choicePill, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}
                     onPress={() => void handleCopyDcf()}
@@ -2103,7 +2164,7 @@ export function ModelEditorModal({
                   placeholderTextColor={theme.textDim}
                 />
                 <Text style={[styles.hintTxt, { color: theme.textMuted, marginTop: 6 }]}>
-                  Switching back to Visual Builder parses this DCF into editable field cards automatically.
+                  Switching back to Visual Builder turns this schema text into editable field cards automatically.
                 </Text>
               </View>
             )}
@@ -2126,7 +2187,7 @@ export function ModelEditorModal({
   }
 
   return (
-    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={onClose}>
+    <Modal visible={visible} animationType="slide" presentationStyle="fullScreen" onRequestClose={handleAttemptClose}>
       {content}
     </Modal>
   );

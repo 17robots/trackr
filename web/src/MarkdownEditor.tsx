@@ -3412,6 +3412,8 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
             expanded={true}
             currentNode={props.currentNode}
             onSaveComments={props.onSaveComments}
+            askConfirm={props.askConfirm}
+            onToast={props.onToast}
           />
         </Loading>
       </Show>

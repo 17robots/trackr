@@ -300,6 +300,7 @@ pub fn relay_apply_remote_batch(
   defer { _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 0") catch {} }
   outcome := try merge_push_opts(eng, sender_device, plaintext_json, false, "", "", false)
   _ = try orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = 0")
+  invalidate_embedding_cache(eng.boot_nonce, 0)
 
   // Emit PulledEvent so any open browser/mobile tabs refresh live.
   ws_rows := list_workspaces(eng) catch []

@@ -2,6 +2,9 @@
 // vault owner's members list. Both only call the server's account routes
 // (/api/v1/users..., /api/v1/vaults/NAME/members...), signed in by cookie.
 
+import "../styles/02-vault-switcher.css";
+import "../styles/02-login-screen.css";
+import "../styles/07-modals.css";
 import "../styles/08-settings.css";
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { IconX } from "../Icons";
@@ -28,6 +31,29 @@ import {
 } from "./AccountSecurityTab";
 
 export type AccountsTab = "vaults" | "users" | "members" | "invites" | "teams" | "plans" | "enterprise" | "account";
+export type AccountsSection = "personal" | "admin";
+
+export function sectionForAccountsTab(tab: AccountsTab): AccountsSection {
+  return tab === "vaults" || tab === "users" || tab === "invites" || tab === "enterprise" ? "admin" : "personal";
+}
+
+export function isServerBillingEnabled(pd: PlansPayload | null): boolean {
+  return Boolean(
+    pd && (pd.stripe_billing || pd.stripe_checkout || pd.has_customer_portal || pd.enforce_plans || pd.enforce_plans_forced),
+  );
+}
+
+export function isServerEnterpriseEnabled(pd: PlansPayload | null): boolean {
+  return Boolean(
+    pd &&
+      (pd.stripe_billing ||
+        pd.stripe_checkout ||
+        pd.enforce_plans ||
+        pd.enforce_plans_forced ||
+        pd.enterprise_license?.active ||
+        pd.sso_only),
+  );
+}
 
 interface AdminAuthProvider {
   id: string;
@@ -74,6 +100,12 @@ export interface ServerAccountsModalProps {
   onClose: () => void;
   onSignedOut?: () => void;
   onOpenVault?: (vaultUrl: string) => void;
+  askConfirm?: (opts: {
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    danger?: boolean;
+  }) => Promise<boolean>;
 }
 
 type Member = VaultMemberRow;
@@ -89,13 +121,54 @@ const FLAGS: { key: UserFlag; label: string; title: string }[] = [
 
 export function ServerAccountsModal(props: ServerAccountsModalProps) {
   const canMembers = () => props.vault.name.length > 0;
-  const [tab, setTab] = createSignal<AccountsTab>(
-    (props.initialTab === "users" || props.initialTab === "invites" || props.initialTab === "vaults") && !props.isAdmin
-      ? canMembers()
-        ? "members"
-        : "account"
-      : props.initialTab,
+  const resolvedInitialTab: AccountsTab = (() => {
+    const req = props.initialTab ?? (canMembers() ? "members" : "account");
+    if (sectionForAccountsTab(req) === "admin" && !props.isAdmin) {
+      return canMembers() ? "members" : "account";
+    }
+    return req;
+  })();
+  const [tab, setTab] = createSignal<AccountsTab>(resolvedInitialTab);
+  const [section, setSection] = createSignal<AccountsSection>(
+    props.isAdmin ? sectionForAccountsTab(resolvedInitialTab) : "personal",
   );
+  const [lastPersonalTab, setLastPersonalTab] = createSignal<AccountsTab>(
+    sectionForAccountsTab(resolvedInitialTab) === "personal"
+      ? resolvedInitialTab
+      : canMembers()
+        ? "members"
+        : "account",
+  );
+  const [lastAdminTab, setLastAdminTab] = createSignal<AccountsTab>(
+    sectionForAccountsTab(resolvedInitialTab) === "admin" ? resolvedInitialTab : "vaults",
+  );
+
+  function selectTab(next: AccountsTab) {
+    const nextSec = sectionForAccountsTab(next);
+    if (nextSec === "admin" && !props.isAdmin) return;
+    setTab(next);
+    setSection(nextSec);
+    if (nextSec === "admin") setLastAdminTab(next);
+    else setLastPersonalTab(next);
+  }
+
+  function switchSection(next: AccountsSection) {
+    if (next === "admin" && !props.isAdmin) return;
+    setSection(next);
+    if (next === "admin") {
+      const target = lastAdminTab();
+      setTab(target === "enterprise" && !enterpriseEnabled() ? "vaults" : target);
+    } else {
+      const target = lastPersonalTab();
+      if (target === "plans" && !billingEnabled()) {
+        setTab(canMembers() ? "members" : "account");
+      } else if (target === "members" && !canMembers()) {
+        setTab("account");
+      } else {
+        setTab(target);
+      }
+    }
+  }
   const [userSearch, setUserSearch] = createSignal("");
   const [vaultSearch, setVaultSearch] = createSignal("");
   const [newVaultTitle, setNewVaultTitle] = createSignal("");
@@ -122,6 +195,8 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
   const [allowSignup, setAllowSignup] = createSignal(false);
   const [allowSignupForced, setAllowSignupForced] = createSignal(false);
   const [plansData, setPlansData] = createSignal<PlansPayload | null>(null);
+  const billingEnabled = () => isServerBillingEnabled(plansData());
+  const enterpriseEnabled = () => isServerEnterpriseEnabled(plansData());
   const [offboxBusy, setOffboxBusy] = createSignal(false);
   const [planSeatDraft, setPlanSeatDraft] = createSignal<Record<number, string>>({});
   const [inviteVault, setInviteVault] = createSignal("");
@@ -347,6 +422,11 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
       .then((r) => {
         setPlansData(r);
         if (!accountEmailTouched()) setAccountEmailDraft(r.account_plan?.billing_email ?? "");
+        if (tab() === "plans" && !isServerBillingEnabled(r)) {
+          selectTab(canMembers() ? "members" : "account");
+        } else if (tab() === "enterprise" && !isServerEnterpriseEnabled(r)) {
+          selectTab("vaults");
+        }
       })
       .catch(() => {});
 
@@ -424,8 +504,68 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
       }
     });
 
+  const isDirty = () =>
+    newVaultTitle().trim().length > 0 ||
+    renamingVaultName() !== null ||
+    Object.values(vaultMemberDraft()).some((d) => d.username.trim().length > 0) ||
+    newKeyName().trim().length > 0 ||
+    curPassword().length > 0 ||
+    nextPassword().length > 0 ||
+    accountEmailTouched() ||
+    newUser().trim().length > 0 ||
+    newPassword().length > 0 ||
+    (resetId() !== null && resetPassword().length > 0) ||
+    memberName().trim().length > 0 ||
+    (provFormOpen() &&
+      (provClientId().trim().length > 0 ||
+        provClientSecret().trim().length > 0 ||
+        provLabel().trim() !== "Trackr Account")) ||
+    Object.values(planSeatDraft()).some((v) => v.trim().length > 0);
+
+  let closingPrompt = false;
+  async function requestClose() {
+    if (closingPrompt) return;
+    if (isDirty() && props.askConfirm) {
+      closingPrompt = true;
+      try {
+        const ok = await props.askConfirm({
+          title: "Discard unsaved changes?",
+          message: "You have unsaved form edits in this dialog. Discard them and close?",
+          confirmLabel: "Discard",
+          danger: true,
+        });
+        if (!ok) return;
+      } finally {
+        closingPrompt = false;
+      }
+    }
+    props.onClose();
+  }
+
+  function handleEscape() {
+    if (confirmArchiveVault() !== null) {
+      setConfirmArchiveVault(null);
+      return;
+    }
+    if (renamingVaultName() !== null) {
+      setRenamingVaultName(null);
+      setRenameVaultTitle("");
+      return;
+    }
+    if (resetId() !== null) {
+      setResetId(null);
+      setResetPassword("");
+      return;
+    }
+    if (provFormOpen()) {
+      setProvFormOpen(false);
+      return;
+    }
+    void requestClose();
+  }
+
   let dialogRef: HTMLDivElement | undefined;
-  useDialogA11y(() => dialogRef);
+  useDialogA11y(() => dialogRef, { onEscape: handleEscape });
 
   onSettled(() => {
     void loadMe();
@@ -434,14 +574,6 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
     void loadVaults();
     void loadMembers();
     void loadPlans();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.preventDefault();
-      e.stopPropagation();
-      props.onClose();
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
   });
 
   const addUser = (e: Event) => {
@@ -620,78 +752,168 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
     });
 
   return (
-    <div class="modal-backdrop" {...backdropCloser(() => props.onClose())}>
+    <div class="modal-backdrop" {...backdropCloser(() => void requestClose())}>
       <div
         ref={dialogRef}
         class="modal accounts-modal admin-portal-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={props.isAdmin ? "Admin Portal" : "Accounts"}
+        aria-label={section() === "admin" && props.isAdmin ? "Server Admin" : "Account & Sharing"}
         style="max-width: 860px; width: min(860px, 95vw)"
         onClick={(e) => e.stopPropagation()}
       >
         <div class="modal-head">
           <div>
-            <h3>{props.isAdmin ? "Admin Portal" : "Accounts"}</h3>
+            <h3>{section() === "admin" && props.isAdmin ? "Server Admin" : "Account & Sharing"}</h3>
             <div class="muted" style="margin-top: 2px; font-size: 12px">
               {props.origin.replace(/^https?:\/\//, "")}
             </div>
           </div>
-          <button type="button" class="icon-btn" aria-label="Close" onClick={() => props.onClose()}><IconX size={14} /></button>
+          <div class="row" style="gap: 8px; align-items: center">
+            <Show when={props.isAdmin}>
+              <div class="segmented accounts-mode-switch" role="tablist" aria-label="Account and admin sections">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={section() === "personal" ? "true" : "false"}
+                  class={section() === "personal" ? "active" : ""}
+                  data-section="personal"
+                  onClick={() => switchSection("personal")}
+                >
+                  Account &amp; Sharing
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={section() === "admin" ? "true" : "false"}
+                  class={section() === "admin" ? "active" : ""}
+                  data-section="admin"
+                  onClick={() => switchSection("admin")}
+                >
+                  Server Admin
+                </button>
+              </div>
+            </Show>
+            <button type="button" class="icon-btn" aria-label="Close" onClick={() => void requestClose()}><IconX size={14} /></button>
+          </div>
         </div>
 
-        <Show when={props.isAdmin}>
+        <Show when={props.isAdmin && section() === "admin"}>
           <div class="admin-stats-strip">
-            <button type="button" class="admin-stat-card" onClick={() => setTab("vaults")}>
+            <button type="button" class="admin-stat-card" onClick={() => selectTab("vaults")}>
               <span class="admin-stat-num">{serverVaults().length}</span>
               <span class="admin-stat-label">Vaults</span>
             </button>
-            <button type="button" class="admin-stat-card" onClick={() => setTab("users")}>
+            <button type="button" class="admin-stat-card" onClick={() => selectTab("users")}>
               <span class="admin-stat-num">{users().length}</span>
               <span class="admin-stat-label">Users</span>
             </button>
-            <button type="button" class="admin-stat-card" onClick={() => setTab("invites")}>
+            <button type="button" class="admin-stat-card" onClick={() => selectTab("invites")}>
               <span class="admin-stat-num">{invites().length}</span>
               <span class="admin-stat-label">Active Invites</span>
             </button>
-            <button type="button" class="admin-stat-card" onClick={() => setTab("invites")}>
+            <button type="button" class="admin-stat-card" onClick={() => selectTab("invites")}>
               <span class="admin-stat-num">{allowSignup() ? "Open" : invites().length > 0 ? "Invite" : "Closed"}</span>
               <span class="admin-stat-label">Registration</span>
             </button>
           </div>
         </Show>
 
-        <div class="accounts-tabs">
-          <Show when={props.isAdmin}>
-            <button type="button" class={tab() === "vaults" ? "btn compact primary" : "btn compact"} data-tab="vaults" onClick={() => setTab("vaults")}>
+        <div class="accounts-tabs" role="tablist">
+          <Show
+            when={props.isAdmin && section() === "admin"}
+            fallback={
+              <>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab() === "account" ? "true" : "false"}
+                  class={tab() === "account" ? "btn compact primary" : "btn compact"}
+                  data-tab="account"
+                  onClick={() => selectTab("account")}
+                >
+                  My Account
+                </button>
+                <Show when={canMembers()}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab() === "members" ? "true" : "false"}
+                    class={tab() === "members" ? "btn compact primary" : "btn compact"}
+                    data-tab="members"
+                    onClick={() => selectTab("members")}
+                  >
+                    Members of {props.vault.title}
+                  </button>
+                </Show>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={tab() === "teams" ? "true" : "false"}
+                  class={tab() === "teams" ? "btn compact primary" : "btn compact"}
+                  data-tab="teams"
+                  onClick={() => selectTab("teams")}
+                >
+                  Teams
+                </button>
+                <Show when={billingEnabled()}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={tab() === "plans" ? "true" : "false"}
+                    class={tab() === "plans" ? "btn compact primary" : "btn compact"}
+                    data-tab="plans"
+                    onClick={() => selectTab("plans")}
+                  >
+                    Plans &amp; Billing
+                  </button>
+                </Show>
+              </>
+            }
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab() === "vaults" ? "true" : "false"}
+              class={tab() === "vaults" ? "btn compact primary" : "btn compact"}
+              data-tab="vaults"
+              onClick={() => selectTab("vaults")}
+            >
               Vaults ({serverVaults().length})
             </button>
-            <button type="button" class={tab() === "users" ? "btn compact primary" : "btn compact"} data-tab="users" onClick={() => setTab("users")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab() === "users" ? "true" : "false"}
+              class={tab() === "users" ? "btn compact primary" : "btn compact"}
+              data-tab="users"
+              onClick={() => selectTab("users")}
+            >
               Users ({users().length})
             </button>
-            <button type="button" class={tab() === "invites" ? "btn compact primary" : "btn compact"} data-tab="invites" onClick={() => setTab("invites")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab() === "invites" ? "true" : "false"}
+              class={tab() === "invites" ? "btn compact primary" : "btn compact"}
+              data-tab="invites"
+              onClick={() => selectTab("invites")}
+            >
               Signup &amp; Invites
             </button>
+            <Show when={enterpriseEnabled()}>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab() === "enterprise" ? "true" : "false"}
+                class={tab() === "enterprise" ? "btn compact primary" : "btn compact"}
+                data-tab="enterprise"
+                onClick={() => selectTab("enterprise")}
+              >
+                Enterprise &amp; Audit
+              </button>
+            </Show>
           </Show>
-          <Show when={canMembers()}>
-            <button type="button" class={tab() === "members" ? "btn compact primary" : "btn compact"} data-tab="members" onClick={() => setTab("members")}>
-              Members of {props.vault.title}
-            </button>
-          </Show>
-          <button type="button" class={tab() === "teams" ? "btn compact primary" : "btn compact"} data-tab="teams" onClick={() => setTab("teams")}>
-            Teams
-          </button>
-          <button type="button" class={tab() === "plans" ? "btn compact primary" : "btn compact"} data-tab="plans" onClick={() => setTab("plans")}>
-            Plans &amp; Billing
-          </button>
-          <Show when={props.isAdmin}>
-            <button type="button" class={tab() === "enterprise" ? "btn compact primary" : "btn compact"} data-tab="enterprise" onClick={() => setTab("enterprise")}>
-              Enterprise &amp; Audit
-            </button>
-          </Show>
-          <button type="button" class={tab() === "account" ? "btn compact primary" : "btn compact"} data-tab="account" onClick={() => setTab("account")}>
-            My Account
-          </button>
         </div>
 
         <Show when={tab() === "vaults" && props.isAdmin}>
@@ -854,9 +1076,17 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
             </label>
             <div class="muted" style="font-size: 11.5px; margin-top: 4px">
               {allowSignupForced()
-                ? "Enabled by the server's --allow-signup flag. New accounts start with their own private vault."
+                ? "Open registration is locked on by your server startup settings and cannot be toggled here. New accounts start with their own private vault."
                 : "New accounts start with their own private vault and cannot see existing vaults unless invited via Members."}
             </div>
+            <Show when={allowSignupForced()}>
+              <details class="accounts-cli-hint">
+                <summary>Server startup option</summary>
+                <div class="muted" style="font-size: 11px; margin-top: 4px">
+                  Configured via <code>--allow-signup</code> when starting the server. Remove that startup flag to manage open registration from this screen.
+                </div>
+              </details>
+            </Show>
           </div>
 
           <Show
@@ -944,12 +1174,17 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
             </button>
           </form>
 
-          <div class="accounts-section-title" style="margin-top: 16px">
-            External Sign-In Providers (Trackr Account / Google / OIDC)
-          </div>
-          <div class="muted" style="font-size: 11.5px; margin-bottom: 8px; line-height: 1.4">
-            Optionally let invited users sign up or link their login with their Trackr Account, Google, or a custom OIDC provider alongside passwords.
-          </div>
+          <details class="accounts-sso-disclosure" style="margin-top: 16px" open={adminProviders().length > 0 || provFormOpen()}>
+            <summary class="accounts-section-title" style="cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px">
+              <span>Single Sign-On &amp; External Providers</span>
+              <span class="muted" style="font-size: 11px; font-weight: 400">
+                {adminProviders().length > 0 ? `${adminProviders().length} configured` : "Optional · Trackr, Google, OIDC"}
+              </span>
+            </summary>
+            <div style="margin-top: 8px">
+            <div class="muted" style="font-size: 11.5px; margin-bottom: 8px; line-height: 1.4">
+              Optionally let invited users sign up or link their login with their Trackr Account, Google, or a custom OIDC provider alongside passwords.
+            </div>
           <div class="row" style="gap: 6px; margin-bottom: 8px; flex-wrap: wrap">
             <button
               type="button"
@@ -1140,6 +1375,8 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
               </div>
             </form>
           </Show>
+            </div>
+          </details>
         </Show>
 
         <Show when={tab() === "members" && canMembers()}>
@@ -1271,7 +1508,7 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
           />
         </Show>
 
-        <Show when={tab() === "enterprise" && props.isAdmin}>
+        <Show when={tab() === "enterprise" && props.isAdmin && enterpriseEnabled()}>
           <EnterpriseAuditPanel
             origin={props.origin}
             ssoOnly={Boolean(plansData()?.sso_only)}
@@ -1283,7 +1520,7 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
           />
         </Show>
 
-        <Show when={tab() === "plans"}>
+        <Show when={tab() === "plans" && billingEnabled()}>
           <PlansBillingPanel
             plansData={plansData()}
             isAdmin={props.isAdmin}

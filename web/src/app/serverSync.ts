@@ -92,10 +92,15 @@ export function createServerSync(deps: ServerSyncDeps) {
 
   // Quiet save-status pill state (driven by TrackrClient.onMutation + connected state)
   const [saveStatusRaw, setSaveStatusRaw] = createSignal<SaveStatus>("idle");
+  const [lastSaveError, setLastSaveError] = createSignal("");
   const effectiveSaveStatus = (): SaveStatus => {
     if (!connected()) return connecting() ? "idle" : "offline";
     return saveStatusRaw();
   };
+  function clearSaveError() {
+    setLastSaveError("");
+    if (saveStatusRaw() === "error") setSaveStatusRaw("idle");
+  }
 
   let cachedClient = new TrackrClient(activeUrl());
   let lastSyncedEventSeq = 0;
@@ -156,7 +161,7 @@ export function createServerSync(deps: ServerSyncDeps) {
   function trackMutations(): () => void {
     let inFlightMutations = 0;
     let savedFadeTimer: number | undefined;
-    TrackrClient.onMutation = (state) => {
+    TrackrClient.onMutation = (state, errorMessage) => {
       if (state === "start") {
         lastLocalMutationAt = Date.now();
         inFlightMutations++;
@@ -168,6 +173,7 @@ export function createServerSync(deps: ServerSyncDeps) {
       } else if (state === "ok") {
         lastLocalMutationAt = Date.now();
         inFlightMutations = Math.max(0, inFlightMutations - 1);
+        setLastSaveError("");
         if (inFlightMutations === 0) {
           setSaveStatusRaw("saved");
           savedFadeTimer = window.setTimeout(() => {
@@ -177,10 +183,12 @@ export function createServerSync(deps: ServerSyncDeps) {
         }
       } else if (state === "error") {
         inFlightMutations = Math.max(0, inFlightMutations - 1);
+        setLastSaveError(errorMessage?.trim() || "Could not save changes to server");
         setSaveStatusRaw("error");
       } else if (state === "refused") {
         // A view-only vault refused it: the toast says so; nothing failed to save.
         inFlightMutations = Math.max(0, inFlightMutations - 1);
+        setLastSaveError("");
         if (inFlightMutations === 0) setSaveStatusRaw("idle");
       }
     };
@@ -671,7 +679,7 @@ export function createServerSync(deps: ServerSyncDeps) {
   }
 
   return {
-    effectiveSaveStatus, client, markLocalMutation, drainEventCursor, trackMutations, startPolling,
+    effectiveSaveStatus, lastSaveError, clearSaveError, client, markLocalMutation, drainEventCursor, trackMutations, startPolling,
     catchUpViaDelta: () => (runCatchUpDelta ? runCatchUpDelta() : Promise.resolve("fallback" as const)),
     getCachedClient: () => cachedClient,
     setCachedClient: (c: TrackrClient) => {

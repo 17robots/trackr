@@ -1,5 +1,5 @@
 import "../styles/08-settings.css";
-import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
 import {
   encodeFlatDcf,
   parseCsvIds,
@@ -28,6 +28,157 @@ import { focusInput } from "./dcfFields";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import { IconLock, IconZap, IconX } from "../Icons";
 import { NO_VALUE_OPS } from "../filterEval";
+
+type CollectionSettingsTab = "data" | "permissions" | "forms_actions";
+
+const BLOCK_KIND_LABELS: Record<string, string> = {
+  collection: "Collection",
+  collection_view: "Collection",
+  button: "Action Button",
+  metric: "Metric Card",
+  query: "Saved Query",
+  tasks: "Tasks Rollup",
+  form: "Form",
+  page: "Page Tile",
+  doc: "Page Tile",
+};
+
+export function formatBlockKindLabel(kind: string): string {
+  const key = (kind || "").trim().toLowerCase();
+  if (BLOCK_KIND_LABELS[key]) return BLOCK_KIND_LABELS[key];
+  if (!key) return "Block";
+  return key
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+export function parseChipList(csv: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of csv.split(",")) {
+    const item = raw.trim();
+    if (!item) continue;
+    const key = item.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+export function addChipItems(csv: string, rawInput: string): string {
+  const existing = parseChipList(csv);
+  const seen = new Set(existing.map((x) => x.toLowerCase()));
+  let changed = false;
+  for (const part of rawInput.split(",")) {
+    const item = part.trim();
+    if (!item) continue;
+    const key = item.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    existing.push(item);
+    changed = true;
+  }
+  return changed ? existing.join(", ") : csv;
+}
+
+export function removeChipItem(csv: string, target: string): string {
+  const key = target.trim().toLowerCase();
+  return parseChipList(csv)
+    .filter((x) => x.toLowerCase() !== key)
+    .join(", ");
+}
+
+function ChipListInput(props: {
+  value: string;
+  onChange: (nextCsv: string) => void;
+  placeholder?: string;
+  disabled?: boolean;
+  ariaLabel?: string;
+}) {
+  const [draft, setDraft] = createSignal("");
+  let inputRef: HTMLInputElement | undefined;
+  const chips = createMemo(() => parseChipList(props.value));
+
+  function commitDraft() {
+    const raw = draft().trim();
+    if (!raw) return;
+    const next = addChipItems(props.value, raw);
+    if (next !== props.value) props.onChange(next);
+    setDraft("");
+  }
+
+  return (
+    <div
+      class={`chip-input-box ${props.disabled ? "disabled" : ""}`}
+      onClick={() => {
+        if (!props.disabled) inputRef?.focus();
+      }}
+    >
+      <For each={chips()}>
+        {(item) => (
+          <span class="chip-input-tag">
+            <span>{item}</span>
+            <Show when={!props.disabled}>
+              <button
+                type="button"
+                class="chip-input-remove"
+                aria-label={`Remove ${item}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  props.onChange(removeChipItem(props.value, item));
+                }}
+              >
+                ×
+              </button>
+            </Show>
+          </span>
+        )}
+      </For>
+      <input
+        ref={inputRef}
+        type="text"
+        class="chip-input-field"
+        aria-label={props.ariaLabel}
+        disabled={props.disabled}
+        value={draft()}
+        placeholder={chips().length === 0 ? (props.placeholder ?? "Type and press Enter…") : "Add…"}
+        onInput={(e) => {
+          const val = e.currentTarget.value;
+          if (val.includes(",")) {
+            const parts = val.split(",");
+            const tail = parts.pop() ?? "";
+            const head = parts.join(",");
+            if (head.trim()) {
+              const next = addChipItems(props.value, head);
+              if (next !== props.value) props.onChange(next);
+            }
+            setDraft(tail);
+          } else {
+            setDraft(val);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) {
+            e.preventDefault();
+            commitDraft();
+            return;
+          }
+          if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+            commitDraft();
+            return;
+          }
+          if (e.key === "Backspace" && !draft() && chips().length > 0 && !props.disabled) {
+            e.preventDefault();
+            const last = chips()[chips().length - 1];
+            if (last) props.onChange(removeChipItem(props.value, last));
+          }
+        }}
+        onBlur={commitDraft}
+      />
+    </div>
+  );
+}
 
 export function BlockSettingsModal(props: {
   block: PageBlock;
@@ -93,10 +244,9 @@ export function BlockSettingsModal(props: {
   const [selectedRowActions, setSelectedRowActions] = createSignal<number[]>(
     parseCsvIds(initial.row_actions),
   );
-  const [rowActionsOpen, setRowActionsOpen] = createSignal(parseCsvIds(initial.row_actions).length > 0);
+  const [colTab, setColTab] = createSignal<CollectionSettingsTab>("data");
 
   // Public Intake Form (/f/:token) state for collection blocks
-  const [pubFormOpen, setPubFormOpen] = createSignal(false);
   const [pubFormBusy, setPubFormBusy] = createSignal(false);
   const [pubFormLoaded, setPubFormLoaded] = createSignal(false);
   const [pubFormToken, setPubFormToken] = createSignal("");
@@ -475,20 +625,68 @@ export function BlockSettingsModal(props: {
         onSubmit={(e) => void submit(e)}
       >
         <div class="modal-head">
-          <h3 id={titleId}>Block Settings · {props.block.kind}</h3>
+          <h3 id={titleId}>{formatBlockKindLabel(props.block.kind)} Settings</h3>
           <button type="button" class="icon-btn" aria-label="Close" onClick={() => void requestClose()}><IconX size={14} /></button>
         </div>
 
-        <div class="field">
-          <label><span>{props.block.kind === "button" ? "Button Label" : "Block Title"}</span></label>
-          <input
-            class="input"
-            ref={(el) => focusInput(el, true)}
-            autofocus
-            value={title()}
-            onInput={(e) => setTitle(e.currentTarget.value)}
-          />
-        </div>
+        <Show when={props.block.kind === "collection"}>
+          <div class="block-settings-tabs" role="tablist" aria-label="Collection settings sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={colTab() === "data" ? "true" : "false"}
+              class={`block-settings-tab ${colTab() === "data" ? "active" : ""}`}
+              data-tab="data"
+              onClick={() => setColTab("data")}
+            >
+              Data &amp; Display
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={colTab() === "permissions" ? "true" : "false"}
+              class={`block-settings-tab ${colTab() === "permissions" ? "active" : ""}`}
+              data-tab="permissions"
+              onClick={() => setColTab("permissions")}
+            >
+              Permissions
+              <Show when={permMode() === "custom"}>
+                <span class="block-tab-badge">Custom</span>
+              </Show>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={colTab() === "forms_actions" ? "true" : "false"}
+              class={`block-settings-tab ${colTab() === "forms_actions" ? "active" : ""}`}
+              data-tab="forms_actions"
+              onClick={() => {
+                setColTab("forms_actions");
+                if (!pubFormLoaded()) void loadPublicFormConfig();
+              }}
+            >
+              Forms &amp; Actions
+              <Show when={selectedRowActions().length > 0 || (pubFormEnabled() && pubFormToken())}>
+                <span class="block-tab-badge">
+                  {selectedRowActions().length + (pubFormEnabled() && pubFormToken() ? 1 : 0)}
+                </span>
+              </Show>
+            </button>
+          </div>
+        </Show>
+
+        <Show when={props.block.kind !== "collection" || colTab() === "data"}>
+          <div class="field">
+            <label><span>{props.block.kind === "button" ? "Button Label" : "Block Title"}</span></label>
+            <input
+              class="input"
+              ref={(el) => focusInput(el, true)}
+              autofocus
+              value={title()}
+              onInput={(e) => setTitle(e.currentTarget.value)}
+            />
+          </div>
+        </Show>
 
         <Show when={isPageTile(props.block) && props.docs.length > 0}>
           <div class="field">
@@ -506,6 +704,7 @@ export function BlockSettingsModal(props: {
         </Show>
 
         <Show when={props.block.kind === "collection"}>
+          <Show when={colTab() === "data"}>
           <div class="field">
             <label>
               <span>Open entries in</span>
@@ -686,15 +885,21 @@ export function BlockSettingsModal(props: {
           </Show>
 
           <div class="field">
-            <label><span>Extra Collection Fields (comma-separated, beyond Model)</span></label>
-            <input
-              class="input"
+            <label><span>Extra Collection Fields</span><span>press Enter or comma to add</span></label>
+            <ChipListInput
               value={extraFields()}
-              onInput={(e) => setExtraFields(e.currentTarget.value)}
+              onChange={setExtraFields}
               placeholder="e.g. mood, owner, aisle, estimate"
+              ariaLabel="Extra Collection Fields"
             />
           </div>
 
+          <div class="muted" style="font-size: 12.5px">
+            Tip: Add and customize Table, Cards, Board, List, Calendar, and Chart views directly from the view selector inside this collection.
+          </div>
+          </Show>
+
+          <Show when={colTab() === "permissions"}>
           <div class="sources-box">
             <div class="perm-collapsible-head">
               <div>
@@ -791,13 +996,13 @@ export function BlockSettingsModal(props: {
                     />
                   </div>
                   <div class="field">
-                    <label><span>Matches values</span><span>comma-separated</span></label>
-                    <input
-                      class="input"
+                    <label><span>Matches values</span><span>press Enter or comma</span></label>
+                    <ChipListInput
                       value={lockValues()}
                       disabled={!isVaultOwner() || !lockField().trim()}
-                      onInput={(e) => setLockValues(e.currentTarget.value)}
+                      onChange={setLockValues}
                       placeholder="e.g. Submitted, Approved"
+                      ariaLabel="Lock matching values"
                     />
                   </div>
                 </div>
@@ -821,7 +1026,9 @@ export function BlockSettingsModal(props: {
               </div>
             </Show>
           </div>
+          </Show>
 
+          <Show when={colTab() === "forms_actions"}>
           <Show when={props.workspaceId && pubFormClient()}>
             <div class="sources-box">
               <div class="perm-collapsible-head">
@@ -837,23 +1044,11 @@ export function BlockSettingsModal(props: {
                     </span>
                   </div>
                   <div class="muted" style="font-size: 11.5px; margin-top: 2px">
-                    Share a public /f/… link so anyone can submit rows into this collection without signing in.
+                    Share a public link so anyone can submit rows into this collection without signing in.
                   </div>
                 </div>
-                <button
-                  type="button"
-                  class="btn compact"
-                  onClick={() => {
-                    const next = !pubFormOpen();
-                    setPubFormOpen(next);
-                    if (next && !pubFormLoaded()) void loadPublicFormConfig();
-                  }}
-                >
-                  {pubFormOpen() ? "Hide" : "Configure…"}
-                </button>
               </div>
-              <Show when={pubFormOpen()}>
-                <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px">
+              <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 8px">
                   <Show
                     when={pubFormToken()}
                     fallback={
@@ -961,8 +1156,7 @@ export function BlockSettingsModal(props: {
                       </button>
                     </div>
                   </Show>
-                </div>
-              </Show>
+              </div>
             </div>
           </Show>
 
@@ -981,16 +1175,8 @@ export function BlockSettingsModal(props: {
                   One-click automation buttons shown on rows &amp; cards.
                 </div>
               </div>
-              <button
-                type="button"
-                class="btn compact"
-                onClick={() => setRowActionsOpen(!rowActionsOpen())}
-              >
-                {rowActionsOpen() ? "Hide" : "Configure…"}
-              </button>
             </div>
-            <Show when={rowActionsOpen()}>
-              <div style="margin-top: 8px">
+            <div style="margin-top: 8px">
                 <Show
                   when={rowActionChoices().length > 0}
                   fallback={
@@ -1021,13 +1207,9 @@ export function BlockSettingsModal(props: {
                     Each button respects its automation’s permissions and “Only if” filters per row.
                   </div>
                 </Show>
-              </div>
-            </Show>
+            </div>
           </div>
-
-          <div class="muted" style="font-size: 12.5px">
-            Tip: Add and customize Table, Cards, Board, List, Calendar, and Chart views directly from the view selector inside this collection.
-          </div>
+          </Show>
         </Show>
 
         <Show when={props.block.kind === "button"}>
@@ -1659,12 +1841,12 @@ export function BlockSettingsModal(props: {
 
           <div class="field-grid">
             <div class="field">
-              <label><span>Task Tag Filter (#tag)</span></label>
-              <input
-                class="input"
+              <label><span>Task Tag Filter (#tag)</span><span>Enter or comma</span></label>
+              <ChipListInput
                 value={tasksTagFilter()}
-                onInput={(e) => setTasksTagFilter(e.currentTarget.value)}
+                onChange={setTasksTagFilter}
                 placeholder="e.g. billing, ops"
+                ariaLabel="Task Tag Filter"
               />
             </div>
             <div class="field">
@@ -1766,12 +1948,12 @@ export function BlockSettingsModal(props: {
 
           <Show when={formTargetKind() === "collection"}>
             <div class="field">
-              <label><span>Fields to Show (optional)</span><span>comma-separated; blank = all</span></label>
-              <input
-                class="input"
+              <label><span>Fields to Show (optional)</span><span>press Enter or comma; blank = all</span></label>
+              <ChipListInput
                 value={formIncludeFields()}
-                onInput={(e) => setFormIncludeFields(e.currentTarget.value)}
+                onChange={setFormIncludeFields}
                 placeholder="e.g. Date, Category, Amount"
+                ariaLabel="Fields to Show"
               />
             </div>
           </Show>

@@ -1618,6 +1618,7 @@ fn background_tick_slot(
     stopping := slot.app.auto_stop
     sync.unlock(&slot.app.lock)
     if !stopping {
+      _ = core.evict_idle_embedding_caches(core.EmbeddingCacheIdleTtlSeconds)
       sq.checkout(&slot.app.db_gate)
       in tick_reg.* {
         if slot.app.engine != nil {
@@ -1823,8 +1824,7 @@ fn boot_vaults_host(dir: str, host: str, port: u16, allow_origins: []const str) 
 // Serves every DIR/*.trackr. An empty (or new) DIR gets a "Personal" vault.
 // Existing vaults are registered lazily at startup and opened on first request.
 pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) !io.IoErr {
-  worker_count: usize = 8
-  if is_desktop_mode() { worker_count = 4 }
+  worker_count: usize = 4
   atomic.store_u32(&vaults_bg_stop, 0, atomic.Release)
   address := try boot_vaults_host(dir, host, port, allow_origins)
   // T1 process region: long-lived background workers and evented server loop.

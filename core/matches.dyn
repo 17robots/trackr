@@ -359,6 +359,122 @@ pub struct CollectionRowsPreloaded {
   body_omitted: []bool,
 }
 
+// Scoped SQLite fast-path for local/subtree collections: loads ONLY candidate
+// rows matching parent_id or recursive subtree CTE plus their models & props,
+// avoiding a full-workspace load_graph_opts scan on 10k+ node vaults.
+fn try_collection_rows_preloaded_sql(
+  eng: *const Engine,
+  workspace_id: i64,
+  blk: ContainerBlock,
+  omit_body: bool,
+  used_out: *bool,
+) CollectionRowsPreloaded!io.IoErr in region {
+  used_out.* = false
+  if eng.db.dialect != .Sqlite { return .{} }
+  cfg := blk.config_dcf
+  linked := ids_of_csv(config_raw(cfg, "source_collections"))
+  if linked.len > 0 { return .{} }
+  explicit := ids_of_csv(config_raw(cfg, "source_containers"))
+  if explicit.len > 0 { return .{} }
+  scope := strings.trim(config_text(cfg, "scope"))
+  if scope.len == 0 { scope = "local" }
+  if scope != "local" && scope != "subtree" { return .{} }
+
+  p_params: [1]orm.Value = [.Int(workspace_id)]
+  page_blks := sqlite_scan_blocks(
+    eng,
+    "SELECT id, workspace_id, container_id, kind, config_dcf FROM container_blocks WHERE workspace_id = ? AND kind = 'page' AND trashed = ''",
+    p_params[..],
+  ) catch { return .{} }
+  tiled_ids: [..]i64
+  for pb in page_blks {
+    tid := config_int(pb.config_dcf, "node_id")
+    if tid <= 0 { continue }
+    dup := false
+    for existing in tiled_ids[..] {
+      if existing == tid {
+        dup = true
+        break
+      }
+    }
+    if !dup { #push(&tiled_ids, tid) }
+    if tiled_ids.len > 200 { return .{} }
+  }
+
+  models := block_models(cfg)
+  tag := strings.trim(config_text(cfg, "collection_tag"))
+  row_view := normalize_view(config_text(cfg, "item_surface"))
+
+  b := strings.make_builder(640)
+  params: [..]orm.Value
+  if scope == "subtree" {
+    strings.push(&b, "WITH RECURSIVE sub(id) AS (SELECT id FROM nodes WHERE workspace_id = ? AND parent_id = ? UNION SELECT c.id FROM nodes c INNER JOIN sub s ON c.parent_id = s.id WHERE c.workspace_id = ?) ")
+    #push(&params, .Int(workspace_id))
+    #push(&params, .Int(blk.container_id))
+    #push(&params, .Int(workspace_id))
+  }
+  if omit_body {
+    strings.push(&b, "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, '' AS body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = ?")
+  } else {
+    strings.push(&b, "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, n.body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = ?")
+  }
+  #push(&params, .Int(workspace_id))
+  if scope == "local" {
+    strings.push(&b, " AND n.parent_id = ?")
+    #push(&params, .Int(blk.container_id))
+  } else {
+    strings.push(&b, " AND n.id != ? AND n.id IN (SELECT id FROM sub)")
+    #push(&params, .Int(blk.container_id))
+  }
+  strings.push(&b, " AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ex.key IN ('_trashed', '_page_template') AND ((ex.key = '_trashed' AND ex.val_text IN ('true', '1')) OR (ex.key = '_page_template' AND ex.val_text = 'true')))")
+  if tiled_ids.len > 0 {
+    strings.push(&b, " AND n.id NOT IN (")
+    append_i64_list(&b, tiled_ids[..])
+    strings.push(&b, ")")
+  }
+  if models.len == 0 {
+    strings.push(&b, " AND NOT EXISTS (SELECT 1 FROM node_props bp WHERE bp.node_id = n.id AND bp.key = '_backing_list' AND bp.val_text IN ('true', '1'))")
+    if row_view != "collection" {
+      strings.push(&b, " AND (trim(n.view_mode, char(32,9,10,13)) != 'collection' OR EXISTS (SELECT 1 FROM node_props tp WHERE tp.node_id = n.id AND tp.key = '_collection' AND trim(tp.val_text, char(32,9,10,13)) != ''))")
+    }
+  } else {
+    strings.push(&b, " AND EXISTS (SELECT 1 FROM node_models nm INNER JOIN models m ON m.id = nm.model_id WHERE nm.node_id = n.id AND m.name IN (")
+    for mi in 0..models.len {
+      if mi > 0 { strings.push(&b, ",") }
+      strings.push(&b, "?")
+      #push(&params, .Text(models[mi]))
+    }
+    strings.push(&b, "))")
+  }
+  if tag.len > 0 && scope == "local" {
+    strings.push(&b, " AND EXISTS (SELECT 1 FROM node_props cp WHERE cp.node_id = n.id AND cp.key = '_collection' AND trim(cp.val_text, char(32,9,10,13)) = ?)")
+    #push(&params, .Text(tag))
+  }
+  strings.push(&b, " ORDER BY n.id ASC")
+
+  nodes := try sqlite_scan_nodes(eng, strings.text(&b), params[..])
+  used_out.* = true
+  if nodes.len == 0 { return .{} }
+  out_models := try list_node_models_for_nodes(eng, workspace_id, nodes)
+  out_props := try list_props_for_nodes(eng, workspace_id, nodes)
+  if omit_body {
+    omitted := #alloc_many(bool, nodes.len)
+    for i in 0..nodes.len { omitted[i] = true }
+    return .{
+      nodes: nodes,
+      models: out_models,
+      props: out_props,
+      body_omitted: omitted,
+    }
+  }
+  return .{
+    nodes: nodes,
+    models: out_models,
+    props: out_props,
+    body_omitted: [],
+  }
+}
+
 // Single-pass collection row loader reusing the Graph's preloaded models and props
 // (avoiding a second workspace-wide props/models query) and optionally skipping body_md reads.
 pub fn collection_rows_preloaded(
@@ -369,6 +485,9 @@ pub fn collection_rows_preloaded(
 ) CollectionRowsPreloaded!io.IoErr in region {
   blk := try get_block(eng, workspace_id, block_id)
   if blk.kind != "collection" { fail .NotFound }
+  used_sql := false
+  scoped := try try_collection_rows_preloaded_sql(eng, workspace_id, blk, omit_body, &used_sql)
+  if used_sql { return scoped }
   g := try load_graph_opts(eng, workspace_id, false, false)
   defer clear_graph(&g)
   members := collection_members(&g, block_id)
@@ -920,6 +1039,67 @@ pub struct Preview {
   templated: i64,
 }
 
+fn preview_from_preloaded(
+  nodes: []const Node,
+  models: []const NodeModelRow,
+  props: []const NodeProp,
+  tag: str,
+  model: str,
+  rows: []const FilterRow,
+  clock: *const Clock,
+  limit: i64,
+  templated: i64,
+) Preview in region {
+  items: [..]PreviewItem
+  cap := nodes.len
+  if limit > 0 && #cast(usize, limit) < cap { cap = #cast(usize, limit) }
+  #reserve(&items, cap)
+  total: i64 = 0
+  pi: usize = 0
+  mi: usize = 0
+  for n in nodes {
+    for pi < props.len && props[pi].node_id < n.id { pi += 1 }
+    pstart := pi
+    for pi < props.len && props[pi].node_id == n.id { pi += 1 }
+    nprops := props[pstart..pi]
+
+    for mi < models.len && models[mi].node_id < n.id { mi += 1 }
+    mstart := mi
+    for mi < models.len && models[mi].node_id == n.id { mi += 1 }
+
+    if tag.len > 0 {
+      ntag := ""
+      for p in nprops {
+        if p.key == "_collection" { ntag = strings.trim(p.val_text) }
+      }
+      if ntag != tag { continue }
+    }
+    if model.len > 0 {
+      has_m := false
+      for k in mstart..mi {
+        if models[k].name == model {
+          has_m = true
+          break
+        }
+      }
+      if !has_m { continue }
+    }
+    facts := ItemFacts{
+      id: n.id,
+      title: n.title,
+      created_at: n.updated_at,
+      updated_at: n.updated_at,
+      props: nprops,
+      times: [],
+    }
+    if !item_matches(&facts, rows, clock) { continue }
+    total += 1
+    if limit > 0 && #cast(i64, items.len) >= limit { continue }
+    #push(&items, .{ id: n.id, title: n.title })
+  }
+  return .{ items: items[..], total: total, templated: templated }
+}
+
 // The pages a scope and filter list (a trigger, or a step's match) pick
 // right now, at most limit of them. Read only.
 pub fn preview_matches(eng: *const Engine, workspace_id: i64, spec: *const json.Value, clock: *const Clock, limit: i64) Preview!io.IoErr in region {
@@ -934,7 +1114,85 @@ pub fn preview_matches(eng: *const Engine, workspace_id: i64, spec: *const json.
     }
     #push(&rows, r)
   }
-  g := try load_graph_opts(eng, workspace_id, filters_need_times(rows[..]), filters_need_created(rows[..]))
+
+  need_times := filters_need_times(rows[..])
+  need_created := filters_need_created(rows[..])
+  if eng.db.dialect == .Sqlite && !need_times && !need_created {
+    col_blk_id := json.get<i64>(spec, "collectionBlock") catch 0
+    container_id := json.get<i64>(spec, "containerId") catch 0
+    direct := json.get<bool>(spec, "directChildren") catch false
+    tag := strings.trim(json.get<str>(spec, "collection") catch "")
+    model := strings.trim(json.get<str>(spec, "model") catch "")
+
+    if col_blk_id > 0 && container_id == 0 {
+      blk := get_block(eng, workspace_id, col_blk_id) catch .{}
+      if blk.id <= 0 || blk.kind != "collection" {
+        return .{ items: [], total: 0, templated: templated }
+      }
+      if tag.len == 0 && model.len == 0 && limit > 0 && limit <= CollectionQueryMaxLimit {
+        used_sql := false
+        sql_res := try_run_block_collection_query_sql(eng, .{
+          workspace_id: workspace_id,
+          block_id: col_blk_id,
+          filters: rows[..],
+          limit: limit,
+          offset: 0,
+          omit_body: true,
+          unrestricted_read: true,
+        }, &used_sql) catch .{}
+        if used_sql {
+          items := #alloc_many(PreviewItem, sql_res.nodes.len)
+          for i in 0..sql_res.nodes.len {
+            items[i] = .{ id: sql_res.nodes[i].id, title: sql_res.nodes[i].title }
+          }
+          return .{ items: items, total: sql_res.total, templated: templated }
+        }
+      }
+      used_scoped := false
+      pre := try_collection_rows_preloaded_sql(eng, workspace_id, blk, true, &used_scoped) catch .{}
+      if used_scoped {
+        return preview_from_preloaded(pre.nodes, pre.models, pre.props, tag, model, rows[..], clock, limit, templated)
+      }
+    } else if col_blk_id == 0 && (container_id > 0 || tag.len > 0 || model.len > 0) {
+      b := strings.make_builder(512)
+      params: [..]orm.Value
+      if container_id > 0 && !direct {
+        strings.push(&b, "WITH RECURSIVE sub(id) AS (SELECT id FROM nodes WHERE workspace_id = ? AND parent_id = ? UNION SELECT c.id FROM nodes c INNER JOIN sub s ON c.parent_id = s.id WHERE c.workspace_id = ?) ")
+        #push(&params, .Int(workspace_id))
+        #push(&params, .Int(container_id))
+        #push(&params, .Int(workspace_id))
+      }
+      strings.push(&b, "SELECT n.id, n.workspace_id, n.parent_id, n.kind, n.title, '' AS body_md, n.view_mode, n.updated_at FROM nodes n WHERE n.workspace_id = ?")
+      #push(&params, .Int(workspace_id))
+      if container_id > 0 {
+        if direct {
+          strings.push(&b, " AND n.parent_id = ?")
+          #push(&params, .Int(container_id))
+        } else {
+          strings.push(&b, " AND n.id != ? AND n.id IN (SELECT id FROM sub)")
+          #push(&params, .Int(container_id))
+        }
+      }
+      strings.push(&b, " AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ex.key IN ('_trashed', '_page_template') AND ((ex.key = '_trashed' AND ex.val_text IN ('true', '1')) OR (ex.key = '_page_template' AND ex.val_text = 'true')))")
+      if tag.len > 0 {
+        strings.push(&b, " AND EXISTS (SELECT 1 FROM node_props cp WHERE cp.node_id = n.id AND cp.key = '_collection' AND trim(cp.val_text, char(32,9,10,13)) = ?)")
+        #push(&params, .Text(tag))
+      }
+      if model.len > 0 {
+        strings.push(&b, " AND EXISTS (SELECT 1 FROM node_models nm INNER JOIN models m ON m.id = nm.model_id WHERE nm.node_id = n.id AND m.name = ?)")
+        #push(&params, .Text(model))
+      }
+      strings.push(&b, " ORDER BY n.id ASC")
+      cand_nodes := try sqlite_scan_nodes(eng, strings.text(&b), params[..])
+      cand_props: []NodeProp
+      if cand_nodes.len > 0 && rows.len > 0 {
+        cand_props = try list_props_for_nodes(eng, workspace_id, cand_nodes)
+      }
+      return preview_from_preloaded(cand_nodes, [], cand_props, "", "", rows[..], clock, limit, templated)
+    }
+  }
+
+  g := try load_graph_opts(eng, workspace_id, need_times, need_created)
   defer clear_graph(&g)
   scope := read_scope(&g, spec)
   defer clear_scope(&scope)

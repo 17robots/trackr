@@ -38,6 +38,7 @@ export interface GlobalSearchModalProps {
   initialTab?: "search" | "replace" | "tags";
   savedQueries?: string[];
   onSaveSearch?: (query: string) => void;
+  onRemoveSavedSearch?: (query: string) => void;
   onServerSearch?: (query: string, mode: SearchMode) => Promise<TrackrNode[]>;
   onUpdateBody?: (node: TrackrNode, nextBody: string) => Promise<void> | void;
   onUpdateProps?: (node: TrackrNode, patch: Record<string, PropValue>) => Promise<void> | void;
@@ -579,47 +580,43 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                 }
               }}
             />
-            <Show when={query().trim().length > 0}>
+            <Show when={props.onSaveSearch && query().trim().length > 0}>
               {(() => {
-                const isBookmarked = () =>
+                const isLegacyBookmarked = () =>
                   bookmarkedSearches().some((b) =>
                     bookmarkMatchesKey(b, { kind: "search", query: query().trim() }),
                   );
-                return (
-                  <button
-                    type="button"
-                    class={isBookmarked() ? "ghost-tool active" : "ghost-tool"}
-                    title={isBookmarked() ? "Remove search bookmark" : "Bookmark this search in Sidebar Bookmarks"}
-                    onClick={() => {
-                      const q = query().trim();
-                      if (!q) return;
-                      const res = toggleRootBookmark({ kind: "search", query: q, label: q });
-                      props.onToast?.(
-                        res.added
-                          ? `Bookmarked search "${q}"`
-                          : `Removed search bookmark "${q}"`,
-                      );
-                    }}
-                  >
-                    {isBookmarked() ? "★ Bookmarked" : "☆ Bookmark"}
-                  </button>
-                );
-              })()}
-            </Show>
-            <Show when={props.onSaveSearch && query().trim().length > 0}>
-              {(() => {
-                const isSaved = () =>
+                const isInSaved = () =>
                   (props.savedQueries ?? []).some(
-                    (q) => q.toLowerCase() === query().trim().toLowerCase(),
+                    (q) => q.trim().toLowerCase() === query().trim().toLowerCase(),
                   );
+                const isSaved = () => isInSaved() || isLegacyBookmarked();
                 return (
                   <button
                     type="button"
                     class={isSaved() ? "ghost-tool active" : "ghost-tool"}
-                    title="Pin this search to the sidebar"
-                    onClick={() => props.onSaveSearch?.(query().trim())}
+                    title={
+                      isSaved()
+                        ? "Remove from Saved Searches in the sidebar"
+                        : "Save this search to Sidebar Saved Searches"
+                    }
+                    aria-pressed={isSaved() ? "true" : "false"}
+                    onClick={() => {
+                      const q = query().trim();
+                      if (!q) return;
+                      if (isSaved()) {
+                        const hadSaved = isInSaved();
+                        if (hadSaved) props.onRemoveSavedSearch?.(q);
+                        if (isLegacyBookmarked()) {
+                          toggleRootBookmark({ kind: "search", query: q, label: q });
+                          if (!hadSaved) props.onToast?.(`Removed saved search "${q}"`);
+                        }
+                      } else {
+                        props.onSaveSearch?.(q);
+                      }
+                    }}
                   >
-                    {isSaved() ? "★ Saved" : "☆ Save"}
+                    {isSaved() ? "★ Saved" : "☆ Save Search"}
                   </button>
                 );
               })()}
@@ -688,6 +685,16 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                 </For>
               </select>
             </Show>
+            <button
+              type="button"
+              class={showOperatorHelp() ? "ghost-tool active" : "ghost-tool"}
+              style="font-size: 11.5px; padding: 2px 8px"
+              title="Toggle search operators, regex syntax, and quick tags"
+              aria-expanded={showOperatorHelp() ? "true" : "false"}
+              onClick={() => setShowOperatorHelp((v) => !v)}
+            >
+              {showOperatorHelp() ? "▾ Syntax & Operators" : "▸ Syntax & Operators"}
+            </button>
             <span class="muted" style="margin-left: auto; font-size: 11.5px; display: inline-flex; align-items: center; gap: 6px">
               <Show when={query().trim().length > 0}>
                 <span>
@@ -712,74 +719,70 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
             </span>
           </div>
 
-          <div
-            class="gsearch-chip-strip"
-            style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap"
-          >
-            <span class="muted" style="font-size: 10.5px; letter-spacing: 0.02em; margin-right: 2px">
-              Operators:
-            </span>
-            <For each={SEARCH_OPERATOR_CHIPS}>
-              {(op) => (
-                <button
-                  type="button"
-                  class="ghost-pill"
-                  style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; padding: 1px 7px"
-                  title={op.title}
-                  onClick={() => insertOperatorToken(op.insert, op.caretOffset)}
-                >
-                  {op.label}
-                </button>
-              )}
-            </For>
-            <button
-              type="button"
-              class={showOperatorHelp() ? "ghost-pill active" : "ghost-pill"}
-              style="margin-left: auto; font-size: 11px; padding: 1px 7px"
-              title="Toggle search operator reference"
-              aria-expanded={showOperatorHelp() ? "true" : "false"}
-              onClick={() => setShowOperatorHelp((v) => !v)}
-            >
-              {showOperatorHelp() ? "Hide help" : "? Syntax"}
-            </button>
-          </div>
-
           <Show when={showOperatorHelp()}>
             <div
-              style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 4px 12px; padding: 7px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--subtle-bg, var(--bg)); font-size: 11px; color: var(--muted)"
+              class="gsearch-syntax-drawer"
+              style="display: flex; flex-direction: column; gap: 7px; padding: 8px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--subtle-bg, var(--bg))"
             >
-              <div><code>path:"Work/2026"</code> — ancestor or path match</div>
-              <div><code>task:</code> / <code>task-todo:</code> / <code>task-done:</code> — tasks</div>
-              <div><code>/pattern/i</code> — regex in title, props &amp; body</div>
-              <div><code>-word</code> · <code>-#tag</code> · <code>-path:</code> — exclude</div>
-              <div><code>#tag</code> · <code>tag:name</code> — filter by tag</div>
-              <div><code>model:Name</code> · <code>status:done</code> · <code>"phrase"</code></div>
+              <div
+                class="gsearch-chip-strip"
+                style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap"
+              >
+                <span class="muted" style="font-size: 10.5px; letter-spacing: 0.02em; margin-right: 2px">
+                  Operators:
+                </span>
+                <For each={SEARCH_OPERATOR_CHIPS}>
+                  {(op) => (
+                    <button
+                      type="button"
+                      class="ghost-pill"
+                      style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; padding: 1px 7px"
+                      title={op.title}
+                      onClick={() => insertOperatorToken(op.insert, op.caretOffset)}
+                    >
+                      {op.label}
+                    </button>
+                  )}
+                </For>
+              </div>
+              <div
+                style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 4px 12px; font-size: 11px; color: var(--muted)"
+              >
+                <div><code>path:"Work/2026"</code> — ancestor or path match</div>
+                <div><code>task:</code> / <code>task-todo:</code> / <code>task-done:</code> — tasks</div>
+                <div><code>/pattern/i</code> — regex in title, props &amp; body</div>
+                <div><code>-word</code> · <code>-#tag</code> · <code>-path:</code> — exclude</div>
+                <div><code>#tag</code> · <code>tag:name</code> — filter by tag</div>
+                <div><code>model:Name</code> · <code>status:done</code> · <code>"phrase"</code></div>
+              </div>
+              <Show when={topTags().length > 0}>
+                <div class="gsearch-chip-strip" style="display: flex; align-items: center; gap: 5px; flex-wrap: wrap">
+                  <span class="muted" style="font-size: 10.5px; letter-spacing: 0.02em; margin-right: 2px">
+                    Tags:
+                  </span>
+                  <For each={topTags()}>
+                    {(tag) => {
+                      const active = () =>
+                        query().toLowerCase().split(/\s+/).includes(`#${tag}`);
+                      return (
+                        <button
+                          type="button"
+                          class={active() ? "ghost-pill active" : "ghost-pill"}
+                          onClick={() => appendChipToken(`#${tag}`)}
+                        >
+                          #{tag}
+                        </button>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
             </div>
           </Show>
 
           <Show when={parsedQuery().regexErrors.length > 0}>
             <div role="status" style="font-size: 11.5px; color: var(--danger)">
               Invalid regular expression: <code>{parsedQuery().regexErrors[0]}</code>
-            </div>
-          </Show>
-
-          <Show when={topTags().length > 0}>
-            <div class="gsearch-chip-strip">
-              <For each={topTags()}>
-                {(tag) => {
-                  const active = () =>
-                    query().toLowerCase().split(/\s+/).includes(`#${tag}`);
-                  return (
-                    <button
-                      type="button"
-                      class={active() ? "ghost-pill active" : "ghost-pill"}
-                      onClick={() => appendChipToken(`#${tag}`)}
-                    >
-                      #{tag}
-                    </button>
-                  );
-                }}
-              </For>
             </div>
           </Show>
           </Show>

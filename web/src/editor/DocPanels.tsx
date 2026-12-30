@@ -377,6 +377,8 @@ export function PageCommentsPanel(props: {
   expanded?: boolean;
   currentNode?: TrackrNode;
   onSaveComments?: (node: TrackrNode, nextJson: string) => void;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
+  onToast?: (msg: string, canUndo?: boolean, durationMs?: number) => void;
 }) {
   const comments = createMemo(() =>
     props.expanded && props.currentNode
@@ -421,6 +423,33 @@ export function PageCommentsPanel(props: {
   function commit(next: PageComment[]) {
     if (!props.currentNode || !props.onSaveComments) return;
     props.onSaveComments(props.currentNode, serializePageComments(next));
+  }
+
+  async function handleDeleteComment(c: PageComment) {
+    const replyCount = c.replies?.length ?? 0;
+    const message =
+      replyCount > 0
+        ? `Delete this comment thread and its ${replyCount} ${replyCount === 1 ? "reply" : "replies"}?`
+        : "Delete this comment thread?";
+    if (props.askConfirm) {
+      const ok = await props.askConfirm({
+        title: "Delete comment thread?",
+        message,
+        confirmLabel: "Delete",
+        danger: true,
+      });
+      if (!ok) return;
+    } else if (typeof window !== "undefined" && typeof window.confirm === "function") {
+      if (!window.confirm(message)) return;
+    }
+    commit(deletePageComment(comments(), c.id));
+    props.onToast?.(
+      replyCount > 0
+        ? `Deleted comment thread (${replyCount} ${replyCount === 1 ? "reply" : "replies"})`
+        : "Deleted comment thread",
+      true,
+      4000,
+    );
   }
 
   function submitComment(ev?: Event) {
@@ -517,7 +546,8 @@ export function PageCommentsPanel(props: {
                               type="button"
                               class="page-comment-act danger"
                               title="Delete comment"
-                              onClick={() => commit(deletePageComment(comments(), c.id))}
+                              aria-label="Delete comment"
+                              onClick={() => void handleDeleteComment(c)}
                             >
                               ×
                             </button>

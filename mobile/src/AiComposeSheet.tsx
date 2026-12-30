@@ -3,6 +3,8 @@ import * as Haptics from "expo-haptics";
 import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -114,6 +116,9 @@ export function AiComposeSheet({
   const hasSelection = Boolean(selectedText && selectedText.trim().length > 0);
   const [scope, setScope] = useState<"selection" | "note">(hasSelection ? "selection" : "note");
   const abortRef = useRef<AbortController | null>(null);
+  const hasProviders = providers.length > 0;
+  const canRunAi = connected && !loadingProviders && hasProviders;
+  const isSelectionScope = hasSelection && scope === "selection";
 
   useEffect(() => {
     if (visible) {
@@ -172,6 +177,10 @@ export function AiComposeSheet({
   const runPrompt = async (textPrompt: string, mode?: string) => {
     if (!connected) {
       setError("Offline — AI Compose requires a server connection.");
+      return;
+    }
+    if (!loadingProviders && providers.length === 0) {
+      setError("No AI provider configured yet. Connect an AI provider first.");
       return;
     }
     const clean = textPrompt.trim();
@@ -308,7 +317,13 @@ export function AiComposeSheet({
                 onPress={() => {
                   void Haptics.selectionAsync();
                   onClose();
-                  onOpenAiSettings();
+                  if (Platform.OS === "ios") {
+                    setTimeout(() => {
+                      onOpenAiSettings();
+                    }, 260);
+                  } else {
+                    onOpenAiSettings();
+                  }
                 }}
               >
                 <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.accentText }}>
@@ -372,17 +387,23 @@ export function AiComposeSheet({
         ) : null}
 
         {/* Quick Preset Chips */}
+        {connected && !loadingProviders && !hasProviders ? (
+          <Text style={{ fontSize: 11.5, color: theme.textMuted }}>
+            Connect an AI provider above to enable presets and custom prompts.
+          </Text>
+        ) : null}
         <View style={styles.presetWrap}>
           {AI_PRESETS.map((preset) => (
             <Pressable
               key={preset.id}
-              disabled={busy || !connected}
+              disabled={busy || !canRunAi}
+              accessibilityState={{ disabled: busy || !canRunAi }}
               style={[
                 styles.presetChip,
                 {
                   backgroundColor: theme.bgElevated,
                   borderColor: theme.border,
-                  opacity: busy || !connected ? 0.5 : 1,
+                  opacity: busy || !canRunAi ? 0.45 : 1,
                 },
               ]}
               onPress={() => {
@@ -406,18 +427,21 @@ export function AiComposeSheet({
                 backgroundColor: theme.bgInput,
                 borderColor: theme.borderStrong,
                 color: theme.text,
+                opacity: canRunAi ? 1 : 0.6,
               },
             ]}
             value={prompt}
             onChangeText={setPrompt}
-            editable={connected}
+            editable={canRunAi}
             keyboardAppearance={theme.mode}
             placeholder={
               !connected
                 ? "Reconnect to use AI Compose…"
-                : hasSelection && scope === "selection"
-                  ? "Tell AI what to do with the selected text…"
-                  : "Ask AI to write, rewrite, or extract from this note…"
+                : !loadingProviders && !hasProviders
+                  ? "Connect an AI provider above to run prompts…"
+                  : isSelectionScope
+                    ? "Tell AI what to do with the selected text…"
+                    : "Ask AI to write, rewrite, or extract from this note…"
             }
             placeholderTextColor={theme.textDim}
             multiline
@@ -445,12 +469,13 @@ export function AiComposeSheet({
             </Pressable>
           ) : (
             <Pressable
-              disabled={!connected || !prompt.trim()}
+              disabled={!canRunAi || !prompt.trim()}
+              accessibilityState={{ disabled: !canRunAi || !prompt.trim() }}
               style={[
                 styles.runBtn,
                 {
-                  backgroundColor: connected && prompt.trim() ? theme.accent : theme.bgElevated,
-                  opacity: connected && prompt.trim() ? 1 : 0.55,
+                  backgroundColor: canRunAi && prompt.trim() ? theme.accent : theme.bgElevated,
+                  opacity: canRunAi && prompt.trim() ? 1 : 0.55,
                 },
               ]}
               onPress={() => void runPrompt(prompt)}
@@ -459,7 +484,7 @@ export function AiComposeSheet({
                 style={{
                   fontSize: 13,
                   fontWeight: "700",
-                  color: connected && prompt.trim() ? theme.accentText : theme.textMuted,
+                  color: canRunAi && prompt.trim() ? theme.accentText : theme.textMuted,
                 }}
               >
                 Run
@@ -534,21 +559,37 @@ export function AiComposeSheet({
                   {isEditing ? "Insert at cursor" : "Append to note"}
                 </Text>
               </Pressable>
-              <Pressable
-                style={[
-                  styles.secondaryAction,
-                  { borderColor: theme.borderStrong, backgroundColor: theme.bg },
-                ]}
-                onPress={() => {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  onReplaceBody(resultText);
-                  onClose();
-                }}
-              >
-                <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.text }}>
-                  Replace
-                </Text>
-              </Pressable>
+              {!isSelectionScope && (
+                <Pressable
+                  style={[
+                    styles.secondaryAction,
+                    { borderColor: theme.err, backgroundColor: theme.errBg },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    Alert.alert(
+                      "Replace entire note?",
+                      "This will overwrite the entire body of this note with the generated AI output.",
+                      [
+                        { text: "Cancel", style: "cancel" },
+                        {
+                          text: "Replace entire note",
+                          style: "destructive",
+                          onPress: () => {
+                            void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                            onReplaceBody(resultText);
+                            onClose();
+                          },
+                        },
+                      ],
+                    );
+                  }}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: "600", color: theme.err }}>
+                    Replace entire note
+                  </Text>
+                </Pressable>
+              )}
               <Pressable
                 style={[
                   styles.secondaryAction,

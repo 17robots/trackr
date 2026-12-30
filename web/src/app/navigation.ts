@@ -4,7 +4,7 @@
 
 import { createMemo, createSignal, type Accessor, type Setter } from "solid-js";
 import { encodeFlatDcf, getNodeTitleMap, parseFlatDcf, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
-import { parseWikilinkRef } from "../markdownHelpers";
+import { parseWikilinkRef } from "../markdownLeaf";
 import type { OpenDisplayMode } from "../NodePageView";
 import type { ContainerTab, WorkspaceTab } from "../workspacePrefs";
 import type { PeekState } from "./modalState";

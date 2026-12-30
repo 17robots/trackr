@@ -463,301 +463,96 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     };
   }
 
-  async function refreshSecrets() {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      setSecrets((await client().listSecrets(ws.id)).secrets);
-    } catch (e) {
-      setGlobalError(`Could not load secrets: ${errorText(e)}`);
+  type IntegrationHandlers = ReturnType<
+    typeof import("./automationIntegrations").createAutomationIntegrationHandlers
+  >;
+  let integrationHandlersPromise: Promise<IntegrationHandlers> | null = null;
+  function loadIntegrationHandlers(): Promise<IntegrationHandlers> {
+    if (!integrationHandlersPromise) {
+      integrationHandlersPromise = import("./automationIntegrations").then((m) =>
+        m.createAutomationIntegrationHandlers({
+          client,
+          workspace,
+          showToast,
+          setGlobalError,
+          askConfirm: deps.askConfirm,
+          setSecrets,
+          setConnections,
+          setConnectionInputs,
+          setConnectionOutputs,
+          integrationPacks,
+          setIntegrationPacks,
+        }),
+      );
     }
+    return integrationHandlersPromise;
   }
 
-  async function saveSecret(name: string, value: string): Promise<boolean> {
-    const ws = workspace();
-    if (!ws) return false;
-    try {
-      await client().setSecret(ws.id, name, value);
-      await refreshSecrets();
-      showToast(`Saved secret “${name}”`);
-      return true;
-    } catch (e) {
-      showToast(`Could not save “${name}”: ${errorText(e)}`);
-      return false;
-    }
-  }
-
-  async function removeSecret(name: string) {
-    const ws = workspace();
-    if (!ws) return;
-    if (deps.askConfirm) {
-      const ok = await deps.askConfirm({
-        title: "Delete secret?",
-        message: `Delete secret "${name}"? Automations referencing {{secret.${name}}} will stop working.`,
-        confirmLabel: "Delete secret",
-        danger: true,
-      });
-      if (!ok) return;
-    }
-    try {
-      await client().deleteSecret(ws.id, name);
-      await refreshSecrets();
-      showToast(`Deleted secret “${name}”`);
-    } catch (e) {
-      showToast(`Could not delete “${name}”: ${errorText(e)}`);
-    }
-  }
-
-  async function refreshIntegrations(): Promise<{ packs: IntegrationPackInfo[]; registry_url: string }> {
-    const ws = workspace();
-    if (!ws) return { packs: [], registry_url: "" };
-    try {
-      const res = await client().listIntegrations(ws.id);
-      const packs = res.packs ?? [];
-      setIntegrationPacks(packs);
-      if (packs.length > 0) {
-        const { syncIntegrationPacksToCatalog } = await import("../automations/providerCatalog");
-        syncIntegrationPacksToCatalog(packs);
-      }
-      return { packs, registry_url: res.registry_url ?? "" };
-    } catch {
-      return { packs: integrationPacks(), registry_url: "" };
-    }
-  }
-
-  async function refreshConnections() {
-    const ws = workspace();
-    if (!ws) return;
-    void refreshIntegrations();
-    try {
-      setConnections((await client().listConnections(ws.id)).connections);
-    } catch {
-      // older server without /connections
-    }
-    try {
-      const [ins, outs] = await Promise.all([
-        client().listConnectionInputs(ws.id),
-        client().listConnectionOutputs(ws.id),
-      ]);
-      setConnectionInputs(ins.inputs);
-      setConnectionOutputs(outs.outputs);
-    } catch {
-      // older server without /connection-inputs or /connection-outputs
-    }
-  }
-
-  async function toggleOfficialPack(id: string, enabled: boolean): Promise<IntegrationPackInfo | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      const res = await client().toggleOfficialIntegration(ws.id, id, enabled);
-      await refreshIntegrations();
-      showToast(`${res.name} ${res.enabled ? "enabled" : "disabled"}`);
-      return res;
-    } catch (e) {
-      showToast(`Could not update integration: ${errorText(e)}`);
-      return null;
-    }
-  }
-
-  async function saveCustomOrCommunityPack(
+  const refreshSecrets = () => loadIntegrationHandlers().then((h) => h.refreshSecrets());
+  const saveSecret = (name: string, value: string): Promise<boolean> =>
+    loadIntegrationHandlers().then((h) => h.saveSecret(name, value));
+  const removeSecret = (name: string) => loadIntegrationHandlers().then((h) => h.removeSecret(name));
+  const refreshIntegrations = (): Promise<{ packs: IntegrationPackInfo[]; registry_url: string }> =>
+    loadIntegrationHandlers().then((h) => h.refreshIntegrations());
+  const refreshConnections = () => loadIntegrationHandlers().then((h) => h.refreshConnections());
+  const toggleOfficialPack = (id: string, enabled: boolean): Promise<IntegrationPackInfo | null> =>
+    loadIntegrationHandlers().then((h) => h.toggleOfficialPack(id, enabled));
+  const saveCustomOrCommunityPack = (
     id: string,
-    payload: { tier: "community" | "custom"; source_url?: string; enabled?: boolean; manifest: IntegrationPackManifest },
-  ): Promise<IntegrationPackInfo | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      const res = await client().saveIntegrationPack(ws.id, id, payload);
-      await refreshIntegrations();
-      showToast(`Saved integration “${res.name}”`);
-      return res;
-    } catch (e) {
-      showToast(`Could not save integration: ${errorText(e)}`);
-      return null;
-    }
-  }
-
-  async function installPackFromUrl(url: string, preview = false) {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      const res = await client().installIntegrationFromUrl(ws.id, url, preview);
-      if (!preview) {
-        await refreshIntegrations();
-        showToast(`Installed “${res.name}”`);
-      }
-      return res;
-    } catch (e) {
-      showToast(`Install failed: ${errorText(e)}`);
-      return null;
-    }
-  }
-
-  async function removeIntegrationPack(id: string): Promise<boolean> {
-    const ws = workspace();
-    if (!ws) return false;
-    try {
-      await client().deleteIntegrationPack(ws.id, id);
-      await refreshIntegrations();
-      showToast(`Uninstalled integration “${id}”`);
-      return true;
-    } catch (e) {
-      showToast(`Could not uninstall: ${errorText(e)}`);
-      return false;
-    }
-  }
-
-  async function listCommunityPacks(registryUrl?: string): Promise<CommunityRegistryResponse | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      return await client().listCommunityIntegrations(ws.id, registryUrl);
-    } catch {
-      return null;
-    }
-  }
-
-  async function loadConnectionResources(connectionName: string, refresh = false): Promise<ConnectionResources | null> {
-    const ws = workspace();
-    if (!ws || !connectionName) return null;
-    try {
-      return await client().getConnectionResources(ws.id, connectionName, refresh);
-    } catch {
-      return null;
-    }
-  }
-
-  async function saveConnectionInputDef(
+    payload: {
+      tier: "community" | "custom";
+      source_url?: string;
+      enabled?: boolean;
+      manifest: IntegrationPackManifest;
+    },
+  ): Promise<IntegrationPackInfo | null> =>
+    loadIntegrationHandlers().then((h) => h.saveCustomOrCommunityPack(id, payload));
+  const installPackFromUrl = (url: string, preview = false) =>
+    loadIntegrationHandlers().then((h) => h.installPackFromUrl(url, preview));
+  const removeIntegrationPack = (id: string): Promise<boolean> =>
+    loadIntegrationHandlers().then((h) => h.removeIntegrationPack(id));
+  const listCommunityPacks = (registryUrl?: string): Promise<CommunityRegistryResponse | null> =>
+    loadIntegrationHandlers().then((h) => h.listCommunityPacks(registryUrl));
+  const loadConnectionResources = (
+    connectionName: string,
+    refresh = false,
+  ): Promise<ConnectionResources | null> =>
+    loadIntegrationHandlers().then((h) => h.loadConnectionResources(connectionName, refresh));
+  const saveConnectionInputDef = (
     id: number | null,
     payload: SaveConnectionInputPayload,
-  ): Promise<ConnectionInputDef | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      const saved = id
-        ? await client().updateConnectionInput(ws.id, id, payload)
-        : await client().createConnectionInput(ws.id, payload);
-      await refreshConnections();
-      showToast(`Saved input “${saved.name}”`);
-      return saved;
-    } catch (e) {
-      showToast(`Could not save input: ${errorText(e)}`);
-      return null;
-    }
-  }
-
-  async function deleteConnectionInputDef(id: number): Promise<void> {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      await client().deleteConnectionInput(ws.id, id);
-      await refreshConnections();
-      showToast("Deleted input");
-    } catch (e) {
-      showToast(`Could not delete input: ${errorText(e)}`);
-    }
-  }
-
-  async function testConnectionInputDef(payload: {
+  ): Promise<ConnectionInputDef | null> =>
+    loadIntegrationHandlers().then((h) => h.saveConnectionInputDef(id, payload));
+  const deleteConnectionInputDef = (id: number): Promise<void> =>
+    loadIntegrationHandlers().then((h) => h.deleteConnectionInputDef(id));
+  const testConnectionInputDef = (payload: {
     connection_name: string;
     event_kind: string;
     config: Record<string, unknown>;
     live?: boolean;
-  }): Promise<TestConnectionInputResult | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      return await client().testConnectionInput(ws.id, payload);
-    } catch (e) {
-      return { ok: false, error: errorText(e) };
-    }
-  }
-
-  async function saveConnectionOutputDef(
+  }): Promise<TestConnectionInputResult | null> =>
+    loadIntegrationHandlers().then((h) => h.testConnectionInputDef(payload));
+  const saveConnectionOutputDef = (
     id: number | null,
     payload: SaveConnectionOutputPayload,
-  ): Promise<ConnectionOutputDef | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      const saved = id
-        ? await client().updateConnectionOutput(ws.id, id, payload)
-        : await client().createConnectionOutput(ws.id, payload);
-      await refreshConnections();
-      showToast(`Saved output “${saved.name}”`);
-      return saved;
-    } catch (e) {
-      showToast(`Could not save output: ${errorText(e)}`);
-      return null;
-    }
-  }
-
-  async function deleteConnectionOutputDef(id: number): Promise<void> {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      await client().deleteConnectionOutput(ws.id, id);
-      await refreshConnections();
-      showToast("Deleted output");
-    } catch (e) {
-      showToast(`Could not delete output: ${errorText(e)}`);
-    }
-  }
-
-  async function testConnectionOutputDef(payload: {
+  ): Promise<ConnectionOutputDef | null> =>
+    loadIntegrationHandlers().then((h) => h.saveConnectionOutputDef(id, payload));
+  const deleteConnectionOutputDef = (id: number): Promise<void> =>
+    loadIntegrationHandlers().then((h) => h.deleteConnectionOutputDef(id));
+  const testConnectionOutputDef = (payload: {
     connection_name: string;
     action_kind: string;
     config: Record<string, unknown>;
     params?: Record<string, string>;
     send?: boolean;
-  }): Promise<TestConnectionOutputResult | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      return await client().testConnectionOutput(ws.id, payload);
-    } catch (e) {
-      return { ok: false, error: errorText(e) };
-    }
-  }
-
-  async function saveConnection(name: string, input: UpsertConnectionInput): Promise<boolean> {
-    const ws = workspace();
-    if (!ws) return false;
-    try {
-      await client().upsertConnection(ws.id, name, input);
-      await refreshConnections();
-      showToast(`Saved connection “${name}”`);
-      return true;
-    } catch (e) {
-      showToast(`Could not save connection “${name}”: ${errorText(e)}`);
-      return false;
-    }
-  }
-
-  async function removeConnection(name: string) {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      await client().deleteConnection(ws.id, name);
-      await refreshConnections();
-      showToast(`Deleted connection “${name}”`);
-    } catch (e) {
-      showToast(`Could not delete “${name}”: ${errorText(e)}`);
-    }
-  }
-
-  async function refreshConnectionToken(name: string) {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      await client().refreshConnection(ws.id, name);
-      await refreshConnections();
-      showToast(`Refreshed “${name}”`);
-    } catch (e) {
-      await refreshConnections();
-      showToast(`Refresh failed for “${name}”: ${errorText(e)}`);
-    }
-  }
+  }): Promise<TestConnectionOutputResult | null> =>
+    loadIntegrationHandlers().then((h) => h.testConnectionOutputDef(payload));
+  const saveConnection = (name: string, input: UpsertConnectionInput): Promise<boolean> =>
+    loadIntegrationHandlers().then((h) => h.saveConnection(name, input));
+  const removeConnection = (name: string) =>
+    loadIntegrationHandlers().then((h) => h.removeConnection(name));
+  const refreshConnectionToken = (name: string) =>
+    loadIntegrationHandlers().then((h) => h.refreshConnectionToken(name));
 
   function connectionOAuthUrl(name: string): string {
     const ws = workspace();

@@ -441,4 +441,20 @@ export function rankSidebarFilterHits(nodes: TrackrNode[], rawQuery: string, lim
   return scored.slice(0, limit).map((s) => s.node);
 }
 
+/**
+ * Toggle CommandPalette Open/Commands mode only on plain Tab while the search input is
+ * focused, or via Ctrl+Tab from anywhere inside the modal. All other Tab / Shift+Tab
+ * presses fall through to normal modal keyboard focus traversal.
+ */
+export function shouldToggleCommandPaletteModeOnTab(
+  e: Pick<KeyboardEvent, "key" | "ctrlKey" | "shiftKey" | "altKey" | "metaKey">,
+  activeElement: EventTarget | null,
+  inputEl: HTMLInputElement | undefined,
+): boolean {
+  if (e.key !== "Tab" || e.altKey || e.metaKey) return false;
+  if (e.ctrlKey) return true;
+  if (e.shiftKey) return false;
+  return Boolean(inputEl && activeElement === inputEl);
+}
+
 export { buildNodeHash, parseNodeIdFromHash } from "./workspacePrefs";

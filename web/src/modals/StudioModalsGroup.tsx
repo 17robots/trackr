@@ -210,6 +210,7 @@ export function StudioModalsGroup() {
             automations={automations()}
             reports={hostReports()}
             starters={BUILTIN_TEMPLATES.filter((b) => b.view === "collection" && b.collection)}
+            askConfirm={askConfirm}
             onClose={() => setAddBlockKind(null)}
             onAdd={handleAddBlock}
           />
@@ -484,6 +485,7 @@ export function StudioModalsGroup() {
                   onPushRemote={() => client().pushPublishSite(ws().id, page().id)}
                   publicUrlFor={(cfg) => client().publicSiteUrl(cfg)}
                   exportUrl={client().publishExportUrl(ws().id, page().id)}
+                  askConfirm={askConfirm}
                   onToast={(msg) => showToast(msg)}
                   onChanged={() => void refreshAutoRemoteSites()}
                 />

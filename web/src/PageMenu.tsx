@@ -121,6 +121,14 @@ export interface PageMenuProps {
   onDelete?: () => void;
   /** Extra export formats only some pages have (a canvas file). */
   exportExtra?: (close: () => void) => JSX.Element;
+  /** Controls already visible in the adjacent PageHeader bar; omitted from PageMenu to avoid duplication. */
+  headerControls?: {
+    view?: boolean;
+    pin?: boolean;
+    model?: boolean;
+    unlock?: boolean;
+    peekMode?: boolean;
+  };
 }
 
 /**
@@ -132,6 +140,7 @@ export function PageMenu(props: PageMenuProps) {
   // The menu shows the Export or Share submenu in its place while active.
   const [exportOpen, setExportOpen] = createSignal(false);
   const [shareOpen, setShareOpen] = createSignal(false);
+  const [styleOpen, setStyleOpen] = createSignal(false);
   const [shareLoading, setShareLoading] = createSignal(false);
   const [shareUrl, setShareUrl] = createSignal<string | null>(null);
   const [shareCopied, setShareCopied] = createSignal(false);
@@ -151,6 +160,7 @@ export function PageMenu(props: PageMenuProps) {
     if (!isOpen) {
       setExportOpen(false);
       setShareOpen(false);
+      setStyleOpen(false);
       setShareCopied(false);
     }
   });
@@ -363,7 +373,7 @@ export function PageMenu(props: PageMenuProps) {
             </div>
           </Show>
           <Show when={!exportOpen() && !shareOpen()}>
-            <Show when={props.onChangeView && canEdit()}>
+            <Show when={props.onChangeView && canEdit() && !props.headerControls?.view}>
               <div class="popover-label">View</div>
               <PageViewPicker
                 view={props.view}
@@ -381,35 +391,6 @@ export function PageMenu(props: PageMenuProps) {
                 <Show when={props.onRevealInSidebar}>
                   {item("page-menu-reveal", "◎", "Reveal in sidebar", run(() => props.onRevealInSidebar?.()))}
                 </Show>
-                <Show when={props.onOpenSettings}>
-                  {item(
-                    "page-menu-settings",
-                    <IconSettings size={13} />,
-                    "Page settings",
-                    run(() => props.onOpenSettings?.()),
-                    <Show when={(props.settingsCount ?? 0) > 0}>
-                      <span class="popover-item-meta">{props.settingsCount}</span>
-                    </Show>,
-                  )}
-                </Show>
-                <Show when={props.onOpenGraph}>
-                  {item("page-menu-graph", "◈", "Knowledge Graph", run(() => props.onOpenGraph?.()), <span class="popover-item-meta">⌘⇧G</span>)}
-                </Show>
-                <Show when={props.onOpenHistory}>
-                  {item("page-menu-history", "◷", "Page History", run(() => props.onOpenHistory?.()))}
-                </Show>
-                <Show when={props.onAttach && canEdit()}>
-                  {item("page-menu-attach", "+", <>{props.attachBusy ? "Uploading…" : "Attach image or file"}</>, run(() => props.onAttach?.()))}
-                </Show>
-                <Show when={props.onOpenModelPicker && canEdit()}>
-                  {item(
-                    "page-menu-model",
-                    "❖",
-                    <>{props.hasModels ? "Manage models…" : "Attach model…"}</>,
-                    run(() => props.onOpenModelPicker?.()),
-                    <span class="popover-item-meta">M</span>,
-                  )}
-                </Show>
                 <Show when={props.onMoveToCollection && canEdit()}>
                   {item(
                     "page-menu-move",
@@ -424,36 +405,15 @@ export function PageMenu(props: PageMenuProps) {
                     run(() => props.onMoveToCollection?.()),
                   )}
                 </Show>
+                <Show when={props.onOpenHistory}>
+                  {item("page-menu-history", "◷", "Page History", run(() => props.onOpenHistory?.()))}
+                </Show>
                 <Show when={canEdit() && activePageTimer()?.nodeId !== props.page().id}>
                   {item(
                     "page-menu-timer",
                     "◷",
                     <>{activePageTimer() ? "Switch focus timer here" : "Start focus timer"}</>,
                     run(() => startPageTimer(props.page())),
-                  )}
-                </Show>
-                <Show when={props.onOpenIconPicker && canEdit()}>
-                  {item(
-                    "page-menu-icon",
-                    "☺",
-                    <>{props.hasIcon ? "Change icon" : "Add icon"}</>,
-                    run(() => props.onOpenIconPicker?.()),
-                  )}
-                </Show>
-                <Show when={props.onOpenCoverPicker && canEdit()}>
-                  {item(
-                    "page-menu-cover",
-                    "▧",
-                    <>{props.hasCover ? "Change cover" : "Add cover"}</>,
-                    run(() => props.onOpenCoverPicker?.()),
-                  )}
-                </Show>
-                <Show when={props.onAddDescription && !props.hasDescription && canEdit()}>
-                  {item(
-                    "page-menu-desc",
-                    "¶",
-                    "Add description",
-                    run(() => props.onAddDescription?.()),
                   )}
                 </Show>
                 <Show when={props.onToggleOutline}>
@@ -464,7 +424,33 @@ export function PageMenu(props: PageMenuProps) {
                     run(() => props.onToggleOutline?.()),
                   )}
                 </Show>
-                <Show when={props.onTogglePin && canEdit()}>
+                <Show when={props.onAttach && canEdit()}>
+                  {item("page-menu-attach", "+", <>{props.attachBusy ? "Uploading…" : "Attach image or file"}</>, run(() => props.onAttach?.()))}
+                </Show>
+                <Show when={props.onOpenGraph}>
+                  {item("page-menu-graph", "◈", "Knowledge Graph", run(() => props.onOpenGraph?.()), <span class="popover-item-meta">⌘⇧G</span>)}
+                </Show>
+                <Show when={props.onOpenSettings}>
+                  {item(
+                    "page-menu-settings",
+                    <IconSettings size={13} />,
+                    "Page settings",
+                    run(() => props.onOpenSettings?.()),
+                    <Show when={(props.settingsCount ?? 0) > 0}>
+                      <span class="popover-item-meta">{props.settingsCount}</span>
+                    </Show>,
+                  )}
+                </Show>
+                <Show when={props.onOpenModelPicker && canEdit() && !props.headerControls?.model}>
+                  {item(
+                    "page-menu-model",
+                    "❖",
+                    <>{props.hasModels ? "Manage models…" : "Attach model…"}</>,
+                    run(() => props.onOpenModelPicker?.()),
+                    <span class="popover-item-meta">M</span>,
+                  )}
+                </Show>
+                <Show when={props.onTogglePin && canEdit() && !props.headerControls?.pin}>
                   {item(
                     "page-menu-pin",
                     <>{props.isPinned ? "★" : "☆"}</>,
@@ -472,207 +458,274 @@ export function PageMenu(props: PageMenuProps) {
                     () => props.onTogglePin?.(),
                   )}
                 </Show>
-                <Show when={props.onToggleLock && canEdit()}>
-                  {item(
-                    props.pageLocked ? "page-menu-lock active" : "page-menu-lock",
-                    <>{props.pageLocked ? "🔓" : "🔒"}</>,
-                    <>{props.pageLocked ? "Unlock page" : "Lock page"}</>,
-                    () => props.onToggleLock?.(),
-                  )}
-                </Show>
             </div>
 
-            <Show when={props.onSetFullWidth || props.onSetHideTitle || props.onSetEditorMode || props.onTogglePeekMode}>
+            <Show
+              when={
+                props.onSetFullWidth ||
+                props.onSetHideTitle ||
+                props.onSetPageFont ||
+                props.onSetSmallText ||
+                props.onSetEditorMode ||
+                (props.onTogglePeekMode && !props.headerControls?.peekMode) ||
+                (props.onOpenIconPicker && canEdit()) ||
+                (props.onOpenCoverPicker && canEdit()) ||
+                (props.onAddDescription && !props.hasDescription && canEdit()) ||
+                (props.onToggleLock && canEdit() && !(props.pageLocked && props.headerControls?.unlock))
+              }
+            >
               <div class="popover-sep" />
-              <div class="popover-label">Display</div>
               <div class="popover-list">
-                <Show when={props.onSetFullWidth}>
-                  <div class="popover-mode-row">
-                    <span class="popover-mode-label">Width</span>
-                    <div class="doc-mode-pills">
-                      <button
-                        type="button"
-                        class={!props.fullWidth ? "ghost-pill active" : "ghost-pill"}
-                        title="Standard width (Shift+W)"
-                        onClick={() => {
-                          if (props.fullWidth) props.onSetFullWidth?.(false);
-                        }}
-                      >
-                        Standard
-                      </button>
-                      <button
-                        type="button"
-                        class={props.fullWidth ? "ghost-pill active" : "ghost-pill"}
-                        title="Full width (Shift+W)"
-                        onClick={() => {
-                          if (!props.fullWidth) props.onSetFullWidth?.(true);
-                        }}
-                      >
-                        Full
-                      </button>
-                    </div>
-                  </div>
-                </Show>
-                <Show when={props.onSetHideTitle}>
-                  <div class="popover-mode-row">
-                    <span class="popover-mode-label">Title</span>
-                    <div class="doc-mode-pills">
-                      <button
-                        type="button"
-                        class={!props.hideTitle ? "ghost-pill active" : "ghost-pill"}
-                        title="Show page title"
-                        onClick={() => {
-                          if (props.hideTitle) props.onSetHideTitle?.(false);
-                        }}
-                      >
-                        Show
-                      </button>
-                      <button
-                        type="button"
-                        class={props.hideTitle ? "ghost-pill active" : "ghost-pill"}
-                        title="Hide page title"
-                        onClick={() => {
-                          if (!props.hideTitle) props.onSetHideTitle?.(true);
-                        }}
-                      >
-                        Hide
-                      </button>
-                    </div>
-                  </div>
-                </Show>
-                <Show when={props.onSetPageFont}>
-                  <div class="popover-mode-row">
-                    <span class="popover-mode-label">Font</span>
-                    <div class="doc-mode-pills">
-                      <button
-                        type="button"
-                        class={(props.pageFont ?? "sans") === "sans" ? "ghost-pill active" : "ghost-pill"}
-                        onClick={() => props.onSetPageFont?.("sans")}
-                      >
-                        Sans
-                      </button>
-                      <button
-                        type="button"
-                        class={props.pageFont === "serif" ? "ghost-pill active" : "ghost-pill"}
-                        style="font-family: Georgia, serif"
-                        onClick={() => props.onSetPageFont?.("serif")}
-                      >
-                        Serif
-                      </button>
-                      <button
-                        type="button"
-                        class={props.pageFont === "mono" ? "ghost-pill active" : "ghost-pill"}
-                        style="font-family: var(--font-mono)"
-                        onClick={() => props.onSetPageFont?.("mono")}
-                      >
-                        Mono
-                      </button>
-                    </div>
-                  </div>
-                </Show>
-                <Show when={props.onSetSmallText}>
-                  <div class="popover-mode-row">
-                    <span class="popover-mode-label">Text size</span>
-                    <div class="doc-mode-pills">
-                      <button
-                        type="button"
-                        class={!props.smallText ? "ghost-pill active" : "ghost-pill"}
-                        onClick={() => props.onSetSmallText?.(false)}
-                      >
-                        Default
-                      </button>
-                      <button
-                        type="button"
-                        class={props.smallText ? "ghost-pill active" : "ghost-pill"}
-                        onClick={() => props.onSetSmallText?.(true)}
-                      >
-                        Small
-                      </button>
-                    </div>
-                  </div>
-                </Show>
-                <Show when={props.onSetEditorMode}>
-                  <div class="popover-mode-row">
-                    <span class="popover-mode-label">Focus</span>
-                    <div class="doc-mode-pills">
-                      <button
-                        type="button"
-                        class={!focusMode() ? "ghost-pill active" : "ghost-pill"}
-                        title="Normal brightness"
-                        onClick={() => saveFocusModeEnabled(false)}
-                      >
-                        Off
-                      </button>
-                      <button
-                        type="button"
-                        class={focusMode() ? "ghost-pill active" : "ghost-pill"}
-                        title="Spotlight active paragraph while writing"
-                        onClick={() => saveFocusModeEnabled(true)}
-                      >
-                        Spotlight
-                      </button>
-                    </div>
-                  </div>
-                </Show>
-                <div class="popover-mode-row">
-                  <span class="popover-mode-label">Footer links</span>
-                  <div class="doc-mode-pills">
-                    <button
-                      type="button"
-                      class={!footerLinks() ? "ghost-pill active" : "ghost-pill"}
-                      title="Keep Backlinks & Linked Relations in the Right Sidebar for cleaner, faster pages"
-                      onClick={() => saveShowPageFooterLinks(false)}
-                    >
-                      Sidebar
-                    </button>
-                    <button
-                      type="button"
-                      class={footerLinks() ? "ghost-pill active" : "ghost-pill"}
-                      title="Also show Backlinks, Outgoing Links, Relations & Comments below pages"
-                      onClick={() => saveShowPageFooterLinks(true)}
-                    >
-                      In page
-                    </button>
-                  </div>
-                </div>
-                <Show when={props.onSetEditorMode}>
-                  <div class="popover-mode-row">
-                    <span class="popover-mode-label">Editor</span>
-                    <div class="doc-mode-pills">
-                      <button
-                        type="button"
-                        class={props.editorMode === "live" ? "ghost-pill active" : "ghost-pill"}
-                        onClick={() => props.onSetEditorMode?.("live")}
-                      >
-                        Live
-                      </button>
-                      <button
-                        type="button"
-                        class={props.editorMode === "source" ? "ghost-pill active" : "ghost-pill"}
-                        onClick={() => props.onSetEditorMode?.("source")}
-                      >
-                        Source
-                      </button>
-                      <button
-                        type="button"
-                        class={props.editorMode === "preview" ? "ghost-pill active" : "ghost-pill"}
-                        title="Reading view (⌘E)"
-                        onClick={() => props.onSetEditorMode?.("preview")}
-                      >
-                        Read
-                      </button>
-                    </div>
-                  </div>
-                </Show>
-                <Show when={props.onTogglePeekMode}>
-                  {item(
-                    "page-menu-peek-mode",
-                    <>{props.peekMode === "center" ? "◧" : "◫"}</>,
-                    <>{props.peekMode === "center" ? "Switch to Side peek" : "Switch to Center card"}</>,
-                    run(() => props.onTogglePeekMode?.()),
-                  )}
-                </Show>
+                <button
+                  type="button"
+                  class={styleOpen() ? "popover-item page-menu-style-toggle active" : "popover-item page-menu-style-toggle"}
+                  aria-expanded={styleOpen() ? "true" : "false"}
+                  onClick={() => setStyleOpen(!styleOpen())}
+                >
+                  <span class="base-view-icon">Aa</span>
+                  <span class="popover-item-label">Style &amp; Editor</span>
+                  <span class="popover-item-meta">
+                    {[
+                      props.fullWidth ? "Full" : null,
+                      props.pageFont && props.pageFont !== "sans"
+                        ? props.pageFont === "serif"
+                          ? "Serif"
+                          : "Mono"
+                        : null,
+                      props.editorMode && props.editorMode !== "live"
+                        ? props.editorMode === "source"
+                          ? "Source"
+                          : "Read"
+                        : null,
+                      props.pageLocked ? "Locked" : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || (styleOpen() ? "▾" : "▸")}
+                  </span>
+                </button>
               </div>
+              <Show when={styleOpen()}>
+                <div class="popover-list page-menu-style-panel">
+                  <Show when={props.onOpenIconPicker && canEdit()}>
+                    {item(
+                      "page-menu-icon",
+                      "☺",
+                      <>{props.hasIcon ? "Change icon" : "Add icon"}</>,
+                      run(() => props.onOpenIconPicker?.()),
+                    )}
+                  </Show>
+                  <Show when={props.onOpenCoverPicker && canEdit()}>
+                    {item(
+                      "page-menu-cover",
+                      "▧",
+                      <>{props.hasCover ? "Change cover" : "Add cover"}</>,
+                      run(() => props.onOpenCoverPicker?.()),
+                    )}
+                  </Show>
+                  <Show when={props.onAddDescription && !props.hasDescription && canEdit()}>
+                    {item(
+                      "page-menu-desc",
+                      "¶",
+                      "Add description",
+                      run(() => props.onAddDescription?.()),
+                    )}
+                  </Show>
+                  <Show when={props.onToggleLock && canEdit() && !(props.pageLocked && props.headerControls?.unlock)}>
+                    {item(
+                      props.pageLocked ? "page-menu-lock active" : "page-menu-lock",
+                      <>{props.pageLocked ? "🔓" : "🔒"}</>,
+                      <>{props.pageLocked ? "Unlock page" : "Lock page"}</>,
+                      () => props.onToggleLock?.(),
+                    )}
+                  </Show>
+                  <Show when={props.onSetFullWidth}>
+                    <div class="popover-mode-row">
+                      <span class="popover-mode-label">Width</span>
+                      <div class="doc-mode-pills">
+                        <button
+                          type="button"
+                          class={!props.fullWidth ? "ghost-pill active" : "ghost-pill"}
+                          title="Standard width (Shift+W)"
+                          onClick={() => {
+                            if (props.fullWidth) props.onSetFullWidth?.(false);
+                          }}
+                        >
+                          Standard
+                        </button>
+                        <button
+                          type="button"
+                          class={props.fullWidth ? "ghost-pill active" : "ghost-pill"}
+                          title="Full width (Shift+W)"
+                          onClick={() => {
+                            if (!props.fullWidth) props.onSetFullWidth?.(true);
+                          }}
+                        >
+                          Full
+                        </button>
+                      </div>
+                    </div>
+                  </Show>
+                  <Show when={props.onSetHideTitle}>
+                    <div class="popover-mode-row">
+                      <span class="popover-mode-label">Title</span>
+                      <div class="doc-mode-pills">
+                        <button
+                          type="button"
+                          class={!props.hideTitle ? "ghost-pill active" : "ghost-pill"}
+                          title="Show page title"
+                          onClick={() => {
+                            if (props.hideTitle) props.onSetHideTitle?.(false);
+                          }}
+                        >
+                          Show
+                        </button>
+                        <button
+                          type="button"
+                          class={props.hideTitle ? "ghost-pill active" : "ghost-pill"}
+                          title="Hide page title"
+                          onClick={() => {
+                            if (!props.hideTitle) props.onSetHideTitle?.(true);
+                          }}
+                        >
+                          Hide
+                        </button>
+                      </div>
+                    </div>
+                  </Show>
+                  <Show when={props.onSetPageFont}>
+                    <div class="popover-mode-row">
+                      <span class="popover-mode-label">Font</span>
+                      <div class="doc-mode-pills">
+                        <button
+                          type="button"
+                          class={(props.pageFont ?? "sans") === "sans" ? "ghost-pill active" : "ghost-pill"}
+                          onClick={() => props.onSetPageFont?.("sans")}
+                        >
+                          Sans
+                        </button>
+                        <button
+                          type="button"
+                          class={props.pageFont === "serif" ? "ghost-pill active" : "ghost-pill"}
+                          style="font-family: Georgia, serif"
+                          onClick={() => props.onSetPageFont?.("serif")}
+                        >
+                          Serif
+                        </button>
+                        <button
+                          type="button"
+                          class={props.pageFont === "mono" ? "ghost-pill active" : "ghost-pill"}
+                          style="font-family: var(--font-mono)"
+                          onClick={() => props.onSetPageFont?.("mono")}
+                        >
+                          Mono
+                        </button>
+                      </div>
+                    </div>
+                  </Show>
+                  <Show when={props.onSetSmallText}>
+                    <div class="popover-mode-row">
+                      <span class="popover-mode-label">Text size</span>
+                      <div class="doc-mode-pills">
+                        <button
+                          type="button"
+                          class={!props.smallText ? "ghost-pill active" : "ghost-pill"}
+                          onClick={() => props.onSetSmallText?.(false)}
+                        >
+                          Default
+                        </button>
+                        <button
+                          type="button"
+                          class={props.smallText ? "ghost-pill active" : "ghost-pill"}
+                          onClick={() => props.onSetSmallText?.(true)}
+                        >
+                          Small
+                        </button>
+                      </div>
+                    </div>
+                  </Show>
+                  <Show when={props.onSetEditorMode}>
+                    <div class="popover-mode-row">
+                      <span class="popover-mode-label">Focus</span>
+                      <div class="doc-mode-pills">
+                        <button
+                          type="button"
+                          class={!focusMode() ? "ghost-pill active" : "ghost-pill"}
+                          title="Normal brightness"
+                          onClick={() => saveFocusModeEnabled(false)}
+                        >
+                          Off
+                        </button>
+                        <button
+                          type="button"
+                          class={focusMode() ? "ghost-pill active" : "ghost-pill"}
+                          title="Spotlight active paragraph while writing"
+                          onClick={() => saveFocusModeEnabled(true)}
+                        >
+                          Spotlight
+                        </button>
+                      </div>
+                    </div>
+                  </Show>
+                  <div class="popover-mode-row">
+                    <span class="popover-mode-label">Footer links</span>
+                    <div class="doc-mode-pills">
+                      <button
+                        type="button"
+                        class={!footerLinks() ? "ghost-pill active" : "ghost-pill"}
+                        title="Keep Backlinks & Linked Relations in the Right Sidebar for cleaner, faster pages"
+                        onClick={() => saveShowPageFooterLinks(false)}
+                      >
+                        Sidebar
+                      </button>
+                      <button
+                        type="button"
+                        class={footerLinks() ? "ghost-pill active" : "ghost-pill"}
+                        title="Also show Backlinks, Outgoing Links, Relations & Comments below pages"
+                        onClick={() => saveShowPageFooterLinks(true)}
+                      >
+                        In page
+                      </button>
+                    </div>
+                  </div>
+                  <Show when={props.onSetEditorMode}>
+                    <div class="popover-mode-row">
+                      <span class="popover-mode-label">Editor</span>
+                      <div class="doc-mode-pills">
+                        <button
+                          type="button"
+                          class={props.editorMode === "live" ? "ghost-pill active" : "ghost-pill"}
+                          onClick={() => props.onSetEditorMode?.("live")}
+                        >
+                          Live
+                        </button>
+                        <button
+                          type="button"
+                          class={props.editorMode === "source" ? "ghost-pill active" : "ghost-pill"}
+                          onClick={() => props.onSetEditorMode?.("source")}
+                        >
+                          Source
+                        </button>
+                        <button
+                          type="button"
+                          class={props.editorMode === "preview" ? "ghost-pill active" : "ghost-pill"}
+                          title="Reading view (⌘E)"
+                          onClick={() => props.onSetEditorMode?.("preview")}
+                        >
+                          Read
+                        </button>
+                      </div>
+                    </div>
+                  </Show>
+                  <Show when={props.onTogglePeekMode && !props.headerControls?.peekMode}>
+                    {item(
+                      "page-menu-peek-mode",
+                      <>{props.peekMode === "center" ? "◧" : "◫"}</>,
+                      <>{props.peekMode === "center" ? "Switch to Side peek" : "Switch to Center card"}</>,
+                      run(() => props.onTogglePeekMode?.()),
+                    )}
+                  </Show>
+                </div>
+              </Show>
             </Show>
 
             <div class="popover-sep" />

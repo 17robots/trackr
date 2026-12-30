@@ -5,7 +5,7 @@ import { isCanvasPageNode } from "./pageView";
 import { CURSOR_POS_EVENT, type CursorPosDetail } from "./editor/editorCommands";
 import { isCollectionPage } from "./pageView";
 import type { RightSidebarTab } from "./RightSidebar";
-import { computeMarkdownStats } from "./vaultGraph";
+import { computeMarkdownStats } from "./markdownStats";
 
 export interface StatusBarProps {
   currentNode: TrackrNode | null;

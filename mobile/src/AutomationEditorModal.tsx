@@ -41,6 +41,7 @@ import {
   IconZap,
 } from "./Icons";
 import { useTheme } from "./theme";
+import { confirmDiscardChanges } from "./studioGuard";
 import {
   extractOutputParamNames,
   findInputKind,
@@ -128,6 +129,34 @@ export interface AutomationEditorModalProps {
 }
 
 
+/* ==================== Snapshot Helper ==================== */
+
+function serializeAutomationEditorSnapshot(params: {
+  name: string;
+  description: string;
+  enabled: boolean;
+  trigger: AutomationTriggerV2;
+  inputs: EditInput[];
+  steps: EditStep[];
+  runPerm: AutomationRunPerm;
+  runUsersCsv: string;
+}): string {
+  return JSON.stringify({
+    name: params.name.trim(),
+    description: params.description.trim(),
+    enabled: params.enabled,
+    trigger: cleanTrigger(params.trigger),
+    inputs: params.inputs.map(({ uid: _uid, idTouched: _touched, ...rest }) => rest),
+    steps: params.steps.map(({ uid: _uid, props, headers, ...rest }) => ({
+      ...rest,
+      props: props.map(({ k, v }) => ({ k, v })),
+      headers: headers.map(({ k, v }) => ({ k, v })),
+    })),
+    runPerm: params.runPerm,
+    runUsersCsv: params.runUsersCsv.trim(),
+  });
+}
+
 /* ==================== Component ==================== */
 
 export function AutomationEditorModal({
@@ -162,6 +191,7 @@ export function AutomationEditorModal({
   const [numDrafts, setNumDrafts] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [savedSnapshot, setSavedSnapshot] = useState("");
 
   // Preview Matches state
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -184,12 +214,48 @@ export function AutomationEditorModal({
   const pickerStateRef = useRef(pickerState);
   pickerStateRef.current = pickerState;
   const [pickerQuery, setPickerQuery] = useState("");
+  const isDirtyRef = useRef(false);
+  const savingRef = useRef(false);
+  savingRef.current = saving;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const currentSnapshot = useMemo(
+    () =>
+      visible
+        ? serializeAutomationEditorSnapshot({
+            name,
+            description,
+            enabled,
+            trigger,
+            inputs,
+            steps,
+            runPerm,
+            runUsersCsv,
+          })
+        : "",
+    [visible, name, description, enabled, trigger, inputs, steps, runPerm, runUsersCsv],
+  );
+  const isDirty = Boolean(savedSnapshot) && currentSnapshot !== savedSnapshot;
+  isDirtyRef.current = isDirty;
+
+  const handleAttemptClose = () => {
+    confirmDiscardChanges(
+      isDirtyRef.current && !savingRef.current,
+      () => onCloseRef.current(),
+      "this automation",
+    );
+  };
 
   useEffect(() => {
     if (!inline || !visible || !onRegisterBackHandler) return;
     onRegisterBackHandler(() => {
       if (pickerStateRef.current) {
         setPickerState(null);
+        return true;
+      }
+      if (isDirtyRef.current && !savingRef.current) {
+        confirmDiscardChanges(true, () => onCloseRef.current(), "this automation");
         return true;
       }
       return false;
@@ -223,33 +289,47 @@ export function AutomationEditorModal({
         .catch(() => {});
     }
     const d = existingBlock ? parseBlockToDraft(existingBlock) : initialDraft ? initialDraft : parseBlockToDraft(null);
-    setTab("trigger");
-    setName(d.name);
-    setDescription(d.description);
-    setEnabled(d.enabled);
-    setTriggerState({ ...d.trigger, filters: d.trigger.filters ?? [] });
-    setInputs(
-      d.inputs.map((i) => ({
-        uid: uid("in"),
-        id: i.id,
-        idTouched: i.id !== slug(i.label),
-        label: i.label,
-        type: i.type,
-        choicesCsv: (i.choices ?? []).join(", "),
-        required: Boolean(i.required),
-        defaultVal: i.default ?? "",
-      })),
-    );
+    const initTrigger: AutomationTriggerV2 = { ...d.trigger, filters: d.trigger.filters ?? [] };
+    const initInputs: EditInput[] = d.inputs.map((i) => ({
+      uid: uid("in"),
+      id: i.id,
+      idTouched: i.id !== slug(i.label),
+      label: i.label,
+      type: i.type,
+      choicesCsv: (i.choices ?? []).join(", "),
+      required: Boolean(i.required),
+      defaultVal: i.default ?? "",
+    }));
     const editSteps: EditStep[] = d.steps.map((st) => ({
       ...st,
       uid: uid("st"),
       props: toPairs(st.props),
       headers: (st.headers ?? []).map((h) => ({ id: uid("h"), k: h.name, v: h.value })),
     }));
+    const initRunPerm: AutomationRunPerm = d.permissions?.run ?? "inherit";
+    const initRunUsersCsv = (d.permissions?.users ?? []).join(", ");
+    setTab("trigger");
+    setName(d.name);
+    setDescription(d.description);
+    setEnabled(d.enabled);
+    setTriggerState(initTrigger);
+    setInputs(initInputs);
     setSteps(editSteps);
     setExpandedStepUid(editSteps[0]?.uid ?? null);
-    setRunPerm(d.permissions?.run ?? "inherit");
-    setRunUsersCsv((d.permissions?.users ?? []).join(", "));
+    setRunPerm(initRunPerm);
+    setRunUsersCsv(initRunUsersCsv);
+    setSavedSnapshot(
+      serializeAutomationEditorSnapshot({
+        name: d.name,
+        description: d.description,
+        enabled: d.enabled,
+        trigger: initTrigger,
+        inputs: initInputs,
+        steps: editSteps,
+        runPerm: initRunPerm,
+        runUsersCsv: initRunUsersCsv,
+      }),
+    );
     setError("");
     setSaving(false);
     setPreviewRes(null);
@@ -526,6 +606,7 @@ export function AutomationEditorModal({
         automation_json: JSON.stringify({ version: 2, ...draft }),
       });
       await onSave(configDcf, existingBlock ?? undefined);
+      setSavedSnapshot(currentSnapshot);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       onClose();
     } catch (e) {
@@ -1018,7 +1099,13 @@ export function AutomationEditorModal({
       <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom", "left", "right"]}>
         {/* Header */}
         <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-          <Pressable onPress={onClose} style={styles.headerBtn} hitSlop={8}>
+          <Pressable
+            onPress={handleAttemptClose}
+            style={styles.headerBtn}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Close Automation Editor"
+          >
             <IconArrowLeft size={20} color={theme.textSoft} />
           </Pressable>
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -1096,6 +1183,18 @@ export function AutomationEditorModal({
             <Text style={[styles.errorTxt, { color: theme.err }]}>{error}</Text>
           </View>
         ) : null}
+
+        <View
+          style={[
+            styles.desktopHintBar,
+            { backgroundColor: theme.bgElevated, borderBottomColor: theme.border },
+          ]}
+        >
+          <IconAlertCircle size={13} color={theme.textMuted} />
+          <Text style={[styles.desktopHintTxt, { color: theme.textMuted }]} numberOfLines={2}>
+            Desktop recommended for complex editing — quick toggles and simple edits work here on mobile.
+          </Text>
+        </View>
 
         <KeyboardAvoidingView
           style={{ flex: 1 }}
@@ -3731,7 +3830,7 @@ export function AutomationEditorModal({
       visible={visible}
       animationType="slide"
       presentationStyle="fullScreen"
-      onRequestClose={() => (pickerState ? setPickerState(null) : onClose())}
+      onRequestClose={() => (pickerState ? setPickerState(null) : handleAttemptClose())}
     >
       {content}
     </Modal>
@@ -3770,6 +3869,15 @@ const styles = StyleSheet.create({
     flexGrow: 0,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  desktopHintBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  desktopHintTxt: { flex: 1, fontSize: 11.5, lineHeight: 15 },
   tabRow: {
     flexDirection: "row",
     alignItems: "center",

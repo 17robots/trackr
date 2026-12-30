@@ -1,3 +1,4 @@
+import "../styles/07-modals.css";
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import {
   formatFileSize,

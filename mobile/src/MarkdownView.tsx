@@ -1968,6 +1968,18 @@ export const MarkdownBlockRow = memo(function MarkdownBlockRow({
 }: MarkdownBlockRowProps) {
   const { theme } = useTheme();
   const hasRange = rangeStart !== null && rangeEnd !== null;
+  const lastBlockTapRef = useRef(0);
+
+  const handleDoubleTapBlock = () => {
+    if (!onTapBlock || rangeStart === null || rangeEnd === null) return;
+    const now = Date.now();
+    if (now - lastBlockTapRef.current <= 320) {
+      lastBlockTapRef.current = 0;
+      onTapBlock(rangeStart, rangeEnd);
+    } else {
+      lastBlockTapRef.current = now;
+    }
+  };
 
   if (isEditing && renderInlineBlockEditor) {
     return <View>{renderInlineBlockEditor()}</View>;
@@ -2032,14 +2044,10 @@ export const MarkdownBlockRow = memo(function MarkdownBlockRow({
           <Pressable
             style={{ flex: 1, minWidth: 0 }}
             disabled={!onTapBlock || !hasRange}
-            onPress={() => {
-              if (onTapBlock && rangeStart !== null && rangeEnd !== null) {
-                onTapBlock(rangeStart, rangeEnd);
-              }
-            }}
+            onPress={handleDoubleTapBlock}
           >
             <Text
-              selectable={!onTapBlock}
+              selectable
               style={[
                 styles.heading,
                 fontFamilyStyle,
@@ -2074,14 +2082,10 @@ export const MarkdownBlockRow = memo(function MarkdownBlockRow({
       return (
         <Pressable
           disabled={!onTapBlock || !hasRange}
-          onPress={() => {
-            if (onTapBlock && rangeStart !== null && rangeEnd !== null) {
-              onTapBlock(rangeStart, rangeEnd);
-            }
-          }}
+          onPress={handleDoubleTapBlock}
         >
           <Text
-            selectable={!onTapBlock}
+            selectable
             style={[
               styles.paragraph,
               fontFamilyStyle,
@@ -2199,7 +2203,7 @@ export const MarkdownBlockRow = memo(function MarkdownBlockRow({
                   _resolvedLinkSet={resolvedLinkSet}
                 />
               ) : (
-                <Text style={[styles.paragraph, fontFamilyStyle, bodyTextStyle, { color: theme.textSoft }]}>
+                <Text selectable style={[styles.paragraph, fontFamilyStyle, bodyTextStyle, { color: theme.textSoft }]}>
                   {renderInline(block.body)}
                 </Text>
               )}
@@ -2282,18 +2286,14 @@ export const MarkdownBlockRow = memo(function MarkdownBlockRow({
       return (
         <Pressable
           disabled={!onTapBlock || !hasRange}
-          onPress={() => {
-            if (onTapBlock && rangeStart !== null && rangeEnd !== null) {
-              onTapBlock(rangeStart, rangeEnd);
-            }
-          }}
+          onPress={handleDoubleTapBlock}
           style={[
             styles.quote,
             { borderLeftColor: theme.borderStrong, backgroundColor: theme.bgCard },
           ]}
         >
           <Text
-            selectable={!onTapBlock}
+            selectable
             style={[styles.quoteText, fontFamilyStyle, quoteTextStyle, { color: theme.textSoft }]}
           >
             {renderInline(block.text)}

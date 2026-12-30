@@ -542,7 +542,7 @@ export function ModelEditorModal(props: {
         }}
         onSubmit={(e) => void submit(e)}
       >
-        {/* Compact Hero Header: Model Name + Extends + Visual/DCF */}
+        {/* Compact Hero Header: Model Name + Inheritance + Visual/Code */}
         <div class="model-top-bar">
           <div class="model-name-wrap">
             <span class="model-hero-glyph">❖</span>
@@ -565,7 +565,7 @@ export function ModelEditorModal(props: {
               }}
               placeholder="Model name (e.g. task, work/task)…"
             />
-            <Show when={name().trim()}>
+            <Show when={mode() === "code" && name().trim()}>
               <span class="mono-hint">{name().trim()}.dcf</span>
             </Show>
           </div>
@@ -573,13 +573,13 @@ export function ModelEditorModal(props: {
             <Show when={mode() === "visual" && props.existingModels.some((m) => m.name !== name())}>
               <select
                 class="model-extends-select"
-                title="Optional parent model to inherit fields from"
+                title="Optional base template to inherit fields from"
                 value={extendBase()}
                 onChange={(e) => setExtendBase(e.currentTarget.value)}
               >
-                <option value="">No parent</option>
+                <option value="">No base template</option>
                 <For each={props.existingModels.filter((m) => m.name !== name())}>
-                  {(m) => <option value={m.name}>extends {formatModelDisplayName(m.name)}</option>}
+                  {(m) => <option value={m.name}>Inherits from {formatModelDisplayName(m.name)}</option>}
                 </For>
               </select>
             </Show>
@@ -596,7 +596,7 @@ export function ModelEditorModal(props: {
                 class={mode() === "code" ? "active" : ""}
                 onClick={() => void switchMode("code")}
               >
-                DCF
+                Code
               </button>
             </div>
             <button type="button" class="icon-btn" aria-label="Close" onClick={() => void requestClose()}><IconX size={14} /></button>
@@ -714,7 +714,7 @@ export function ModelEditorModal(props: {
                                 )}
                               </For>
                             </optgroup>
-                            <optgroup label="More DCF">
+                            <optgroup label="Advanced">
                               <For each={EXTRA_DCF_TYPES}>
                                 {(pt) => (
                                   <option value={pt.kind}>{pt.label}</option>
@@ -1361,7 +1361,7 @@ export function ModelEditorModal(props: {
                     {(pt) => <option value={pt.kind}>{pt.label}</option>}
                   </For>
                 </optgroup>
-                <optgroup label="More DCF">
+                <optgroup label="Advanced">
                   <For each={EXTRA_DCF_TYPES}>
                     {(pt) => <option value={pt.kind}>{pt.label}</option>}
                   </For>
@@ -1379,11 +1379,11 @@ export function ModelEditorModal(props: {
           </div>
         </Show>
 
-        {/* DCF CODE EDITOR */}
+        {/* SCHEMA CODE EDITOR */}
         <Show when={mode() === "code"}>
           <div class="field">
             <label>
-              <span>DCF 0.6 Schema</span>
+              <span>Schema Code</span>
               <span class="mono-hint">extend base · field?: type = default · a | b</span>
             </label>
             <textarea

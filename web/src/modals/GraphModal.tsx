@@ -1,3 +1,4 @@
+import "../styles/07-modals.css";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "../api";
 import { IconX } from "../Icons";

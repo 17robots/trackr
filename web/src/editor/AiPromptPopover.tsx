@@ -28,6 +28,7 @@ const AI_PRESETS: ReadonlyArray<{ mode: InlineAiMode; label: string; prompt: str
 
 export function AiPromptPopover(props: AiPromptPopoverProps) {
   const [providers, setProviders] = createSignal<AiProviderConnection[]>([]);
+  const [loadingProviders, setLoadingProviders] = createSignal(false);
   const [connection, setConnection] = createSignal("");
   const [mode, setMode] = createSignal<InlineAiMode>("");
   const [prompt, setPrompt] = createSignal("");
@@ -37,6 +38,7 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
   const [busy, setBusy] = createSignal(false);
   let inputRef: HTMLInputElement | undefined;
   let abortCtrl: AbortController | null = null;
+  let loadSeq = 0;
 
   const stopRun = () => {
     if (!abortCtrl) return;
@@ -54,24 +56,48 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
     () => props.open,
     (isOpen) => {
       if (!isOpen) {
+        loadSeq += 1;
         stopRun();
+        setLoadingProviders(false);
         return;
       }
       setMode(props.initialMode ?? "");
       setResult("");
       setError("");
       setPrompt("");
-      queueMicrotask(() => inputRef?.focus());
+      const seq = ++loadSeq;
+      setLoadingProviders(true);
       void (async () => {
         try {
           const res = await props.onLoadProviders();
+          if (seq !== loadSeq) return;
           setProviders(res.connections ?? []);
           setConnection(resolveSelectedAiConnection(connection(), res));
         } catch {
+          if (seq !== loadSeq) return;
           setProviders([]);
           setConnection("");
+        } finally {
+          if (seq === loadSeq) {
+            setLoadingProviders(false);
+          }
         }
       })();
+    },
+  );
+
+  // Focus the prompt input reactively once providers have loaded and <input> is mounted.
+  createEffect(
+    () => [props.open, loadingProviders(), providers().length > 0] as const,
+    ([isOpen, loading, hasProviders]) => {
+      if (!isOpen || loading || !hasProviders) return;
+      queueMicrotask(() => {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => inputRef?.focus());
+        } else {
+          inputRef?.focus();
+        }
+      });
     },
   );
 
@@ -174,16 +200,25 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
         <Show
           when={providers().length > 0}
           fallback={
-            <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "8px" }}>
-              <span class="muted" style={{ "font-size": "12px" }}>
-                No AI provider connected yet. Connect Ollama/LM Studio, Claude, OpenAI, or Gemini.
-              </span>
-              <Show when={props.onOpenAiSettings}>
-                <button type="button" class="btn-primary xs" onClick={() => props.onOpenAiSettings?.()}>
-                  Connect AI…
-                </button>
-              </Show>
-            </div>
+            <Show
+              when={!loadingProviders()}
+              fallback={
+                <div class="muted" role="status" style={{ "font-size": "12px", padding: "2px 0" }}>
+                  Checking AI providers…
+                </div>
+              }
+            >
+              <div style={{ display: "flex", "align-items": "center", "justify-content": "space-between", gap: "8px" }}>
+                <span class="muted" style={{ "font-size": "12px" }}>
+                  No AI provider connected yet. Connect Ollama/LM Studio, Claude, OpenAI, or Gemini.
+                </span>
+                <Show when={props.onOpenAiSettings}>
+                  <button type="button" class="btn-primary xs" onClick={() => props.onOpenAiSettings?.()}>
+                    Connect AI…
+                  </button>
+                </Show>
+              </div>
+            </Show>
           }
         >
           <form
@@ -194,7 +229,12 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
             style={{ display: "flex", gap: "6px" }}
           >
             <input
-              ref={inputRef}
+              ref={(el) => {
+                inputRef = el;
+                if (props.open && !loadingProviders()) {
+                  queueMicrotask(() => el.focus());
+                }
+              }}
               type="text"
               class="input compact"
               style={{ flex: 1, "font-size": "12.5px" }}

@@ -26,6 +26,8 @@ export interface CardsViewProps {
   selectedIdSet?: Set<number>;
   onToggleSelect?: (id: number, shiftKey?: boolean) => void;
   previewCols: string[];
+  hasFilters?: boolean;
+  onClearFilters?: () => void;
   blobBaseUrl?: string;
   cardSize: ExtendedCardSize;
   previewSource?: CardPreviewSource;
@@ -330,6 +332,22 @@ export function CardsView(props: CardsViewProps) {
         />
       </Show>
 
+      <Show when={props.visibleNodes.length === 0 && props.hasFilters}>
+        <div class="base-empty" style="grid-column: 1 / -1">
+          No pages match this view's search or filters.
+          <Show when={props.onClearFilters}>
+            <div style="margin-top: 8px">
+              <button
+                type="button"
+                class="btn compact"
+                onClick={() => props.onClearFilters?.()}
+              >
+                Clear filters
+              </button>
+            </div>
+          </Show>
+        </div>
+      </Show>
       <Show when={props.canQuickCreate && !props.quickAddOpen && props.onOpenQuickAdd}>
         <button
           type="button"

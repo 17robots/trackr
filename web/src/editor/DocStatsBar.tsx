@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import type { TrackrNode } from "../api";
 import { canEdit } from "../app/access";
-import { computeMarkdownStats } from "../vaultGraph";
+import { computeMarkdownStats } from "../markdownStats";
 
 /** Quiet word, character, reading-time, and optional per-page word target bar at the bottom of expanded text notes. */
 export function DocStatsBar(props: {

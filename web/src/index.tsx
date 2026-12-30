@@ -291,9 +291,6 @@ if (root) {
 
     let disposeMounted: (() => void) | null = null;
     const mountApp = () => {
-      // Break the serial editor waterfall: prefetch CodeMirror + MarkdownEditor in parallel
-      // with IndexedDB hydration and network delta sync.
-      void import("./MarkdownEditor").catch(() => undefined);
       disposeMounted = render(() => <App />, root);
     };
     const mountLogin = (kind: LoginKind) => {

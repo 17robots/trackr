@@ -59,6 +59,7 @@ import {
   placeBlockAtTextCell,
   proseOutsideRows,
   removeBlockFromBody,
+  replaceBlockWithText,
   resizeRowColumns,
   setTextCell,
   stripAllEmbedMarkers,
@@ -80,13 +81,8 @@ import { currentTimeFormatted } from "./editor/editorHelpers";
 import { savePageSnapshot } from "./pageHistory";
 import { canEdit } from "./app/access";
 import { queueOfflineBodyEdit } from "./app/offlineEdits";
-import {
-  checklistStatsOf,
-  clearCompletedChecklistLines,
-  replaceEmbedMarkerWithText,
-  sortChecklistLinesUncheckedFirst,
-  swapUploadPlaceholder,
-} from "./markdownHelpers";
+import { checklistStatsOf } from "./checklistStatsCache";
+import { swapUploadPlaceholder } from "./markdownLeaf";
 
 export { checklistStatsOf };
 import { joinCanvasBody, splitCanvasBody } from "./canvasBody";
@@ -189,6 +185,8 @@ export interface PageBodyProps extends BodyBlockHandlers {
   onFocusBody?: () => void;
   /** A history restore replaced the text, so the host drops its title draft. */
   onRestored?: () => void;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
+  onToast?: (msg: string, canUndo?: boolean, durationMs?: number) => void;
 }
 
 /**
@@ -260,7 +258,7 @@ export function createPageBody(props: PageBodyProps) {
   const [promoteMenuOpen, setPromoteMenuOpen] = createSignal(false);
   const [embedMenuOpen, setEmbedMenuOpen] = createSignal(false);
   const [embedPageFilter, setEmbedPageFilter] = createSignal("");
-  const [embedNodeFilter, setEmbedNodeFilter] = createSignal("");
+  const [embedInsertMode, setEmbedInsertMode] = createSignal<"link" | "card">("link");
   const [attachments, setAttachments] = createSignal<Attachment[]>([]);
   const [attUploading, setAttUploading] = createSignal(false);
   const [attLightbox, setAttLightbox] = createSignal<{ src: string; alt: string } | null>(null);
@@ -633,14 +631,14 @@ export function createPageBody(props: PageBodyProps) {
 
   async function embedNode(targetNode: TrackrNode) {
     setEmbedMenuOpen(false);
-    setEmbedNodeFilter("");
+    setEmbedPageFilter("");
     if (!props.onAddDocNode) return null;
     return (await props.onAddDocNode(props.node, targetNode))?.id ?? null;
   }
 
   async function embedNewSubPage(title?: string, place?: BlockPlace) {
     setEmbedMenuOpen(false);
-    setEmbedNodeFilter("");
+    setEmbedPageFilter("");
     if (!props.onCreateSubPage) return null;
     return (await props.onCreateSubPage(props.node, title, place))?.id ?? null;
   }
@@ -695,7 +693,7 @@ export function createPageBody(props: PageBodyProps) {
   function flattenEmbeddedNodeBlock(blockId: number, targetNode: TrackrNode) {
     const cleanTargetBody = stripAllEmbedMarkers(targetNode.body_md || "").trim();
     const inlinedText = cleanTargetBody ? `### ${targetNode.title}\n\n${cleanTargetBody}` : `### ${targetNode.title}`;
-    save(replaceEmbedMarkerWithText(editorText(), blockId, inlinedText));
+    save(replaceBlockWithText(editorText(), blockId, inlinedText));
     props.blockHandlers?.onDeleteBlock(blockId);
   }
 
@@ -1166,22 +1164,8 @@ export function createPageBody(props: PageBodyProps) {
     });
   }
 
-  const embeddablePages = () => {
-    const q = embedPageFilter().trim().toLowerCase();
-    return (props.structuralNodes ?? props.allNodes)
-      .filter(
-        (n) =>
-          n.id !== props.node.id &&
-          !isRow(n) &&
-          !isTrashedNode(n) &&
-          !isTemplateNode(n) &&
-          (!q || n.title.toLowerCase().includes(q)),
-      )
-      .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
-  };
-
   const embeddableItems = () => {
-    const q = embedNodeFilter().trim().toLowerCase();
+    const q = embedPageFilter().trim().toLowerCase();
     return (props.structuralNodes ?? props.allNodes)
       .filter(
         (n) =>
@@ -1613,8 +1597,11 @@ export function createPageBody(props: PageBodyProps) {
               class="ghost-pill"
               title="Move unchecked items to the top of each checklist"
               onClick={() => {
-                const next = sortChecklistLinesUncheckedFirst(editorText());
-                if (next !== editorText()) save(next);
+                void import("./markdownHelpers").then(({ sortChecklistLinesUncheckedFirst }) => {
+                  const cur = editorText();
+                  const next = sortChecklistLinesUncheckedFirst(cur);
+                  if (next !== cur) save(next);
+                });
               }}
             >
               ↑ Open first
@@ -1626,8 +1613,11 @@ export function createPageBody(props: PageBodyProps) {
               class="ghost-pill"
               title="Remove completed checklist items (Undo supported)"
               onClick={() => {
-                const next = clearCompletedChecklistLines(editorText());
-                if (next !== editorText()) save(next);
+                void import("./markdownHelpers").then(({ clearCompletedChecklistLines }) => {
+                  const cur = editorText();
+                  const next = clearCompletedChecklistLines(cur);
+                  if (next !== cur) save(next);
+                });
               }}
             >
               × Clear done
@@ -1756,6 +1746,8 @@ export function createPageBody(props: PageBodyProps) {
                   ? (nd, nextJson) => props.blockHandlers!.onQuickPropChange(nd, PAGE_COMMENTS_PROP_KEY, nextJson)
                   : undefined
               }
+              askConfirm={props.askConfirm}
+              onToast={props.onToast}
               onSetWordGoal={
                 props.blockHandlers?.onQuickPropChange
                   ? (nd, goal) => props.blockHandlers!.onQuickPropChange(nd, "_word_goal", goal)
@@ -1956,6 +1948,8 @@ export function createPageBody(props: PageBodyProps) {
                 ? (nd, nextJson) => props.blockHandlers!.onQuickPropChange(nd, PAGE_COMMENTS_PROP_KEY, nextJson)
                 : undefined
             }
+            askConfirm={props.askConfirm}
+            onToast={props.onToast}
           />
         </div>
         </Loading>
@@ -2143,82 +2137,100 @@ export function createPageBody(props: PageBodyProps) {
                   </button>
                 </div>
               </Show>
-              <Show when={props.onAddDocPageLink}>
-                <div class="popover-divider" />
-                <div class="popover-label">Page</div>
-                <div class="popover-list">
-                  <button type="button" class="popover-item" onClick={() => void embedPage({ title: "New Page" })}>
-                    <span class="base-view-icon">+</span>
-                    <span class="popover-item-label">New sub-page</span>
-                  </button>
-                </div>
-                <Show when={embeddablePages().length > 0 || embedPageFilter() !== ""}>
-                  <input
-                    class="input compact"
-                    style="margin: 4px 6px 6px; width: calc(100% - 12px)"
-                    placeholder="Link an existing page…"
-                    value={embedPageFilter()}
-                    onInput={(e) => setEmbedPageFilter(e.currentTarget.value)}
-                  />
-                  <div class="popover-list" style="max-height: 150px; overflow-y: auto">
-                    <For each={embeddablePages().slice(0, 20)}>
-                      {(c) => (
-                        <button
-                          type="button"
-                          class="popover-item"
-                          onClick={() => void embedPage({ containerId: c.id, title: c.title })}
-                        >
-                          <span class="base-view-icon">{pageIcon(c)}</span>
-                          <span class="popover-item-label">{c.title}</span>
-                          <span class="popover-item-meta">{VIEW_LABELS[pageViewOf(c)]}</span>
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                </Show>
-              </Show>
-              <Show when={props.onAddDocNode || props.onCreateSubPage}>
-                <div class="popover-divider" />
-                <div class="popover-label">Page / Diagram</div>
-                <Show when={props.onCreateSubPage}>
-                  <div class="popover-list">
-                    <button type="button" class="popover-item" onClick={() => void embedNewSubPage("Untitled Page")}>
-                      <span class="base-view-icon">+</span>
-                      <span class="popover-item-label">New sub-page link</span>
-                    </button>
-                  </div>
-                </Show>
-                <Show when={props.onAddDocNode}>
-                  <input
-                    class="input compact"
-                    style="margin: 4px 6px 6px; width: calc(100% - 12px)"
-                    placeholder="Embed an existing page or diagram…"
-                    value={embedNodeFilter()}
-                    onInput={(e) => setEmbedNodeFilter(e.currentTarget.value)}
-                  />
-                  <div class="popover-list" style="max-height: 170px; overflow-y: auto">
-                    <For each={embeddableItems().slice(0, 25)}>
-                      {(item) => (
-                        <button type="button" class="popover-item" onClick={() => void embedNode(item)}>
-                          <span class="base-view-icon">{pageIcon(item)}</span>
-                          <span class="popover-item-label">{item.title}</span>
-                          <span class="popover-item-meta">
-                            {isCanvasPageNode(item)
-                              ? "diagram"
-                              : typeof item.props.type === "string" && item.props.type
-                                ? String(item.props.type)
-                                : VIEW_LABELS[pageViewOf(item)]}
-                          </span>
-                        </button>
-                      )}
-                    </For>
-                    <Show when={embeddableItems().length === 0}>
-                      <div class="muted" style="padding: 6px 8px; font-size: 12px">
-                        No matching pages
+              <Show when={props.onAddDocPageLink || props.onAddDocNode || props.onCreateSubPage}>
+                {(() => {
+                  const activeMode = (): "link" | "card" => {
+                    if (props.onAddDocPageLink && props.onAddDocNode) return embedInsertMode();
+                    return props.onAddDocNode && !props.onAddDocPageLink ? "card" : "link";
+                  };
+                  return (
+                    <>
+                      <div class="popover-divider" />
+                      <div class="embed-mode-header" style="display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px 2px">
+                        <div class="popover-label" style="padding: 0">Page / Diagram</div>
+                        <Show when={props.onAddDocPageLink && props.onAddDocNode}>
+                          <div class="segmented embed-mode-segmented" role="group" aria-label="Page embed style">
+                            <button
+                              type="button"
+                              class={activeMode() === "link" ? "active" : ""}
+                              title="Insert a compact page link"
+                              onClick={() => setEmbedInsertMode("link")}
+                            >
+                              Link
+                            </button>
+                            <button
+                              type="button"
+                              class={activeMode() === "card" ? "active" : ""}
+                              title="Embed an expanded preview card or live diagram"
+                              onClick={() => setEmbedInsertMode("card")}
+                            >
+                              Embed Card
+                            </button>
+                          </div>
+                        </Show>
                       </div>
-                    </Show>
-                  </div>
-                </Show>
+                      <Show when={props.onCreateSubPage || props.onAddDocPageLink}>
+                        <div class="popover-list">
+                          <button
+                            type="button"
+                            class="popover-item"
+                            onClick={() =>
+                              void (props.onCreateSubPage
+                                ? embedNewSubPage("Untitled Page")
+                                : embedPage({ title: "New Page" }))
+                            }
+                          >
+                            <span class="base-view-icon">+</span>
+                            <span class="popover-item-label">New sub-page</span>
+                          </button>
+                        </div>
+                      </Show>
+                      <Show when={props.onAddDocPageLink || props.onAddDocNode}>
+                        <input
+                          class="input compact"
+                          style="margin: 4px 6px 6px; width: calc(100% - 12px)"
+                          placeholder={
+                            activeMode() === "card"
+                              ? "Embed an existing page or diagram…"
+                              : "Link an existing page or diagram…"
+                          }
+                          value={embedPageFilter()}
+                          onInput={(e) => setEmbedPageFilter(e.currentTarget.value)}
+                        />
+                        <div class="popover-list" style="max-height: 170px; overflow-y: auto">
+                          <For each={embeddableItems().slice(0, 25)}>
+                            {(item) => (
+                              <button
+                                type="button"
+                                class="popover-item"
+                                onClick={() =>
+                                  void (activeMode() === "card" && props.onAddDocNode
+                                    ? embedNode(item)
+                                    : embedPage({ containerId: item.id, title: item.title }))
+                                }
+                              >
+                                <span class="base-view-icon">{pageIcon(item)}</span>
+                                <span class="popover-item-label">{item.title}</span>
+                                <span class="popover-item-meta">
+                                  {isCanvasPageNode(item)
+                                    ? "diagram"
+                                    : typeof item.props.type === "string" && item.props.type
+                                      ? String(item.props.type)
+                                      : VIEW_LABELS[pageViewOf(item)]}
+                                </span>
+                              </button>
+                            )}
+                          </For>
+                          <Show when={embeddableItems().length === 0}>
+                            <div class="muted" style="padding: 6px 8px; font-size: 12px">
+                              No matching pages
+                            </div>
+                          </Show>
+                        </div>
+                      </Show>
+                    </>
+                  );
+                })()}
               </Show>
               <Show when={props.onAddDocButton || props.onAddDocCanvas || props.onAddDocMetric || props.onAddDocQuery || props.onAddDocTasks || props.onAddDocForm}>
                 <div class="popover-divider" />

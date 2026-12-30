@@ -29,6 +29,8 @@ import {
 import {
   IconCheck,
   IconCheckSquare,
+  IconChevronDown,
+  IconChevronRight,
   IconDatabase,
   IconExternalLink,
   IconFileText,
@@ -121,7 +123,9 @@ export function ConnectScreen({
     { id: "2", text: "Switch themes live from the palette below", done: false },
     { id: "3", text: "Run `trackr serve` or open Trackr Desktop to sync", done: false },
   ]);
-  const [quickstartOpen, setQuickstartOpen] = useState(servers.length === 0);
+  const [quickstartOpen, setQuickstartOpen] = useState(false);
+  const [manualServerOpen, setManualServerOpen] = useState(Boolean(reauthServer) || servers.length > 0);
+  const [advancedFieldsOpen, setAdvancedFieldsOpen] = useState(false);
 
   useEffect(() => {
     if (!reauthServer) return;
@@ -1061,7 +1065,9 @@ export function ConnectScreen({
         <View style={styles.section}>
           <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
             {stage === "url"
-              ? "ADD TRACKR SERVER"
+              ? !reauthServer && onStartLocalVault
+                ? "GET STARTED"
+                : "ADD TRACKR SERVER"
               : stage === "auth"
                 ? authKind === "token"
                   ? "CONNECT WITH TOKEN"
@@ -1077,6 +1083,237 @@ export function ConnectScreen({
                 : "CHOOSE VAULT"}
           </Text>
 
+          {stage === "url" && !reauthServer && onStartLocalVault && (
+            <View style={{ gap: 10 }}>
+              {/* Card 1: Start Locally (Offline) */}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Start Locally (Offline)"
+                style={({ pressed }) => [
+                  styles.choiceCard,
+                  {
+                    backgroundColor: theme.accentBg,
+                    borderColor: theme.accentBorder,
+                    opacity: pressed ? 0.84 : 1,
+                  },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onStartLocalVault();
+                }}
+              >
+                <View style={styles.choiceCardHead}>
+                  <View
+                    style={[
+                      styles.choiceIconBadge,
+                      { backgroundColor: theme.accent },
+                    ]}
+                  >
+                    <IconDatabase size={18} color={theme.accentText} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={[styles.choiceTitle, { color: theme.text }]}>
+                      Start Locally (Offline)
+                    </Text>
+                    <Text style={[styles.choiceSub, { color: theme.textSoft }]}>
+                      Private vault on this device — no server needed. Connect a server anytime later.
+                    </Text>
+                  </View>
+                  <IconChevronRight size={16} color={theme.accent} />
+                </View>
+              </Pressable>
+
+              {/* Card 2: Connect Server / Scan QR */}
+              <View
+                style={[
+                  styles.choiceCard,
+                  {
+                    backgroundColor: theme.bgCard,
+                    borderColor: theme.border,
+                    gap: 11,
+                  },
+                ]}
+              >
+                <View style={styles.choiceCardHead}>
+                  <View
+                    style={[
+                      styles.choiceIconBadge,
+                      { backgroundColor: theme.bgElevated, borderWidth: 1, borderColor: theme.border },
+                    ]}
+                  >
+                    <IconServer size={18} color={theme.text} />
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={[styles.choiceTitle, { color: theme.text }]}>
+                      Connect Server / Scan QR
+                    </Text>
+                    <Text style={[styles.choiceSub, { color: theme.textMuted }]}>
+                      Sync with your self-hosted Trackr server over HTTPS, Tailscale, or Wi-Fi.
+                    </Text>
+                  </View>
+                </View>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Scan QR Code to connect server"
+                  style={[styles.primaryBtn, { backgroundColor: theme.accent, flexDirection: "row", gap: 8 }]}
+                  onPress={() => void openScanner()}
+                  disabled={busy}
+                >
+                  <IconQrCode size={16} color={theme.accentText} />
+                  <Text style={[styles.primaryTxt, { color: theme.accentText }]}>Scan QR Code</Text>
+                </Pressable>
+
+                {cameraDenied && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Open device settings to enable camera"
+                    style={[styles.outlineBtn, { borderColor: theme.warn }]}
+                    onPress={() => void Linking.openSettings()}
+                  >
+                    <IconExternalLink size={14} color={theme.warn} />
+                    <Text style={[styles.outlineTxt, { color: theme.warn }]}>
+                      Open Settings for Camera
+                    </Text>
+                  </Pressable>
+                )}
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Toggle Advanced / Manual Server fields"
+                  style={styles.disclosureRow}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setManualServerOpen((v) => !v);
+                  }}
+                >
+                  <Text style={[styles.disclosureTxt, { color: theme.textSoft }]}>
+                    Advanced / Manual Server
+                  </Text>
+                  {manualServerOpen ? (
+                    <IconChevronDown size={15} color={theme.textMuted} />
+                  ) : (
+                    <IconChevronRight size={15} color={theme.textMuted} />
+                  )}
+                </Pressable>
+
+                {manualServerOpen && (
+                  <View style={{ gap: 11, paddingTop: 2 }}>
+                    <View style={{ gap: 6 }}>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Server URL</Text>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            backgroundColor: theme.bgInput,
+                            borderColor: theme.border,
+                            color: theme.text,
+                          },
+                        ]}
+                        placeholder="https://trackr.example.com"
+                        placeholderTextColor={theme.textDim}
+                        value={primaryUrl}
+                        onChangeText={(text) => {
+                          setPrimaryUrl(text);
+                          setAccessToken("");
+                        }}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        keyboardType="url"
+                        keyboardAppearance={theme.mode}
+                      />
+                    </View>
+
+                    <View style={{ gap: 6 }}>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                        LAN Fallback URL (optional)
+                      </Text>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            backgroundColor: theme.bgInput,
+                            borderColor: theme.border,
+                            color: theme.text,
+                          },
+                        ]}
+                        placeholder="http://192.168.1.10:7331"
+                        placeholderTextColor={theme.textDim}
+                        value={fallbackUrl}
+                        onChangeText={setFallbackUrl}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        keyboardType="url"
+                        keyboardAppearance={theme.mode}
+                      />
+                    </View>
+
+                    <View style={{ gap: 6 }}>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                        Label (optional)
+                      </Text>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            backgroundColor: theme.bgInput,
+                            borderColor: theme.border,
+                            color: theme.text,
+                          },
+                        ]}
+                        placeholder="Home Server"
+                        placeholderTextColor={theme.textDim}
+                        value={label}
+                        onChangeText={setLabel}
+                        keyboardAppearance={theme.mode}
+                      />
+                    </View>
+
+                    <Pressable
+                      style={[styles.outlineBtn, { borderColor: theme.accentBorder, backgroundColor: theme.accentBg }]}
+                      onPress={() => void handleProbeManual()}
+                      disabled={busy}
+                    >
+                      {busy ? (
+                        <ActivityIndicator size="small" color={theme.accent} />
+                      ) : (
+                        <Text style={[styles.outlineTxt, { color: theme.accent }]}>Continue</Text>
+                      )}
+                    </Pressable>
+                  </View>
+                )}
+
+                {errorMsg ? (
+                  <Text style={[styles.errTxt, { color: theme.err }]}>{errorMsg}</Text>
+                ) : null}
+                {infoMsg ? (
+                  <Text style={[styles.infoTxt, { color: theme.ok }]}>{infoMsg}</Text>
+                ) : null}
+              </View>
+
+              {!onClose && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Quick Interactive Tour"
+                  style={[
+                    styles.outlineBtn,
+                    { borderColor: theme.border, backgroundColor: theme.bgCard },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setDemoOpen(true);
+                  }}
+                >
+                  <IconFileText size={15} color={theme.textSoft} />
+                  <Text style={[styles.outlineTxt, { color: theme.textSoft }]}>
+                    Quick Interactive Tour
+                  </Text>
+                </Pressable>
+              )}
+            </View>
+          )}
+
+          {(stage !== "url" || Boolean(reauthServer) || !onStartLocalVault) && (
           <View
             style={[
               styles.card,
@@ -1119,50 +1356,73 @@ export function ConnectScreen({
                   />
                 </View>
 
-                <View style={{ gap: 6 }}>
-                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
-                    LAN Fallback URL (optional)
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Toggle Advanced / Manual Server options"
+                  style={styles.disclosureRow}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setAdvancedFieldsOpen((v) => !v);
+                  }}
+                >
+                  <Text style={[styles.disclosureTxt, { color: theme.textSoft }]}>
+                    Advanced / Manual Server
                   </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: theme.bgInput,
-                        borderColor: theme.border,
-                        color: theme.text,
-                      },
-                    ]}
-                    placeholder="http://192.168.1.10:7331"
-                    placeholderTextColor={theme.textDim}
-                    value={fallbackUrl}
-                    onChangeText={setFallbackUrl}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    keyboardType="url"
-                    keyboardAppearance={theme.mode}
-                  />
-                </View>
+                  {advancedFieldsOpen ? (
+                    <IconChevronDown size={15} color={theme.textMuted} />
+                  ) : (
+                    <IconChevronRight size={15} color={theme.textMuted} />
+                  )}
+                </Pressable>
 
-                <View style={{ gap: 6 }}>
-                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
-                    Label (optional)
-                  </Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      {
-                        backgroundColor: theme.bgInput,
-                        borderColor: theme.border,
-                        color: theme.text,
-                      },
-                    ]}
-                    placeholder="Home Server"
-                    placeholderTextColor={theme.textDim}
-                    value={label}
-                    onChangeText={setLabel}
-                    keyboardAppearance={theme.mode}
-                  />
-                </View>
+                {advancedFieldsOpen && (
+                  <>
+                    <View style={{ gap: 6 }}>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                        LAN Fallback URL (optional)
+                      </Text>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            backgroundColor: theme.bgInput,
+                            borderColor: theme.border,
+                            color: theme.text,
+                          },
+                        ]}
+                        placeholder="http://192.168.1.10:7331"
+                        placeholderTextColor={theme.textDim}
+                        value={fallbackUrl}
+                        onChangeText={setFallbackUrl}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        keyboardType="url"
+                        keyboardAppearance={theme.mode}
+                      />
+                    </View>
+
+                    <View style={{ gap: 6 }}>
+                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>
+                        Label (optional)
+                      </Text>
+                      <TextInput
+                        style={[
+                          styles.input,
+                          {
+                            backgroundColor: theme.bgInput,
+                            borderColor: theme.border,
+                            color: theme.text,
+                          },
+                        ]}
+                        placeholder="Home Server"
+                        placeholderTextColor={theme.textDim}
+                        value={label}
+                        onChangeText={setLabel}
+                        keyboardAppearance={theme.mode}
+                      />
+                    </View>
+                  </>
+                )}
 
                 <Pressable
                   style={[styles.primaryBtn, { backgroundColor: theme.accent }]}
@@ -1199,30 +1459,10 @@ export function ConnectScreen({
                   </Pressable>
                 )}
 
-                {!reauthServer && onStartLocalVault && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Start Locally without a server"
-                    style={[
-                      styles.outlineBtn,
-                      { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
-                    ]}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      onStartLocalVault();
-                    }}
-                  >
-                    <IconDatabase size={15} color={theme.accent} />
-                    <Text style={[styles.outlineTxt, { color: theme.accent }]}>
-                      Start Locally (No Server Needed)
-                    </Text>
-                  </Pressable>
-                )}
-
                 {!onClose && (
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="Try Offline Demo Preview"
+                    accessibilityLabel="Quick Interactive Tour"
                     style={[
                       styles.outlineBtn,
                       { borderColor: theme.border },
@@ -1715,6 +1955,7 @@ export function ConnectScreen({
               <Text style={[styles.infoTxt, { color: theme.ok }]}>{infoMsg}</Text>
             ) : null}
           </View>
+          )}
         </View>
 
         {/* Self-Hosted Quickstart Guide */}
@@ -1757,7 +1998,7 @@ export function ConnectScreen({
                 </Text>
                 <Text style={[styles.helperTxt, { color: theme.textSoft }]}>
                   <Text style={{ fontWeight: "700", color: theme.text }}>3. No server yet? </Text>
-                  Tap "Try Demo Mode (Offline Preview)" above to explore the mobile experience first.
+                  Tap "Start Locally (Offline)" or "Quick Interactive Tour" above to explore the mobile experience first.
                 </Text>
               </View>
             )}
@@ -1830,6 +2071,44 @@ const styles = StyleSheet.create({
     paddingHorizontal: 2,
   },
   card: { borderRadius: 13, borderWidth: 1, overflow: "hidden" },
+  choiceCard: {
+    borderRadius: 13,
+    borderWidth: 1,
+    padding: 14,
+  },
+  choiceCardHead: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+  },
+  choiceIconBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  choiceTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+  },
+  choiceSub: {
+    fontSize: 12.5,
+    lineHeight: 18,
+    marginTop: 2,
+  },
+  disclosureRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: 40,
+    paddingVertical: 6,
+    paddingHorizontal: 2,
+  },
+  disclosureTxt: {
+    fontSize: 13,
+    fontWeight: "600",
+  },
   hostRow: {
     flexDirection: "row",
     alignItems: "center",

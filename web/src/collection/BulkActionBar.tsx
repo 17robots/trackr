@@ -157,7 +157,6 @@ export function BulkActionBar(p: {
     } else if (props.onRunRowAction) {
       for (const t of targets) props.onRunRowAction(automation, t);
     }
-    setSelectedIds([]);
   }
 
   const editableBulkCols = createMemo(() =>
@@ -252,7 +251,6 @@ export function BulkActionBar(p: {
         }
       }
       setBulkPropVal("");
-      setSelectedIds([]);
       return;
     }
 
@@ -286,7 +284,6 @@ export function BulkActionBar(p: {
     }
     setBulkPropVal("");
     setRelPickerOpen(false);
-    setSelectedIds([]);
   }
 
   return (

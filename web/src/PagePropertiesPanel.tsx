@@ -280,6 +280,8 @@ export interface PagePropertiesPanelProps {
   onOpenModelPicker?: () => void;
   /** Notifies parent when the currently visible model fields list changes (e.g. toggling "+N empty"). */
   onVisibleModelFieldsChange?: (fields: FormField[]) => void;
+  onToast?: (msg: string, canUndo?: boolean, durationMs?: number) => void;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
   paneActive?: boolean;
 }
 
@@ -1660,7 +1662,24 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                         class="icon-btn danger-hover page-prop-del"
                         title={`Delete "${k}" property`}
                         aria-label={`Delete ${k} property`}
-                        onClick={() => props.onUpdateProp(props.node, k, "")}
+                        onClick={async () => {
+                          const prevVal = props.node.props[k];
+                          const hasVal =
+                            prevVal !== undefined && prevVal !== null && String(prevVal).trim() !== "";
+                          if (hasVal && !props.onToast && props.askConfirm) {
+                            const ok = await props.askConfirm({
+                              title: `Clear "${k}" property?`,
+                              message: `Remove "${k}" (${String(prevVal).slice(0, 80)}) from this page?`,
+                              confirmLabel: "Clear",
+                              danger: true,
+                            });
+                            if (!ok) return;
+                          }
+                          props.onUpdateProp(props.node, k, "");
+                          if (hasVal) {
+                            props.onToast?.(`Cleared "${k}" property`, true, 4000);
+                          }
+                        }}
                       >
                         ×
                       </button>
@@ -1736,7 +1755,14 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
             }
           }}
         >
-          <Show when={props.onAddCollectionProperty}>
+          <Show
+            when={props.onAddCollectionProperty}
+            fallback={
+              <div class="muted page-prop-add-hint" style="font-size: 11.5px; line-height: 1.35">
+                Page property applies only to this page. Attach a Model to share typed fields across pages.
+              </div>
+            }
+          >
             <div class="segmented" style="align-self: flex-start">
               <button
                 type="button"
@@ -1752,6 +1778,11 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
               >
                 Page Field
               </button>
+            </div>
+            <div class="muted page-prop-add-hint" style="font-size: 11.5px; line-height: 1.35">
+              {newPropMode() === "typed"
+                ? "Shared column across every page in this collection (attach a Model to reuse fields across collections)."
+                : "Page property applies only to this page — use Collection Property or a Model for shared fields."}
             </div>
           </Show>
 

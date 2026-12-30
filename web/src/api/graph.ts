@@ -1,4 +1,4 @@
-import { parseWikilinkRef } from "../markdownHelpers";
+import { parseWikilinkRef } from "../markdownLeaf";
 import { peekBodyLinksRev } from "../reactive";
 import { isPageTile, pageTileTargetId } from "../pageTile";
 import { collectionRowView, explicitView, isCollectionPage, listsInUntaggedCollection } from "../pageView";

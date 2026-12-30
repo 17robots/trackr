@@ -1,3 +1,4 @@
+import "../styles/05-dashboard-blocks.css";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { ModelForm, PageBlock, PropValue, TrackrNode } from "../api";
 import { canEdit } from "../app/access";

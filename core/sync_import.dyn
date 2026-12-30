@@ -28,16 +28,22 @@ fn parse_prop_value(key: str, raw_val: str) PropInput {
 }
 
 fn is_preserved_text_prop_type(t: str) bool {
-  return t == "duration" || t == "size" || t == "list" || t == "dcf"
+  return t == "duration" || t == "size" || t == "list" || t == "dcf" || t == "date" || t == "datetime"
 }
 
 fn prop_matches_existing(cur_props: []const NodeProp, p: PropInput) bool {
   want_type := prop_type_str(p.val_type)
   for cp in cur_props {
     if cp.key == p.key {
-      if cp.val_type == want_type && cp.val_text == p.val_text { return true }
-      // Preserve Duration/Size/List/Dcf typed props when their text matches.
-      if want_type == "string" && is_preserved_text_prop_type(cp.val_type) && cp.val_text == p.val_text {
+      if cp.val_type == want_type && strings.trim(cp.val_text) == strings.trim(p.val_text) { return true }
+      // Normalize numeric comparisons across int/float/number representations (e.g. 5 vs 5.0).
+      if (want_type == "int" || want_type == "float") && (cp.val_type == "int" || cp.val_type == "float" || cp.val_type == "number") {
+        if p.val_num.valid && cp.val_num.valid && p.val_num.value == cp.val_num.value {
+          return true
+        }
+      }
+      // Preserve Duration/Size/List/Dcf/Date/Datetime typed props when their text matches.
+      if want_type == "string" && is_preserved_text_prop_type(cp.val_type) && strings.trim(cp.val_text) == strings.trim(p.val_text) {
         return true
       }
       return false
@@ -202,6 +208,7 @@ fn import_markdown_file(
   eng: *Engine,
   workspace_id: i64,
   trust_ids: bool,
+  can_manifest_skip: bool,
   parent_container_id: orm.Null<i64>,
   folder_page_id: i64,
   fallback_title: str,
@@ -387,6 +394,9 @@ fn import_markdown_file(
   }
 
   if node_id > 0 {
+    if can_manifest_skip && disk_file_matches_manifest(manifest_hashes, rel_path, raw_content) {
+      return
+    }
     cur := get_node(eng, workspace_id, node_id) catch .{}
     // format_node_markdown appends a single trailing '\n' when body_md had none;
     // compare accurately so unchanged re-imports don't emit event storms (BUG-04).
@@ -640,6 +650,7 @@ fn import_canvas_file(
   eng: *Engine,
   workspace_id: i64,
   trust_ids: bool,
+  can_manifest_skip: bool,
   parent_container_id: orm.Null<i64>,
   stem: str,
   canvas_json: str,
@@ -773,6 +784,10 @@ fn import_canvas_file(
   }
 
   if node_id > 0 {
+    if can_manifest_skip && disk_file_matches_manifest(manifest_hashes, rel_canvas, canvas_json) &&
+      (sibling_md_raw.len == 0 || disk_file_matches_manifest(manifest_hashes, rel_md, sibling_md_raw)) {
+      return
+    }
     cur := get_node(eng, workspace_id, node_id) catch .{}
     if should_skip_node(skip_ids, node_id) {
       canvas_unchanged := disk_file_matches_manifest(manifest_hashes, rel_canvas, canvas_json)
@@ -828,6 +843,7 @@ fn walk_import_dir(
   gate: *sq.Gate,
   workspace_id: i64,
   trust_ids: bool,
+  can_manifest_skip: bool,
   dir_path: str,
   rel_prefix: str,
   folders_meta: *const map[str]ContainerMeta,
@@ -911,6 +927,7 @@ fn walk_import_dir(
             gate,
             workspace_id,
             trust_ids,
+            can_manifest_skip,
             full,
             rel,
             folders_meta,
@@ -964,6 +981,7 @@ fn walk_import_dir(
             eng,
             workspace_id,
             trust_ids,
+            can_manifest_skip,
             parent_container_id,
             cont.id,
             cont.title,
@@ -985,6 +1003,7 @@ fn walk_import_dir(
           gate,
           workspace_id,
           trust_ids,
+          can_manifest_skip,
           full,
           rel,
           folders_meta,
@@ -1081,6 +1100,7 @@ fn walk_import_dir(
           eng,
           workspace_id,
           trust_ids,
+          can_manifest_skip,
           parent_container_id,
           stem,
           canvas_raw,
@@ -1112,11 +1132,16 @@ fn walk_import_dir(
         raw := read_text_in_root(dir_root, name, 4 * (1024 * 1024)) catch { continue }
         rel_md := name
         if rel_prefix.len > 0 { rel_md = strings.format("{}/{}", rel_prefix, name) }
+        // Fast manifest skip: unchanged files at their last-exported path skip DB reads/writes entirely.
+        if can_manifest_skip && disk_file_matches_manifest(manifest_hashes, rel_md, raw) {
+          continue
+        }
         if gate != nil { sq.checkout(gate) }
         import_markdown_file(
           eng,
           workspace_id,
           trust_ids,
+          can_manifest_skip,
           parent_container_id,
           0,
           stem,
@@ -1233,11 +1258,26 @@ fn import_workspace_dir_opt(
   defer #clear(&folders_meta)
   manifest_hashes := load_mirror_manifest_hashes(dir_path)
   defer #clear(&manifest_hashes)
+  export_seq := load_mirror_manifest_export_seq(dir_path)
+  can_manifest_skip := false
+  if trust_ids && export_seq > 0 {
+    if gate != nil { sq.checkout(gate) }
+    cur_seq := latest_event_seq(eng, workspace_id) catch 0
+    non_sync_seq: i64 = 0
+    if cur_seq >= export_seq && skip_ids == nil {
+      non_sync_seq = min_non_sync_event_seq(eng, workspace_id, export_seq)
+    }
+    if gate != nil { sq.checkin(gate) }
+    if cur_seq >= export_seq {
+      can_manifest_skip = skip_ids != nil || non_sync_seq == 0
+    }
+  }
   try walk_import_dir(
     eng,
     gate,
     workspace_id,
     trust_ids,
+    can_manifest_skip,
     dir_path,
     "",
     &folders_meta,
@@ -1252,6 +1292,9 @@ fn import_workspace_dir_opt(
 
   // 3. Import new files placed into root assets/ (skips hashes already stored).
   import_assets_from_dir(eng, gate, workspace_id, strings.format("{}/assets", dir_path))
+  if report.nodes_created > 0 || report.nodes_updated > 0 {
+    invalidate_embedding_cache(eng.boot_nonce, workspace_id)
+  }
   return report
 }
 

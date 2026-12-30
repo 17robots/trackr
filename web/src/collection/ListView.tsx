@@ -21,6 +21,7 @@ export interface ListViewProps {
   onToggleSelect?: (id: number, shiftKey?: boolean) => void;
   previewCols: string[];
   hasFilters: boolean;
+  onClearFilters?: () => void;
   addLabel?: string;
   canQuickCreate: boolean;
   quickAddExpanded: boolean;
@@ -303,9 +304,24 @@ export function ListView(props: ListViewProps) {
         when={props.visibleNodes.length > 0}
         fallback={
           <div class="base-empty">
-            {props.hasFilters
-              ? "No pages match this view's filters."
-              : "Empty collection — add your first page below."}
+            {props.hasFilters ? (
+              <>
+                No pages match this view's search or filters.
+                <Show when={props.onClearFilters}>
+                  <div style="margin-top: 8px">
+                    <button
+                      type="button"
+                      class="btn compact"
+                      onClick={() => props.onClearFilters?.()}
+                    >
+                      Clear filters
+                    </button>
+                  </div>
+                </Show>
+              </>
+            ) : (
+              "Empty collection — add your first page below."
+            )}
           </div>
         }
       >

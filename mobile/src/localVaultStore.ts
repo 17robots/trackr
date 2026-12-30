@@ -22,7 +22,12 @@ import {
 } from "./types";
 
 const LOCAL_VAULT_DIR_NAME = "trackr-local-vaults";
-const LOCAL_VAULT_FILE_NAME = "local_vault_v1.json";
+const LEGACY_LOCAL_VAULT_FILE_NAME = "local_vault_v1.json";
+const LOCAL_VAULT_META_FILE_NAME = "local_vault_meta_v2.json";
+const LOCAL_VAULT_WAL_FILE_NAME = "local_vault_wal_v2.ndjson";
+const LOCAL_VAULT_BODIES_DIR_NAME = "local_vault_bodies";
+export const LOCAL_VAULT_WAL_COMPACT_THRESHOLD = 64;
+const BODY_IO_BATCH_SIZE = 24;
 
 interface LocalVaultState {
   version: number;
@@ -37,7 +42,26 @@ interface LocalVaultState {
   blocks: PageBlock[];
 }
 
+interface LocalVaultWalEntry {
+  eventSeq: number;
+  nextWorkspaceId: number;
+  nextNodeId: number;
+  nextBlockId: number;
+  nextModelId: number;
+  upsertNodes?: TrackrNode[];
+  deleteNodeIds?: number[];
+  upsertBlocks?: PageBlock[];
+  deleteBlockIds?: number[];
+  upsertModels?: Model[];
+  deleteModelIds?: number[];
+  upsertWorkspaces?: Workspace[];
+  deleteWorkspaceIds?: number[];
+}
+
 let memoryState: LocalVaultState | null = null;
+let lastPersistedState: LocalVaultState | null = null;
+let hasMetaSnapshotOnDisk = false;
+let walEntryCount = 0;
 let loadLockPromise: Promise<LocalVaultState> | null = null;
 let activePersistPromise: Promise<void> | null = null;
 let queuedPersistState: LocalVaultState | null = null;
@@ -54,6 +78,9 @@ async function withLock<T>(fn: () => Promise<T>): Promise<T> {
 
 export function resetLocalVaultCacheForTests(): void {
   memoryState = null;
+  lastPersistedState = null;
+  hasMetaSnapshotOnDisk = false;
+  walEntryCount = 0;
   loadLockPromise = null;
   queuedPersistState = null;
 }
@@ -66,8 +93,33 @@ function localVaultDir(): Directory {
   return dir;
 }
 
-function localVaultFile(): File {
-  return new File(localVaultDir(), LOCAL_VAULT_FILE_NAME);
+function localVaultBodiesDir(): Directory {
+  const dir = new Directory(localVaultDir(), LOCAL_VAULT_BODIES_DIR_NAME);
+  if (!dir.exists) {
+    dir.create({ intermediates: true, idempotent: true });
+  }
+  return dir;
+}
+
+function legacyLocalVaultFile(): File {
+  return new File(localVaultDir(), LEGACY_LOCAL_VAULT_FILE_NAME);
+}
+
+function localVaultMetaFile(): File {
+  return new File(localVaultDir(), LOCAL_VAULT_META_FILE_NAME);
+}
+
+function localVaultWalFile(): File {
+  return new File(localVaultDir(), LOCAL_VAULT_WAL_FILE_NAME);
+}
+
+function localVaultBodyFile(nodeId: number): File {
+  return new File(localVaultBodiesDir(), `${nodeId}.md`);
+}
+
+function stripNodeBody(n: TrackrNode): TrackrNode {
+  if (!n.body_md && !n.body_omitted) return n;
+  return { ...n, body_md: "", body_omitted: false };
 }
 
 function shallowCloneNode(n: TrackrNode): TrackrNode {
@@ -90,12 +142,15 @@ function shallowCloneWorkspace(w: Workspace): Workspace {
   return { ...w };
 }
 
-async function writeLocalVaultJsonAsync(json: string): Promise<void> {
-  const dir = localVaultDir();
-  const target = new File(dir, LOCAL_VAULT_FILE_NAME);
+async function writeFileAtomicAsync(
+  dir: Directory,
+  fileName: string,
+  content: string,
+): Promise<void> {
+  const target = new File(dir, fileName);
   const tmp = new File(
     dir,
-    `${LOCAL_VAULT_FILE_NAME}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
+    `${fileName}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`,
   );
 
   // Prefer non-blocking async atomic temp-file write + rename
@@ -104,7 +159,7 @@ async function writeLocalVaultJsonAsync(json: string): Promise<void> {
     typeof (tmp as { move?: unknown }).move === "function"
   ) {
     try {
-      await tmp.write(json);
+      await tmp.write(content);
       await tmp.move(target, { overwrite: true });
       return;
     } catch {
@@ -118,13 +173,13 @@ async function writeLocalVaultJsonAsync(json: string): Promise<void> {
 
   // Direct async write fallback
   if (typeof (target as { write?: unknown }).write === "function") {
-    await target.write(json);
+    await target.write(content);
     return;
   }
 
   // Graceful sync fallback if a mock File only implements writeSync/moveSync
   try {
-    tmp.writeSync(json);
+    tmp.writeSync(content);
     tmp.moveSync(target, { overwrite: true });
     return;
   } catch {
@@ -135,7 +190,188 @@ async function writeLocalVaultJsonAsync(json: string): Promise<void> {
     }
   }
 
-  target.writeSync(json);
+  target.writeSync(content);
+}
+
+async function appendWalLineAsync(line: string): Promise<void> {
+  const file = localVaultWalFile();
+  if (typeof (file as { write?: unknown }).write === "function") {
+    if (file.exists) {
+      await file.write(line, { append: true });
+    } else {
+      await file.write(line);
+    }
+    return;
+  }
+  const prev = file.exists ? await file.text().catch(() => "") : "";
+  file.writeSync(prev + line);
+}
+
+function serializeMetaState(state: LocalVaultState): string {
+  const meta: LocalVaultState = {
+    version: 2,
+    eventSeq: state.eventSeq,
+    nextWorkspaceId: state.nextWorkspaceId,
+    nextNodeId: state.nextNodeId,
+    nextBlockId: state.nextBlockId,
+    nextModelId: state.nextModelId,
+    workspaces: state.workspaces,
+    models: state.models,
+    nodes: state.nodes.map(stripNodeBody),
+    blocks: state.blocks,
+  };
+  return JSON.stringify(meta);
+}
+
+async function writeNodeBodyFileAsync(nodeId: number, bodyMd: string): Promise<void> {
+  if (!bodyMd) {
+    try {
+      const f = localVaultBodyFile(nodeId);
+      if (f.exists) f.delete();
+    } catch {
+      // ignore cleanup failure
+    }
+    return;
+  }
+  await writeFileAtomicAsync(localVaultBodiesDir(), `${nodeId}.md`, bodyMd);
+}
+
+async function writeBodyFilesBatchedAsync(
+  entries: ReadonlyArray<{ id: number; body_md: string }>,
+): Promise<void> {
+  for (let i = 0; i < entries.length; i += BODY_IO_BATCH_SIZE) {
+    const batch = entries.slice(i, i + BODY_IO_BATCH_SIZE);
+    await Promise.all(batch.map((item) => writeNodeBodyFileAsync(item.id, item.body_md)));
+  }
+}
+
+async function writeFullMetaSnapshotAndResetWalAsync(state: LocalVaultState): Promise<void> {
+  await writeFileAtomicAsync(localVaultDir(), LOCAL_VAULT_META_FILE_NAME, serializeMetaState(state));
+  hasMetaSnapshotOnDisk = true;
+  walEntryCount = 0;
+  try {
+    const wal = localVaultWalFile();
+    if (wal.exists) wal.delete();
+  } catch {
+    // ignore wal cleanup failure
+  }
+}
+
+function diffById<T extends { id: number }>(
+  prev: readonly T[],
+  next: readonly T[],
+): { upserted: T[]; deletedIds: number[] } {
+  if (prev === next) return { upserted: [], deletedIds: [] };
+  // O(N) pointer-equality fast path when length & order match (e.g. single updateLocalNode)
+  if (prev.length === next.length) {
+    let sameIds = true;
+    const upserted: T[] = [];
+    for (let i = 0; i < next.length; i += 1) {
+      const p = prev[i];
+      const n = next[i];
+      if (p === n) continue;
+      if (p.id !== n.id) {
+        sameIds = false;
+        break;
+      }
+      upserted.push(n);
+    }
+    if (sameIds) return { upserted, deletedIds: [] };
+  }
+  const prevById = new Map<number, T>();
+  for (let i = 0; i < prev.length; i += 1) prevById.set(prev[i].id, prev[i]);
+  const nextIds = new Set<number>();
+  const upserted: T[] = [];
+  for (let i = 0; i < next.length; i += 1) {
+    const n = next[i];
+    nextIds.add(n.id);
+    if (prevById.get(n.id) !== n) upserted.push(n);
+  }
+  const deletedIds: number[] = [];
+  for (let i = 0; i < prev.length; i += 1) {
+    if (!nextIds.has(prev[i].id)) deletedIds.push(prev[i].id);
+  }
+  return { upserted, deletedIds };
+}
+
+async function persistStateDeltaAsync(
+  prevState: LocalVaultState | null,
+  targetState: LocalVaultState,
+): Promise<void> {
+  if (!prevState || !hasMetaSnapshotOnDisk) {
+    const bodyEntries: Array<{ id: number; body_md: string }> = [];
+    for (let i = 0; i < targetState.nodes.length; i += 1) {
+      const n = targetState.nodes[i];
+      if (n.body_md) bodyEntries.push({ id: n.id, body_md: n.body_md });
+    }
+    await writeBodyFilesBatchedAsync(bodyEntries);
+    await writeFullMetaSnapshotAndResetWalAsync(targetState);
+    lastPersistedState = targetState;
+    return;
+  }
+
+  const nodeDiff = diffById(prevState.nodes, targetState.nodes);
+  const blockDiff = diffById(prevState.blocks, targetState.blocks);
+  const modelDiff = diffById(prevState.models, targetState.models);
+  const wsDiff = diffById(prevState.workspaces, targetState.workspaces);
+
+  // Write only changed node bodies to per-node body files
+  if (nodeDiff.upserted.length > 0) {
+    const prevNodeById =
+      nodeDiff.upserted.length > 4
+        ? new Map(prevState.nodes.map((n) => [n.id, n]))
+        : null;
+    const bodyUpdates: Array<{ id: number; body_md: string }> = [];
+    for (let i = 0; i < nodeDiff.upserted.length; i += 1) {
+      const nextNode = nodeDiff.upserted[i];
+      const prevNode = prevNodeById
+        ? prevNodeById.get(nextNode.id)
+        : prevState.nodes.find((n) => n.id === nextNode.id);
+      if (!prevNode || prevNode.body_md !== nextNode.body_md) {
+        bodyUpdates.push({ id: nextNode.id, body_md: nextNode.body_md ?? "" });
+      }
+    }
+    if (bodyUpdates.length > 0) {
+      await writeBodyFilesBatchedAsync(bodyUpdates);
+    }
+  }
+
+  // Delete body files for purged nodes
+  for (let i = 0; i < nodeDiff.deletedIds.length; i += 1) {
+    try {
+      const f = localVaultBodyFile(nodeDiff.deletedIds[i]);
+      if (f.exists) f.delete();
+    } catch {
+      // ignore body cleanup error
+    }
+  }
+
+  // Periodic compaction: fold WAL into metadata-only snapshot every N mutations
+  if (walEntryCount + 1 >= LOCAL_VAULT_WAL_COMPACT_THRESHOLD) {
+    await writeFullMetaSnapshotAndResetWalAsync(targetState);
+    lastPersistedState = targetState;
+    return;
+  }
+
+  const walEntry: LocalVaultWalEntry = {
+    eventSeq: targetState.eventSeq,
+    nextWorkspaceId: targetState.nextWorkspaceId,
+    nextNodeId: targetState.nextNodeId,
+    nextBlockId: targetState.nextBlockId,
+    nextModelId: targetState.nextModelId,
+    ...(nodeDiff.upserted.length > 0 ? { upsertNodes: nodeDiff.upserted.map(stripNodeBody) } : {}),
+    ...(nodeDiff.deletedIds.length > 0 ? { deleteNodeIds: nodeDiff.deletedIds } : {}),
+    ...(blockDiff.upserted.length > 0 ? { upsertBlocks: blockDiff.upserted } : {}),
+    ...(blockDiff.deletedIds.length > 0 ? { deleteBlockIds: blockDiff.deletedIds } : {}),
+    ...(modelDiff.upserted.length > 0 ? { upsertModels: modelDiff.upserted } : {}),
+    ...(modelDiff.deletedIds.length > 0 ? { deleteModelIds: modelDiff.deletedIds } : {}),
+    ...(wsDiff.upserted.length > 0 ? { upsertWorkspaces: wsDiff.upserted } : {}),
+    ...(wsDiff.deletedIds.length > 0 ? { deleteWorkspaceIds: wsDiff.deletedIds } : {}),
+  };
+
+  await appendWalLineAsync(`${JSON.stringify(walEntry)}\n`);
+  walEntryCount += 1;
+  lastPersistedState = targetState;
 }
 
 function schedulePersist(state: LocalVaultState): Promise<void> {
@@ -155,7 +391,7 @@ function schedulePersist(state: LocalVaultState): Promise<void> {
           queuedPersistState = null;
           queuedPersistWaiters = [];
           try {
-            await writeLocalVaultJsonAsync(JSON.stringify(targetState));
+            await persistStateDeltaAsync(lastPersistedState, targetState);
             for (const w of waiters) w.resolve();
           } catch (err) {
             for (const w of waiters) w.reject(err);
@@ -502,6 +738,164 @@ function buildFormsByModelId(models: Model[]): Record<string, ModelForm> {
   return out;
 }
 
+function applyEntityDelta<T extends { id: number }>(
+  list: T[],
+  upserts?: T[],
+  deletes?: number[],
+): T[] {
+  if ((!upserts || upserts.length === 0) && (!deletes || deletes.length === 0)) {
+    return list;
+  }
+  const delSet = deletes && deletes.length > 0 ? new Set(deletes) : null;
+  const map = new Map<number, T>();
+  for (let i = 0; i < list.length; i += 1) {
+    const item = list[i];
+    if (delSet && delSet.has(item.id)) continue;
+    map.set(item.id, item);
+  }
+  if (upserts) {
+    for (let i = 0; i < upserts.length; i += 1) {
+      const item = upserts[i];
+      if (delSet && delSet.has(item.id)) continue;
+      map.set(item.id, item);
+    }
+  }
+  return Array.from(map.values());
+}
+
+function hydrateParsedState(parsed: Partial<LocalVaultState>): LocalVaultState | null {
+  if (
+    !parsed ||
+    !Array.isArray(parsed.workspaces) ||
+    parsed.workspaces.length === 0 ||
+    !Array.isArray(parsed.nodes) ||
+    !Array.isArray(parsed.blocks) ||
+    !Array.isArray(parsed.models)
+  ) {
+    return null;
+  }
+  const maxWsId = parsed.workspaces.reduce((acc, w) => Math.max(acc, w.id || 0), 0);
+  const maxNodeId = parsed.nodes.reduce((acc, n) => Math.max(acc, n.id || 0), 0);
+  const maxBlockId = parsed.blocks.reduce((acc, b) => Math.max(acc, b.id || 0), 0);
+  const maxModelId = parsed.models.reduce((acc, m) => Math.max(acc, m.id || 0), 0);
+  return {
+    version: parsed.version ?? 2,
+    eventSeq: parsed.eventSeq ?? 1,
+    nextWorkspaceId: Math.max(parsed.nextWorkspaceId ?? 1, maxWsId + 1),
+    nextNodeId: Math.max(parsed.nextNodeId ?? 1, maxNodeId + 1),
+    nextBlockId: Math.max(parsed.nextBlockId ?? 1, maxBlockId + 1),
+    nextModelId: Math.max(parsed.nextModelId ?? 1, maxModelId + 1),
+    workspaces: parsed.workspaces,
+    models: parsed.models,
+    nodes: parsed.nodes,
+    blocks: parsed.blocks,
+  };
+}
+
+async function replayLocalVaultWalAsync(
+  base: LocalVaultState,
+): Promise<{ state: LocalVaultState; replayedLines: number }> {
+  const walFile = localVaultWalFile();
+  if (!walFile.exists) return { state: base, replayedLines: 0 };
+  const raw = await walFile.text().catch(() => "");
+  if (!raw) return { state: base, replayedLines: 0 };
+
+  let cur = base;
+  let replayedLines = 0;
+  const lines = raw.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    try {
+      const entry = JSON.parse(trimmed) as Partial<LocalVaultWalEntry>;
+      if (!entry || typeof entry !== "object") continue;
+      cur = {
+        ...cur,
+        eventSeq: typeof entry.eventSeq === "number" ? Math.max(cur.eventSeq, entry.eventSeq) : cur.eventSeq,
+        nextWorkspaceId:
+          typeof entry.nextWorkspaceId === "number"
+            ? Math.max(cur.nextWorkspaceId, entry.nextWorkspaceId)
+            : cur.nextWorkspaceId,
+        nextNodeId:
+          typeof entry.nextNodeId === "number"
+            ? Math.max(cur.nextNodeId, entry.nextNodeId)
+            : cur.nextNodeId,
+        nextBlockId:
+          typeof entry.nextBlockId === "number"
+            ? Math.max(cur.nextBlockId, entry.nextBlockId)
+            : cur.nextBlockId,
+        nextModelId:
+          typeof entry.nextModelId === "number"
+            ? Math.max(cur.nextModelId, entry.nextModelId)
+            : cur.nextModelId,
+        workspaces: applyEntityDelta(cur.workspaces, entry.upsertWorkspaces, entry.deleteWorkspaceIds),
+        models: applyEntityDelta(cur.models, entry.upsertModels, entry.deleteModelIds),
+        nodes: applyEntityDelta(cur.nodes, entry.upsertNodes, entry.deleteNodeIds),
+        blocks: applyEntityDelta(cur.blocks, entry.upsertBlocks, entry.deleteBlockIds),
+      };
+      replayedLines += 1;
+    } catch {
+      // ignore truncated trailing WAL line on crash recovery
+    }
+  }
+  return { state: cur, replayedLines };
+}
+
+async function hydrateNodeBodiesFromDiskAsync(state: LocalVaultState): Promise<LocalVaultState> {
+  const bodiesDir = new Directory(localVaultDir(), LOCAL_VAULT_BODIES_DIR_NAME);
+  if (!bodiesDir.exists || state.nodes.length === 0) return state;
+
+  const filesById = new Map<number, File>();
+  try {
+    for (const item of bodiesDir.list()) {
+      if (!(item instanceof File)) continue;
+      const name = item.name || "";
+      if (!name.endsWith(".md")) continue;
+      const idNum = Number(name.slice(0, -3));
+      if (Number.isInteger(idNum) && idNum > 0) {
+        filesById.set(idNum, item);
+      }
+    }
+  } catch {
+    return state;
+  }
+  if (filesById.size === 0) return state;
+
+  const bodyMap = new Map<number, string>();
+  const toRead: Array<{ id: number; file: File }> = [];
+  for (let i = 0; i < state.nodes.length; i += 1) {
+    const id = state.nodes[i].id;
+    const f = filesById.get(id);
+    if (f) toRead.push({ id, file: f });
+  }
+  for (let i = 0; i < toRead.length; i += BODY_IO_BATCH_SIZE) {
+    const batch = toRead.slice(i, i + BODY_IO_BATCH_SIZE);
+    const texts = await Promise.all(
+      batch.map(async (item) => {
+        try {
+          const text = await item.file.text();
+          return { id: item.id, text };
+        } catch {
+          return null;
+        }
+      }),
+    );
+    for (let j = 0; j < texts.length; j += 1) {
+      const rec = texts[j];
+      if (rec) bodyMap.set(rec.id, rec.text);
+    }
+  }
+
+  const hydratedNodes = state.nodes.map((n) => {
+    const body = bodyMap.get(n.id);
+    if (body !== undefined) {
+      return { ...n, body_md: body, body_omitted: false };
+    }
+    return n.body_omitted ? { ...n, body_md: n.body_md ?? "", body_omitted: false } : n;
+  });
+  return { ...state, nodes: hydratedNodes };
+}
+
 async function readOrSeedStateUnlocked(): Promise<LocalVaultState> {
   if (memoryState) {
     return memoryState;
@@ -510,37 +904,57 @@ async function readOrSeedStateUnlocked(): Promise<LocalVaultState> {
     return loadLockPromise;
   }
   loadLockPromise = (async (): Promise<LocalVaultState> => {
+    // 1. Try v2 metadata snapshot + WAL + per-node body files
     try {
-      const file = localVaultFile();
-      if (file.exists) {
-        const raw = await file.text();
+      const metaFile = localVaultMetaFile();
+      if (metaFile.exists) {
+        const raw = await metaFile.text();
         if (raw) {
-          const parsed = JSON.parse(raw) as Partial<LocalVaultState>;
-          if (
-            parsed &&
-            Array.isArray(parsed.workspaces) &&
-            parsed.workspaces.length > 0 &&
-            Array.isArray(parsed.nodes) &&
-            Array.isArray(parsed.blocks) &&
-            Array.isArray(parsed.models)
-          ) {
-            const maxWsId = parsed.workspaces.reduce((acc, w) => Math.max(acc, w.id || 0), 0);
-            const maxNodeId = parsed.nodes.reduce((acc, n) => Math.max(acc, n.id || 0), 0);
-            const maxBlockId = parsed.blocks.reduce((acc, b) => Math.max(acc, b.id || 0), 0);
-            const maxModelId = parsed.models.reduce((acc, m) => Math.max(acc, m.id || 0), 0);
-            const hydrated: LocalVaultState = {
-              version: parsed.version ?? 1,
-              eventSeq: parsed.eventSeq ?? 1,
-              nextWorkspaceId: Math.max(parsed.nextWorkspaceId ?? 1, maxWsId + 1),
-              nextNodeId: Math.max(parsed.nextNodeId ?? 1, maxNodeId + 1),
-              nextBlockId: Math.max(parsed.nextBlockId ?? 1, maxBlockId + 1),
-              nextModelId: Math.max(parsed.nextModelId ?? 1, maxModelId + 1),
-              workspaces: parsed.workspaces,
-              models: parsed.models,
-              nodes: parsed.nodes,
-              blocks: parsed.blocks,
-            };
+          const parsed = hydrateParsedState(JSON.parse(raw) as Partial<LocalVaultState>);
+          if (parsed) {
+            const { state: replayed, replayedLines } = await replayLocalVaultWalAsync(parsed);
+            const hydrated = await hydrateNodeBodiesFromDiskAsync(replayed);
+            hasMetaSnapshotOnDisk = true;
+            walEntryCount = replayedLines;
+            lastPersistedState = hydrated;
             memoryState = hydrated;
+            return hydrated;
+          }
+        }
+      }
+    } catch {
+      // fall through to legacy v1 migration or starter state
+    }
+
+    // 2. Seamless backward-compatible migration from legacy monolithic local_vault_v1.json
+    try {
+      const legacyFile = legacyLocalVaultFile();
+      if (legacyFile.exists) {
+        const raw = await legacyFile.text();
+        if (raw) {
+          const hydrated = hydrateParsedState(JSON.parse(raw) as Partial<LocalVaultState>);
+          if (hydrated) {
+            hydrated.version = 2;
+            memoryState = hydrated;
+            try {
+              const bodyEntries: Array<{ id: number; body_md: string }> = [];
+              for (let i = 0; i < hydrated.nodes.length; i += 1) {
+                const n = hydrated.nodes[i];
+                if (n.body_md) bodyEntries.push({ id: n.id, body_md: n.body_md });
+              }
+              await writeBodyFilesBatchedAsync(bodyEntries);
+              await writeFullMetaSnapshotAndResetWalAsync(hydrated);
+              lastPersistedState = hydrated;
+              try {
+                if (legacyFile.exists) legacyFile.delete();
+              } catch {
+                // non-fatal legacy cleanup failure
+              }
+            } catch {
+              // If migration write fails (e.g. disk full), keep state in memory and retry on next edit
+              hasMetaSnapshotOnDisk = false;
+              lastPersistedState = null;
+            }
             return hydrated;
           }
         }
@@ -550,6 +964,7 @@ async function readOrSeedStateUnlocked(): Promise<LocalVaultState> {
     }
 
     const starter = createStarterState();
+    starter.version = 2;
     memoryState = starter;
     await schedulePersist(starter);
     return starter;

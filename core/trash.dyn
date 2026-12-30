@@ -176,6 +176,8 @@ fn set_trash_props(eng: *Engine, workspace_id: i64, node_id: i64, stamp: str, ac
   before := current_prop_text(eng, node_id, "_trashed")
   try upsert_prop_in_tx(eng, workspace_id, node_id, .{ key: "_trashed", val_type: .String, val_text: "true", val_dcf: "true" })
   try upsert_prop_in_tx(eng, workspace_id, node_id, .{ key: "_trashed_at", val_type: .String, val_text: stamp, val_dcf: stamp })
+  _ = orm.exec_sql(&eng.db, "DELETE FROM node_embeddings WHERE node_id = {}", node_id) catch {}
+  note_embedding_cache_dirty(eng, workspace_id)
   try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload("_trashed", before, "true"))
 }
 
@@ -187,6 +189,7 @@ fn clear_trash_props(eng: *Engine, workspace_id: i64, node_id: i64, actor: str) 
     workspace_id,
     node_id,
   )
+  mark_embedding_dirty(eng, workspace_id, node_id)
   try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload("_trashed", before, ""))
 }
 

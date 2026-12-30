@@ -7,15 +7,301 @@
 // in `node_embeddings` (also accepting externally generated vectors).
 
 use "core/io"
+use "core/slice"
 use "core/strings"
 use "core/sync/atomic"
 use "std/sync"
+use "std/time"
 use orm "../deps/dyn_orm/orm"
 use sqlitedb "../deps/dyn_orm/sqlite"
 use sq "vendor/sqlite"
 
 pub const SemanticDims: usize = 128
 pub const SemanticBlobBytes: usize = SemanticDims * 2
+pub const MaxCachedEmbeddingWorkspaces: usize = 8
+pub const MaxCachedEmbeddingNodes: usize = 100000
+pub const EmbeddingCacheIdleTtlSeconds: i64 = 600
+
+pub struct EmbeddingCacheStats {
+  entries: usize,
+  total_nodes: usize,
+  hits: u64,
+  misses: u64,
+}
+
+struct PackedEmbedding {
+  v: [SemanticDims]i16,
+}
+
+nocopy struct EmbeddingMatrixSlot {
+  in_use: bool,
+  boot_nonce: u64,
+  workspace_id: i64,
+  db_rev: i64,
+  max_node_id: i64,
+  has_unembedded: bool,
+  last_used_at: atomic.AtomicU64,
+  last_access_tick: atomic.AtomicU64,
+  mem: region,
+  mem_init: bool,
+  count: usize,
+  node_ids: []i64,
+  vecs: []PackedEmbedding,
+}
+
+nocopy struct EmbeddingMatrixCache {
+  gen: u64,
+  access_seq: atomic.AtomicU64,
+  hits: atomic.AtomicU64,
+  misses: atomic.AtomicU64,
+  slots: [MaxCachedEmbeddingWorkspaces]EmbeddingMatrixSlot,
+}
+
+embedding_matrix_cache: RwLocked<EmbeddingMatrixCache>
+
+struct EmbStamp {
+  rev: i64,
+  max_node_id: i64,
+  ok: bool,
+}
+
+fn clear_embedding_slot(slot: *EmbeddingMatrixSlot) {
+  slot.in_use = false
+  slot.boot_nonce = 0
+  slot.workspace_id = 0
+  slot.db_rev = 0
+  slot.max_node_id = 0
+  slot.has_unembedded = false
+  atomic.store_u64(&slot.last_used_at, 0, atomic.Relaxed)
+  atomic.store_u64(&slot.last_access_tick, 0, atomic.Relaxed)
+  slot.count = 0
+  slot.node_ids = []
+  slot.vecs = []
+  if slot.mem_init {
+    #clear(&slot.mem)
+  }
+}
+
+fn evict_expired_slots_locked(st: *EmbeddingMatrixCache, now: i64, ttl_seconds: i64) usize {
+  evicted: usize = 0
+  for i in 0..MaxCachedEmbeddingWorkspaces {
+    s := &st.slots[i]
+    if !s.in_use { continue }
+    last_u := #cast(i64, atomic.load_u64(&s.last_used_at, atomic.Relaxed))
+    if ttl_seconds <= 0 || (now - last_u >= ttl_seconds) {
+      clear_embedding_slot(s)
+      evicted += 1
+    }
+  }
+  return evicted
+}
+
+/// Invalidates cached packed embedding matrices.
+/// - `boot_nonce == 0`: clears all vaults
+/// - `workspace_id == 0`: clears all workspaces for `boot_nonce`
+/// - otherwise: clears the specific `(boot_nonce, workspace_id)` slot.
+pub fn invalidate_embedding_cache(boot_nonce: u64, workspace_id: i64) {
+  st := rw_write(&embedding_matrix_cache)
+  defer rw_write_unlock(&embedding_matrix_cache)
+  st.gen += 1
+  for i in 0..MaxCachedEmbeddingWorkspaces {
+    s := &st.slots[i]
+    if !s.in_use { continue }
+    match_vault := boot_nonce == 0 || s.boot_nonce == boot_nonce
+    match_ws := workspace_id == 0 || s.workspace_id == workspace_id
+    if match_vault && match_ws {
+      clear_embedding_slot(s)
+    }
+  }
+}
+
+/// Evicts any cached workspace embedding matrices idle for at least `ttl_seconds`.
+pub fn evict_idle_embedding_caches(ttl_seconds: i64) usize {
+  now := time.realtime_now().seconds
+  st := rw_write(&embedding_matrix_cache)
+  defer rw_write_unlock(&embedding_matrix_cache)
+  return evict_expired_slots_locked(st, now, ttl_seconds)
+}
+
+/// Returns current in-memory embedding matrix cache occupancy and hit/miss counters.
+pub fn embedding_cache_stats() EmbeddingCacheStats {
+  st := rw_read(&embedding_matrix_cache)
+  defer rw_read_unlock(&embedding_matrix_cache)
+  entries: usize = 0
+  total_nodes: usize = 0
+  for i in 0..MaxCachedEmbeddingWorkspaces {
+    s := &st.slots[i]
+    if s.in_use {
+      entries += 1
+      total_nodes += s.count
+    }
+  }
+  return .{
+    entries: entries,
+    total_nodes: total_nodes,
+    hits: atomic.load_u64(&st.hits, atomic.Relaxed),
+    misses: atomic.load_u64(&st.misses, atomic.Relaxed),
+  }
+}
+
+/// Returns true when `(boot_nonce, workspace_id)` currently has a cached embedding matrix.
+pub fn embedding_cache_has(boot_nonce: u64, workspace_id: i64) bool {
+  st := rw_read(&embedding_matrix_cache)
+  defer rw_read_unlock(&embedding_matrix_cache)
+  for i in 0..MaxCachedEmbeddingWorkspaces {
+    s := &st.slots[i]
+    if s.in_use && s.boot_nonce == boot_nonce && s.workspace_id == workspace_id {
+      return true
+    }
+  }
+  return false
+}
+
+fn read_embeddings_stamp(eng: *const Engine, workspace_id: i64) EmbStamp {
+  if eng == nil || eng.db.dialect != .Sqlite {
+    return .{ rev: -1, max_node_id: 0, ok: false }
+  }
+  params: [2]orm.Value = [.Int(workspace_id), .Int(workspace_id)]
+  lease := sqlitedb.prepare_bound(
+    &eng.db,
+    "SELECT COALESCE((SELECT rev FROM node_embeddings_meta WHERE workspace_id = ?), 0), COALESCE((SELECT MAX(id) FROM nodes WHERE workspace_id = ?), 0)",
+    params[..],
+  ) catch {
+    return .{ rev: -1, max_node_id: 0, ok: false }
+  }
+  defer sqlitedb.lease_close(&lease)
+  stmt := sqlitedb.lease_stmt(&lease)
+  if stmt == nil { return .{ rev: -1, max_node_id: 0, ok: false } }
+  st := sq.step(stmt) catch { return .{ rev: -1, max_node_id: 0, ok: false } }
+  if st != .Row { return .{ rev: -1, max_node_id: 0, ok: false } }
+  rev := sq_col_i64(stmt, 0) catch 0
+  max_id := sq_col_i64(stmt, 1) catch 0
+  return .{ rev: rev, max_node_id: max_id, ok: true }
+}
+
+fn unpack_blob_into_i16(raw: []const u8, dst: []i16) bool {
+  if raw.len < SemanticBlobBytes || dst.len < SemanticDims { return false }
+  for i in 0..SemanticDims {
+    off := i * 2
+    lo := #cast(u16, raw[off])
+    hi := #cast(u16, raw[off + 1])
+    u: u16 = lo | (hi << 8)
+    dst[i] = #cast(i16, u)
+  }
+  return true
+}
+
+fn unpack_hex_into_i16(hex_str: str, dst: []i16) bool {
+  if hex_str.len < SemanticDims * 4 || dst.len < SemanticDims { return false }
+  for i in 0..SemanticDims {
+    off := i * 4
+    n0 := #cast(u16, parse_hex_nibble(hex_str[off]))
+    n1 := #cast(u16, parse_hex_nibble(hex_str[off + 1]))
+    n2 := #cast(u16, parse_hex_nibble(hex_str[off + 2]))
+    n3 := #cast(u16, parse_hex_nibble(hex_str[off + 3]))
+    u: u16 = (n0 << 12) | (n1 << 8) | (n2 << 4) | n3
+    q := #cast(i64, u) - 32768
+    dst[i] = #cast(i16, q)
+  }
+  return true
+}
+
+fn dot_packed_i16(qvec_scaled: *const [SemanticDims]f64, row: *const [SemanticDims]i16) f64 {
+  d0: f64 = 0.0
+  d1: f64 = 0.0
+  d2: f64 = 0.0
+  d3: f64 = 0.0
+  d4: f64 = 0.0
+  d5: f64 = 0.0
+  d6: f64 = 0.0
+  d7: f64 = 0.0
+  i: usize = 0
+  for i < SemanticDims {
+    d0 += qvec_scaled.*[i] * #cast(f64, row.*[i])
+    d1 += qvec_scaled.*[i + 1] * #cast(f64, row.*[i + 1])
+    d2 += qvec_scaled.*[i + 2] * #cast(f64, row.*[i + 2])
+    d3 += qvec_scaled.*[i + 3] * #cast(f64, row.*[i + 3])
+    d4 += qvec_scaled.*[i + 4] * #cast(f64, row.*[i + 4])
+    d5 += qvec_scaled.*[i + 5] * #cast(f64, row.*[i + 5])
+    d6 += qvec_scaled.*[i + 6] * #cast(f64, row.*[i + 6])
+    d7 += qvec_scaled.*[i + 7] * #cast(f64, row.*[i + 7])
+    i += 8
+  }
+  return ((d0 + d1) + (d2 + d3)) + ((d4 + d5) + (d6 + d7))
+}
+
+fn store_embedding_matrix(
+  boot_nonce: u64,
+  workspace_id: i64,
+  load_gen: u64,
+  db_rev: i64,
+  max_node_id: i64,
+  has_unembedded: bool,
+  ids: []const i64,
+  vecs: []const PackedEmbedding,
+) {
+  if ids.len == 0 || vecs.len != ids.len { return }
+  if ids.len > MaxCachedEmbeddingNodes { return }
+  now := time.realtime_now().seconds
+  st := rw_write(&embedding_matrix_cache)
+  defer rw_write_unlock(&embedding_matrix_cache)
+  if st.gen != load_gen { return }
+  _ = evict_expired_slots_locked(st, now, EmbeddingCacheIdleTtlSeconds)
+
+  target_idx: usize = MaxCachedEmbeddingWorkspaces
+  free_idx: usize = MaxCachedEmbeddingWorkspaces
+  lru_idx: usize = 0
+  lru_tick: u64 = 0
+  for i in 0..MaxCachedEmbeddingWorkspaces {
+    s := &st.slots[i]
+    if s.in_use && s.boot_nonce == boot_nonce && s.workspace_id == workspace_id {
+      target_idx = i
+      break
+    }
+    if !s.in_use && free_idx == MaxCachedEmbeddingWorkspaces {
+      free_idx = i
+    }
+    s_tick := atomic.load_u64(&s.last_access_tick, atomic.Relaxed)
+    if s.in_use && (lru_tick == 0 || s_tick < lru_tick) {
+      lru_tick = s_tick
+      lru_idx = i
+    }
+  }
+  if target_idx == MaxCachedEmbeddingWorkspaces {
+    if free_idx < MaxCachedEmbeddingWorkspaces {
+      target_idx = free_idx
+    } else {
+      target_idx = lru_idx
+    }
+  }
+
+  slot := &st.slots[target_idx]
+  clear_embedding_slot(slot)
+  if !slot.mem_init {
+    slot.mem = region(label: "core.emb_matrix", limit: 48 * 1024 * 1024)
+    slot.mem_init = true
+  }
+  in slot.mem {
+    dst_ids := #alloc_many(i64, ids.len)
+    _ = slice.copy(dst_ids, ids)
+    dst_vecs := #alloc_many(PackedEmbedding, vecs.len)
+    _ = slice.copy(dst_vecs, vecs)
+    slot.node_ids = dst_ids
+    slot.vecs = dst_vecs
+  }
+  next_tick := atomic.fetch_add_u64(&st.access_seq, 1, atomic.Relaxed) + 1
+  now_u64: u64 = 0
+  if now > 0 { now_u64 = #cast(u64, now) }
+  slot.in_use = true
+  slot.boot_nonce = boot_nonce
+  slot.workspace_id = workspace_id
+  slot.db_rev = db_rev
+  slot.max_node_id = max_node_id
+  slot.has_unembedded = has_unembedded
+  atomic.store_u64(&slot.last_used_at, now_u64, atomic.Relaxed)
+  atomic.store_u64(&slot.last_access_tick, next_tick, atomic.Relaxed)
+  slot.count = ids.len
+}
 
 pub struct HybridSearchHit {
   node: Node,
@@ -53,6 +339,22 @@ pub fn ensure_semantic_search_tables(db: *const orm.Db) !io.IoErr in region {
   )
   if db.dialect == .Sqlite {
     try add_column_if_missing(db, "node_embeddings", "vec_blob", "BLOB")
+    _ = orm.exec_sql(
+      db,
+      "CREATE TABLE IF NOT EXISTS node_embeddings_meta (workspace_id INTEGER PRIMARY KEY, rev INTEGER NOT NULL DEFAULT 0)",
+    ) catch {}
+    _ = orm.exec_sql(
+      db,
+      "CREATE TRIGGER IF NOT EXISTS node_embeddings_ai AFTER INSERT ON node_embeddings BEGIN INSERT INTO node_embeddings_meta(workspace_id, rev) VALUES (new.workspace_id, 1) ON CONFLICT(workspace_id) DO UPDATE SET rev = rev + 1; END",
+    ) catch {}
+    _ = orm.exec_sql(
+      db,
+      "CREATE TRIGGER IF NOT EXISTS node_embeddings_au AFTER UPDATE ON node_embeddings BEGIN INSERT INTO node_embeddings_meta(workspace_id, rev) VALUES (new.workspace_id, 1) ON CONFLICT(workspace_id) DO UPDATE SET rev = rev + 1; END",
+    ) catch {}
+    _ = orm.exec_sql(
+      db,
+      "CREATE TRIGGER IF NOT EXISTS node_embeddings_ad AFTER DELETE ON node_embeddings BEGIN INSERT INTO node_embeddings_meta(workspace_id, rev) VALUES (old.workspace_id, 1) ON CONFLICT(workspace_id) DO UPDATE SET rev = rev + 1; END",
+    ) catch {}
   } else if db.dialect == .Postgres {
     _ = orm.exec_sql(db, "ALTER TABLE node_embeddings ADD COLUMN IF NOT EXISTS vec_blob BYTEA") catch {}
   }
@@ -366,6 +668,9 @@ pub fn upsert_node_embedding(
     thash,
     now,
   )
+  if !eng.in_tx {
+    invalidate_embedding_cache(eng.boot_nonce, workspace_id)
+  }
 }
 
 pub struct ReindexChunkResult {
@@ -376,8 +681,9 @@ pub struct ReindexChunkResult {
 }
 
 /// Fast covering-index lookup of live node IDs missing from `node_embeddings`.
-/// Avoids the expensive `LEFT JOIN` + correlated `NOT EXISTS (node_props)` scan
-/// across all nodes when every node is already embedded.
+/// Evaluates `NOT EXISTS (node_embeddings)` first (PK lookup) and excludes
+/// trashed/template nodes directly in SQL via PK `(node_id, key)` seek so
+/// `LIMIT lim` is never starved by higher-ID trashed nodes (e.g. after restore).
 fn list_unembedded_live_nodes(
   eng: *const Engine,
   workspace_id: i64,
@@ -387,34 +693,15 @@ fn list_unembedded_live_nodes(
   if lim <= 0 { lim = 128 }
   id_rows := orm.query_sql<IdRow>(
     &eng.db,
-    "SELECT n.id FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_embeddings e WHERE e.node_id = n.id) ORDER BY n.id DESC LIMIT {}",
+    "SELECT n.id FROM nodes n WHERE n.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_embeddings e WHERE e.node_id = n.id) AND NOT EXISTS (SELECT 1 FROM node_props p WHERE p.node_id = n.id AND p.key IN ('_trashed', '_page_template', '_template_collection') AND ((p.key = '_trashed' AND p.val_text != '' AND p.val_text != 'false') OR (p.key = '_page_template' AND p.val_text = 'true') OR (p.key = '_template_collection' AND p.val_text != ''))) ORDER BY n.id DESC LIMIT {}",
     workspace_id,
-    lim * 2,
+    lim,
   ) catch []
   if id_rows.len == 0 { return [] }
   cand_ids: [..]i64
   #reserve(&cand_ids, id_rows.len)
   for r in id_rows { #push(&cand_ids, r.id) }
-  cands := list_nodes_by_ids(eng, workspace_id, cand_ids[..]) catch []
-  if cands.len == 0 { return [] }
-  cprops := list_props_for_nodes(eng, workspace_id, cands) catch []
-  excluded: map[i64]bool
-  defer #clear(&excluded)
-  for p in cprops {
-    if (p.key == "_trashed" && p.val_text.len > 0 && p.val_text != "false") ||
-      (p.key == "_page_template" && p.val_text == "true") ||
-      (p.key == "_template_collection" && p.val_text.len > 0) {
-      #set(&excluded, p.node_id, true)
-    }
-  }
-  out: [..]Node
-  #reserve(&out, cands.len)
-  for n in cands {
-    if n.id in excluded { continue }
-    #push(&out, n)
-    if #cast(i64, out.len) >= lim { break }
-  }
-  return out[..]
+  return list_nodes_by_ids(eng, workspace_id, cand_ids[..]) catch []
 }
 
 /// Incrementally embeds live nodes in `workspace_id` that do not yet have a
@@ -436,6 +723,9 @@ pub fn flush_workspace_missing_embeddings(
     updated += 1
   }
   try orm.commit(&tx)
+  if updated > 0 {
+    invalidate_embedding_cache(eng.boot_nonce, workspace_id)
+  }
   return updated
 }
 
@@ -480,6 +770,20 @@ pub fn flush_dirty_embeddings(eng: *Engine, gate: *sq.Gate) i64 {
       }
       orm.commit(&tx) catch {}
       tx_open = false
+      if updated > 0 {
+        for i in 0..count {
+          seen_ws := false
+          for j in 0..i {
+            if ws_snap[j] == ws_snap[i] {
+              seen_ws = true
+              break
+            }
+          }
+          if !seen_ws {
+            invalidate_embedding_cache(eng.boot_nonce, ws_snap[i])
+          }
+        }
+      }
     }
     if overflow {
       ws_list := list_workspaces(eng) catch []
@@ -553,6 +857,9 @@ pub fn reindex_workspace_embeddings_chunk(
     updated += 1
   }
   try orm.commit(&tx)
+  if updated > 0 {
+    invalidate_embedding_cache(eng.boot_nonce, workspace_id)
+  }
   return .{
     updated: updated,
     scanned: #cast(i64, nodes.len),
@@ -584,6 +891,27 @@ pub fn hybrid_search_nodes(
   limit_in: i64,
   mode_in: str,
 ) []HybridSearchHit!io.IoErr in region {
+  return try hybrid_search_nodes_impl(eng, workspace_id, query_in, limit_in, mode_in, true)
+}
+
+fn hybrid_search_nodes_uncached(
+  eng: *const Engine,
+  workspace_id: i64,
+  query_in: str,
+  limit_in: i64,
+  mode_in: str,
+) []HybridSearchHit!io.IoErr in region {
+  return try hybrid_search_nodes_impl(eng, workspace_id, query_in, limit_in, mode_in, false)
+}
+
+fn hybrid_search_nodes_impl(
+  eng: *const Engine,
+  workspace_id: i64,
+  query_in: str,
+  limit_in: i64,
+  mode_in: str,
+  use_cache: bool,
+) []HybridSearchHit!io.IoErr in region outer_reg {
   trimmed := strings.trim(query_in)
   if trimmed.len == 0 { return [] }
   limit := limit_in
@@ -617,7 +945,7 @@ pub fn hybrid_search_nodes(
     _ = flush_workspace_missing_embeddings(eng, workspace_id, 256) catch {}
   }
 
-  // 3. Embed query and pre-scale once for zero-allocation binary/hex dot-products.
+  // 3. Embed query and pre-scale once for zero-allocation binary/hex/packed dot-products.
   qvec := embed_text_local(trimmed, trimmed)
   qvec_scaled: [SemanticDims]f64
   for i in 0..SemanticDims {
@@ -635,94 +963,345 @@ pub fn hybrid_search_nodes(
   top_k: usize = #cast(usize, limit * 2)
   if top_k < 32 { top_k = 32 }
   if top_k > 200 { top_k = 200 }
+  top_k_scan: usize = top_k + 32
 
   top_vec: [..]ScoredId
-  #reserve(&top_vec, top_k)
+  #reserve(&top_vec, top_k_scan)
   fts_sim_map: map[i64]f64
   fallback_nodes: []Node
   fallback_node_idx: map[i64]usize
 
-  // 4. Scan ONLY compact cached vectors (preferring 256-byte binary vec_blob with
-  //    vec_hex fallback for legacy rows), excluding trashed/template nodes.
+  // 4. Scan compact cached vectors via the lazy in-memory packed i16[N][128]
+  //    workspace embedding matrix cache (zero startup/bootstrap RSS; invalidated on
+  //    any embedding/trash/delete/reindex/workspace mutation and verified against
+  //    SQLite's trigger-maintained `node_embeddings_meta.rev` in ~5us).
   scanned_cached: usize = 0
-  if eng.db.dialect == .Sqlite {
-    scan_params: [1]orm.Value = [.Int(workspace_id)]
-    for _ in 0..1 {
-      lease := sqlitedb.prepare_bound(
-        &eng.db,
-        "SELECT e.node_id, e.vec_blob, e.vec_hex FROM node_embeddings e WHERE e.workspace_id = ? AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = e.node_id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY e.node_id DESC",
-        scan_params[..],
-      ) catch { break }
-      defer sqlitedb.lease_close(&lease)
-      stmt := sqlitedb.lease_stmt(&lease)
-      if stmt == nil { break }
-      for {
-        st := sq.step(stmt) catch { break }
-        if st != .Row { break }
-        nid := sq_col_i64(stmt, 0) catch { continue }
-        sim: f64 = 0.0
-        bcol := sq.column(stmt, 1) catch .{}
-        if bcol.kind == .Blob && bcol.bytes.len >= SemanticBlobBytes {
-          sim = cosine_similarity_blob(qvec_scaled, bcol.bytes)
-        } else {
-          hcol := sq.column(stmt, 2) catch .{}
-          if (hcol.kind == .Text || hcol.kind == .Blob) && hcol.bytes.len >= SemanticDims * 4 {
-            sim = cosine_similarity_hex(qvec_scaled, strings.from_bytes(hcol.bytes))
+  cache_hit := false
+  need_unembedded_check := true
+  load_gen: u64 = 0
+  has_fts := fts_nodes.len > 0
+  stamp_before := EmbStamp{}
+  if use_cache {
+    stamp_before = read_embeddings_stamp(eng, workspace_id)
+    now_s := time.realtime_now().seconds
+    stale_slot: usize = MaxCachedEmbeddingWorkspaces
+    {
+      st := rw_read(&embedding_matrix_cache)
+      defer rw_read_unlock(&embedding_matrix_cache)
+      for i in 0..MaxCachedEmbeddingWorkspaces {
+        slot := &st.slots[i]
+        if !slot.in_use || slot.boot_nonce != eng.boot_nonce || slot.workspace_id != workspace_id {
+          continue
+        }
+        last_u := #cast(i64, atomic.load_u64(&slot.last_used_at, atomic.Relaxed))
+        expired := now_s - last_u >= EmbeddingCacheIdleTtlSeconds
+        rev_ok := false
+        if !expired {
+          if eng.db.dialect == .Sqlite {
+            rev_ok = stamp_before.ok && slot.db_rev == stamp_before.rev
+          } else {
+            rev_ok = slot.db_rev == -1
           }
         }
-        scanned_cached += 1
-        fp := #get(&fts_rank_map, nid) catch nil
-        fr: i64 = 0
-        if fp != nil {
-          fr = fp.*
-          if fr > 0 { #set(&fts_sim_map, nid, sim) }
+        if !rev_ok {
+          stale_slot = i
+          break
         }
-        if sim >= 0.14 {
-          insert_top_k_semantic(&top_vec, .{
-            node_id: nid,
-            score: sim,
-            semantic_score: sim,
-            fts_rank: fr,
-          }, top_k)
+        next_tick := atomic.fetch_add_u64(&st.access_seq, 1, atomic.Relaxed) + 1
+        _ = atomic.fetch_add_u64(&st.hits, 1, atomic.Relaxed)
+        now_u64: u64 = 0
+        if now_s > 0 { now_u64 = #cast(u64, now_s) }
+        atomic.store_u64(&slot.last_used_at, now_u64, atomic.Relaxed)
+        atomic.store_u64(&slot.last_access_tick, next_tick, atomic.Relaxed)
+        scanned_cached = slot.count
+        cache_hit = true
+        need_unembedded_check = slot.has_unembedded || (stamp_before.ok && stamp_before.max_node_id != slot.max_node_id)
+
+        min_thresh: f64 = 0.14
+        if has_fts {
+          for r in 0..slot.count {
+            sim := dot_packed_i16(&qvec_scaled, &slot.vecs[r].v)
+            nid := slot.node_ids[r]
+            fp := #get(&fts_rank_map, nid) catch nil
+            fr: i64 = 0
+            if fp != nil {
+              fr = fp.*
+              if fr > 0 { #set(&fts_sim_map, nid, sim) }
+            }
+            if sim >= min_thresh {
+              if top_vec.len < top_k_scan || sim > top_vec[top_vec.len - 1].semantic_score {
+                insert_top_k_semantic(&top_vec, .{
+                  node_id: nid,
+                  score: sim,
+                  semantic_score: sim,
+                  fts_rank: fr,
+                }, top_k_scan)
+                if top_vec.len >= top_k_scan {
+                  min_thresh = top_vec[top_vec.len - 1].semantic_score
+                }
+              }
+            }
+          }
+        } else {
+          for r in 0..slot.count {
+            sim := dot_packed_i16(&qvec_scaled, &slot.vecs[r].v)
+            if sim >= min_thresh {
+              if top_vec.len < top_k_scan || sim > top_vec[top_vec.len - 1].semantic_score {
+                insert_top_k_semantic(&top_vec, .{
+                  node_id: slot.node_ids[r],
+                  score: sim,
+                  semantic_score: sim,
+                  fts_rank: 0,
+                }, top_k_scan)
+                if top_vec.len >= top_k_scan {
+                  min_thresh = top_vec[top_vec.len - 1].semantic_score
+                }
+              }
+            }
+          }
+        }
+        break
+      }
+      if !cache_hit {
+        _ = atomic.fetch_add_u64(&st.misses, 1, atomic.Relaxed)
+        load_gen = st.gen
+      }
+    }
+    if !cache_hit && stale_slot < MaxCachedEmbeddingWorkspaces {
+      wst := rw_write(&embedding_matrix_cache)
+      defer rw_write_unlock(&embedding_matrix_cache)
+      s := &wst.slots[stale_slot]
+      if s.in_use && s.boot_nonce == eng.boot_nonce && s.workspace_id == workspace_id {
+        clear_embedding_slot(s)
+      }
+      load_gen = wst.gen
+    }
+  }
+
+  if !cache_hit {
+    // Re-read stamp after capturing load_gen so any concurrent mutation either
+    // bumps load_gen or bumps stamp.rev before we store the packed matrix.
+    if use_cache {
+      stamp_before = read_embeddings_stamp(eng, workspace_id)
+    }
+    region load_scratch(label: "core.emb_load", limit: 48 * 1024 * 1024) {
+      tmp_ids: [..]i64
+      tmp_vecs: [..]PackedEmbedding
+      if use_cache {
+        #reserve(&tmp_ids, 256)
+        #reserve(&tmp_vecs, 256)
+      }
+      can_cache := use_cache
+      row_emb: PackedEmbedding
+      min_thresh: f64 = 0.14
+
+      if eng.db.dialect == .Sqlite {
+        scan_params: [1]orm.Value = [.Int(workspace_id)]
+        for _ in 0..1 {
+          lease := sqlitedb.prepare_bound(
+            &eng.db,
+            "SELECT e.node_id, e.vec_blob, e.vec_hex FROM node_embeddings e WHERE e.workspace_id = ?",
+            scan_params[..],
+          ) catch { break }
+          defer sqlitedb.lease_close(&lease)
+          stmt := sqlitedb.lease_stmt(&lease)
+          if stmt == nil { break }
+          for {
+            st := sq.step(stmt) catch { break }
+            if st != .Row { break }
+            nid := sq_col_i64(stmt, 0) catch { continue }
+            ok_vec := false
+            bcol := sq.column(stmt, 1) catch .{}
+            if bcol.kind == .Blob && bcol.bytes.len >= SemanticBlobBytes {
+              ok_vec = unpack_blob_into_i16(bcol.bytes, row_emb.v[..])
+            } else {
+              hcol := sq.column(stmt, 2) catch .{}
+              if (hcol.kind == .Text || hcol.kind == .Blob) && hcol.bytes.len >= SemanticDims * 4 {
+                ok_vec = unpack_hex_into_i16(strings.from_bytes(hcol.bytes), row_emb.v[..])
+              }
+            }
+            if !ok_vec {
+              for k in 0..SemanticDims { row_emb.v[k] = 0 }
+            }
+            sim: f64 = 0.0
+            if ok_vec {
+              sim = dot_packed_i16(&qvec_scaled, &row_emb.v)
+            }
+            scanned_cached += 1
+            if can_cache {
+              if tmp_ids.len < MaxCachedEmbeddingNodes {
+                #push(&tmp_ids, nid)
+                #push(&tmp_vecs, row_emb)
+              } else {
+                can_cache = false
+              }
+            }
+            fr: i64 = 0
+            if has_fts {
+              fp := #get(&fts_rank_map, nid) catch nil
+              if fp != nil {
+                fr = fp.*
+                if fr > 0 {
+                  in outer_reg { #set(&fts_sim_map, nid, sim) }
+                }
+              }
+            }
+            if sim >= min_thresh {
+              if top_vec.len < top_k_scan || sim > top_vec[top_vec.len - 1].semantic_score {
+                in outer_reg {
+                  insert_top_k_semantic(&top_vec, .{
+                    node_id: nid,
+                    score: sim,
+                    semantic_score: sim,
+                    fts_rank: fr,
+                  }, top_k_scan)
+                }
+                if top_vec.len >= top_k_scan {
+                  min_thresh = top_vec[top_vec.len - 1].semantic_score
+                }
+              }
+            }
+          }
+        }
+      } else {
+        cached_embs := orm.query_sql<CompactEmbeddingRow>(
+          &eng.db,
+          "SELECT e.node_id, e.vec_blob, e.vec_hex FROM node_embeddings e WHERE e.workspace_id = {}",
+          workspace_id,
+        ) catch []
+        scanned_cached = cached_embs.len
+        for e in cached_embs {
+          ok_vec := false
+          if e.vec_blob.valid && e.vec_blob.value.len >= SemanticBlobBytes {
+            ok_vec = unpack_blob_into_i16(e.vec_blob.value, row_emb.v[..])
+          } else if e.vec_hex.len >= SemanticDims * 4 {
+            ok_vec = unpack_hex_into_i16(e.vec_hex, row_emb.v[..])
+          }
+          if !ok_vec {
+            for k in 0..SemanticDims { row_emb.v[k] = 0 }
+          }
+          sim: f64 = 0.0
+          if ok_vec {
+            sim = dot_packed_i16(&qvec_scaled, &row_emb.v)
+          }
+          if can_cache {
+            if tmp_ids.len < MaxCachedEmbeddingNodes {
+              #push(&tmp_ids, e.node_id)
+              #push(&tmp_vecs, row_emb)
+            } else {
+              can_cache = false
+            }
+          }
+          fr: i64 = 0
+          if has_fts {
+            fp := #get(&fts_rank_map, e.node_id) catch nil
+            if fp != nil {
+              fr = fp.*
+              if fr > 0 {
+                in outer_reg { #set(&fts_sim_map, e.node_id, sim) }
+              }
+            }
+          }
+          if sim >= min_thresh {
+            if top_vec.len < top_k_scan || sim > top_vec[top_vec.len - 1].semantic_score {
+              in outer_reg {
+                insert_top_k_semantic(&top_vec, .{
+                  node_id: e.node_id,
+                  score: sim,
+                  semantic_score: sim,
+                  fts_rank: fr,
+                }, top_k_scan)
+              }
+              if top_vec.len >= top_k_scan {
+                min_thresh = top_vec[top_vec.len - 1].semantic_score
+              }
+            }
+          }
+        }
+      }
+
+      if can_cache && tmp_ids.len > 0 {
+        has_unemb := true
+        if eng.db.dialect == .Sqlite {
+          stamp_after := read_embeddings_stamp(eng, workspace_id)
+          ws_p: [1]orm.Value = [.Int(workspace_id)]
+          ws_total := sqlite_scan_count(eng, "SELECT COUNT(*) FROM nodes WHERE workspace_id = ?", ws_p[..]) catch -1
+          if ws_total >= 0 && #cast(i64, tmp_ids.len) >= ws_total {
+            has_unemb = false
+          } else {
+            probe := list_unembedded_live_nodes(eng, workspace_id, 1) catch []
+            has_unemb = probe.len > 0
+          }
+          need_unembedded_check = has_unemb
+          if stamp_before.ok && stamp_after.ok && stamp_before.rev == stamp_after.rev {
+            store_embedding_matrix(
+              eng.boot_nonce,
+              workspace_id,
+              load_gen,
+              stamp_after.rev,
+              stamp_after.max_node_id,
+              has_unemb,
+              tmp_ids[..],
+              tmp_vecs[..],
+            )
+            // Release cold-scan node_embeddings SQLite pages on read-only readers now
+            // that the compact packed i16 matrix lives in memory (keeps RSS delta ~2.5-3 MiB).
+            if eng.is_readonly && tmp_ids.len >= 500 {
+              shrink_memory(eng)
+            }
+          }
+        } else {
+          store_embedding_matrix(
+            eng.boot_nonce,
+            workspace_id,
+            load_gen,
+            -1,
+            0,
+            true,
+            tmp_ids[..],
+            tmp_vecs[..],
+          )
         }
       }
     }
-  } else {
-    cached_embs := orm.query_sql<CompactEmbeddingRow>(
-      &eng.db,
-      "SELECT e.node_id, e.vec_blob, e.vec_hex FROM node_embeddings e WHERE e.workspace_id = {} AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = e.node_id AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR (ex.key = '_page_template' AND ex.val_text = 'true') OR (ex.key = '_template_collection' AND ex.val_text != ''))) ORDER BY e.node_id DESC",
-      workspace_id,
-    ) catch []
-    scanned_cached = cached_embs.len
-    for e in cached_embs {
-      sim: f64 = 0.0
-      if e.vec_blob.valid && e.vec_blob.value.len >= SemanticBlobBytes {
-        sim = cosine_similarity_blob(qvec_scaled, e.vec_blob.value)
-      } else if e.vec_hex.len >= SemanticDims * 4 {
-        sim = cosine_similarity_hex(qvec_scaled, e.vec_hex)
+  }
+
+  // Post-filter only top-K vector winners for trashed/template props (1 indexed query on <=232 IDs).
+  if top_vec.len > 0 {
+    ex_b := strings.make_builder(192 + top_vec.len * 10)
+    strings.push(&ex_b, "SELECT DISTINCT node_id AS id FROM node_props WHERE node_id IN (")
+    for ti in 0..top_vec.len {
+      if ti > 0 { strings.push(&ex_b, ",") }
+      strings.push_format(&ex_b, "{}", top_vec[ti].node_id)
+    }
+    strings.push(&ex_b, ") AND key IN ('_trashed', '_page_template', '_template_collection') AND ((key = '_trashed' AND val_text != '' AND val_text != 'false') OR (key = '_page_template' AND val_text = 'true') OR (key = '_template_collection' AND val_text != ''))")
+    ex_rows := orm.query_expr<IdRow>(&eng.db, .{ sql: strings.text(&ex_b) }) catch []
+    if ex_rows.len > 0 || top_vec.len > top_k {
+      excl: map[i64]bool
+      defer #clear(&excl)
+      for er in ex_rows { #set(&excl, er.id, true) }
+      filtered_vec: [..]ScoredId
+      #reserve(&filtered_vec, top_k)
+      for ti in 0..top_vec.len {
+        if ex_rows.len > 0 && (top_vec[ti].node_id in excl) { continue }
+        #push(&filtered_vec, top_vec[ti])
+        if filtered_vec.len >= top_k { break }
       }
-      fp := #get(&fts_rank_map, e.node_id) catch nil
-      fr: i64 = 0
-      if fp != nil {
-        fr = fp.*
-        if fr > 0 { #set(&fts_sim_map, e.node_id, sim) }
-      }
-      if sim >= 0.14 {
-        insert_top_k_semantic(&top_vec, .{
-          node_id: e.node_id,
-          score: sim,
-          semantic_score: sim,
-          fts_rank: fr,
-        }, top_k)
-      }
+      top_vec = #take(&filtered_vec)
     }
   }
 
   if scanned_cached > 0 {
     // On read-only WAL readers, also score any recently patched/unembedded live nodes
     // on the fly so search is immediately fresh even before the background tick flushes.
-    if eng.is_readonly {
-      fallback_nodes = list_unembedded_live_nodes(eng, workspace_id, 256) catch []
+    // Fast skip: if every node in the workspace already has a cached embedding row,
+    // no node can be unembedded (avoids 10k NOT EXISTS probes on every search).
+    if eng.is_readonly && need_unembedded_check {
+      ws_p: [1]orm.Value = [.Int(workspace_id)]
+      ws_total := sqlite_scan_count(eng, "SELECT COUNT(*) FROM nodes WHERE workspace_id = ?", ws_p[..]) catch -1
+      if ws_total < 0 || #cast(i64, scanned_cached) < ws_total {
+        fallback_nodes = list_unembedded_live_nodes(eng, workspace_id, 256) catch []
+      }
       for i in 0..fallback_nodes.len {
         n := fallback_nodes[i]
         #set(&fallback_node_idx, n.id, i)

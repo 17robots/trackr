@@ -238,7 +238,7 @@ function scopeQuery(scope_node_id?: number | null): string {
 }
 
 export class TrackrClient {
-  static onMutation: ((state: "start" | "ok" | "error" | "refused") => void) | null = null;
+  static onMutation: ((state: "start" | "ok" | "error" | "refused", errorMessage?: string) => void) | null = null;
   static onViewOnly: (() => void) | null = null;
   private static unsupportedBatchBodiesOrigins = new Set<string>();
 
@@ -282,7 +282,10 @@ export class TrackrClient {
           throwHttpError(text, res.status);
         } catch (err) {
           // A view-only vault's refusal is a toast, not a failed save.
-          if (isMutation) TrackrClient.onMutation?.(err instanceof Error && err.message === VIEW_ONLY_MESSAGE ? "refused" : "error");
+          if (isMutation) {
+            const msg = err instanceof Error ? err.message : String(err);
+            TrackrClient.onMutation?.(msg === VIEW_ONLY_MESSAGE ? "refused" : "error", msg);
+          }
           throw err;
         }
       }
@@ -296,7 +299,10 @@ export class TrackrClient {
       const text = await res.text();
       return JSON.parse(text) as T;
     } catch (err) {
-      if (isMutation && !answered) TrackrClient.onMutation?.("error");
+      if (isMutation && !answered) {
+        const msg = err instanceof Error ? err.message : String(err);
+        TrackrClient.onMutation?.("error", msg);
+      }
       throw err;
     }
   }

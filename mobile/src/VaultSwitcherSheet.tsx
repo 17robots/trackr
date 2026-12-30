@@ -3,6 +3,7 @@ import React, { memo, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -96,16 +97,20 @@ export const VaultSwitcherSheet = memo(function VaultSwitcherSheet({
     };
   }, []);
 
-  // Wait for BottomSheet's 180ms close animation to complete before opening another <Modal>
+  // Wait for BottomSheet's close animation to complete on iOS before opening another <Modal>
   // so iOS never drops or freezes overlapping native modal transitions.
   const closeThenOpen = (openNext?: () => void) => {
     onClose();
     if (!openNext) return;
-    if (deferTimerRef.current) clearTimeout(deferTimerRef.current);
-    deferTimerRef.current = setTimeout(() => {
-      deferTimerRef.current = null;
+    if (Platform.OS === "ios") {
+      if (deferTimerRef.current) clearTimeout(deferTimerRef.current);
+      deferTimerRef.current = setTimeout(() => {
+        deferTimerRef.current = null;
+        openNext();
+      }, 260);
+    } else {
       openNext();
-    }, 260);
+    }
   };
 
   const handleProbe = async () => {

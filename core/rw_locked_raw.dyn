@@ -1,0 +1,51 @@
+#raw
+// Reader-writer locked container mirroring std/sync.Locked<T> for read-heavy caches.
+// Readers obtain a shared *const T via rw_read/rw_read_unlock (parallel across cores);
+// writers obtain an exclusive *T via rw_write/rw_write_unlock.
+
+#no_race_check
+use "std/sync"
+#link("sqlite3")
+
+extern fn sqlite_config_i32 "sqlite3_config"(op: i32, ...) i32
+
+// SQLITE_CONFIG_MEMSTATUS = 9: disables SQLite's global SQLITE_MUTEX_STATIC_MEM
+// lock on every sqlite3_malloc/sqlite3_free call (eliminating multi-core reader
+// contention across concurrent WAL connections). Must be called before first open.
+const SqliteConfigMemstatus: i32 = 9
+sqlite_perf_once: sync.Once
+
+pub fn init_sqlite_global_perf() {
+  if sync.once_begin(&sqlite_perf_once) {
+    init_heap_tuning()
+    _ = sqlite_config_i32(SqliteConfigMemstatus, 0)
+    sync.once_complete(&sqlite_perf_once)
+  }
+}
+
+pub nocopy struct RwLocked<T> {
+  lock: sync.RwLock,
+  value: T,
+}
+
+pub fn rw_read<T>(guarded: *const RwLocked<T>) *const T {
+  cell := #cast(*RwLocked<T>, guarded)
+  sync.rlock(&cell.lock)
+  return &cell.value
+}
+
+pub fn rw_read_unlock<T>(guarded: *const RwLocked<T>) {
+  cell := #cast(*RwLocked<T>, guarded)
+  sync.runlock(&cell.lock)
+}
+
+pub fn rw_write<T>(guarded: *const RwLocked<T>) *T {
+  cell := #cast(*RwLocked<T>, guarded)
+  sync.wlock(&cell.lock)
+  return &cell.value
+}
+
+pub fn rw_write_unlock<T>(guarded: *const RwLocked<T>) {
+  cell := #cast(*RwLocked<T>, guarded)
+  sync.wunlock(&cell.lock)
+}

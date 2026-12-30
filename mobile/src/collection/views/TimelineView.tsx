@@ -43,14 +43,20 @@ const TIMELINE_SHORT_MONTHS = [
 ];
 const TIMELINE_SHORT_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-const TIMELINE_ZOOM_CONFIG: Record<
+export const TIMELINE_ZOOM_CONFIG: Record<
   TimelineZoom,
   { dayW: number; windowDays: number; shiftDays: number; label: string }
 > = {
-  week: { dayW: 46, windowDays: 21, shiftDays: 7, label: "Week" },
-  month: { dayW: 26, windowDays: 45, shiftDays: 14, label: "Month" },
-  quarter: { dayW: 11, windowDays: 112, shiftDays: 28, label: "Quarter" },
+  week: { dayW: 52, windowDays: 14, shiftDays: 7, label: "Week" },
+  month: { dayW: 44, windowDays: 31, shiftDays: 14, label: "Month" },
+  quarter: { dayW: 44, windowDays: 63, shiftDays: 28, label: "Quarter" },
 };
+
+function formatFriendlyTimelineDate(iso: string): string {
+  const d = parseIsoDateLocal(iso);
+  if (!d) return iso;
+  return `${TIMELINE_SHORT_DAYS[d.getDay()]}, ${TIMELINE_SHORT_MONTHS[d.getMonth()]} ${d.getDate()}`;
+}
 
 function parseIsoDateLocal(iso: string | null): Date | null {
   if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
@@ -100,7 +106,8 @@ export function TimelineCollectionView({
   const todayDate = useMemo(() => parseIsoDateLocal(today) ?? new Date(), [today]);
   const todayMs = todayDate.getTime();
 
-  const [zoom, setZoom] = useState<TimelineZoom>(activeSavedView?.timelineZoom ?? "month");
+  const [zoom, setZoom] = useState<TimelineZoom>(activeSavedView?.timelineZoom ?? "week");
+  const [displayMode, setDisplayMode] = useState<"agenda" | "bars">("agenda");
   useEffect(() => {
     if (activeSavedView?.timelineZoom) {
       setZoom(activeSavedView.timelineZoom);
@@ -577,7 +584,7 @@ export function TimelineCollectionView({
               return (
                 <Pressable
                   key={yr}
-                  hitSlop={8}
+                  hitSlop={14}
                   style={[
                     styles.eraRulerDot,
                     {
@@ -928,21 +935,160 @@ export function TimelineCollectionView({
     );
   };
 
+  const renderAgendaRow = (item: (typeof scheduled)[number]) => {
+    const statusVal = primarySelectField
+      ? String(item.node.props?.[primarySelectField.name] ?? "")
+      : "";
+    const colors = statusVal
+      ? pillColorsForValue(statusVal, theme.mode)
+      : { bg: theme.accentBg, fg: theme.accent, border: theme.accentBorder };
+    const durDays = Math.max(1, diffDaysLocal(item.eMs, item.sMs) + 1);
+    const isTodayRange = item.startIso <= today && item.endIso >= today;
+    const isSel = Boolean(selectMode && selectedRowIds?.has(item.node.id));
+    return (
+      <View
+        key={item.node.id}
+        style={[
+          styles.eraItemCard,
+          {
+            backgroundColor: isSel ? theme.accentBg : theme.bgCard,
+            borderColor: isSel ? theme.accent : isTodayRange ? theme.accentBorder : theme.border,
+          },
+        ]}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Open ${item.node.title || "Untitled"}`}
+          style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 10, minHeight: 44 }}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            handleRowTap(item.node);
+          }}
+        >
+          {selectMode ? (
+            isSel ? (
+              <IconCheckSquare size={16} color={theme.accent} />
+            ) : (
+              <IconSquare size={16} color={theme.textDim} />
+            )
+          ) : (
+            <View style={[styles.eraItemDot, { backgroundColor: colors.fg }]} />
+          )}
+          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+            <Text style={[styles.rowTitle, { color: theme.text }]} numberOfLines={2}>
+              {item.node.title || "Untitled"}
+            </Text>
+            <View style={styles.eraTagRow}>
+              <Text
+                style={[
+                  styles.eraSubTag,
+                  {
+                    backgroundColor: isTodayRange ? theme.accentBg : theme.bgElevated,
+                    color: isTodayRange ? theme.accent : theme.textSoft,
+                  },
+                ]}
+              >
+                {item.startIso === item.endIso
+                  ? formatFriendlyTimelineDate(item.startIso)
+                  : `${formatFriendlyTimelineDate(item.startIso)} → ${formatFriendlyTimelineDate(item.endIso)} (${durDays}d)`}
+              </Text>
+              {statusVal ? (
+                <Text
+                  style={[
+                    styles.eraSubTag,
+                    { backgroundColor: colors.bg, color: colors.fg },
+                  ]}
+                >
+                  {statusVal}
+                </Text>
+              ) : null}
+            </View>
+          </View>
+        </Pressable>
+        {canSchedule && !selectMode ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`Reschedule ${item.node.title || "Untitled"}`}
+            hitSlop={6}
+            style={[
+              styles.timelineNavBtn,
+              { backgroundColor: theme.bgElevated, borderColor: theme.border },
+            ]}
+            onPress={() => openQuickSchedule(item.node)}
+          >
+            <IconCalendar size={15} color={theme.accent} />
+          </Pressable>
+        ) : (
+          <IconChevronRight size={15} color={theme.textDim} />
+        )}
+      </View>
+    );
+  };
+
   const embeddedVisibleScheduled = primaryScroll
     ? visibleScheduled
     : visibleScheduled.slice(0, embeddedGanttLimit);
 
+  const agendaRows = visibleScheduled.length > 0 ? visibleScheduled : scheduled;
+  const embeddedAgendaRows = primaryScroll
+    ? agendaRows
+    : agendaRows.slice(0, embeddedGanttLimit);
+
   return (
     <View style={[{ gap: 10 }, primaryScroll && { flex: 1 }]}>
-      {/* Top Info Row: Range title + field metadata */}
+      {/* Top Info Row: Range title + Agenda / Timeline Mode Toggle */}
       <View style={styles.viewInfoRow}>
-        <Text style={[styles.timelineRangeTitle, { color: theme.text }]} numberOfLines={1}>
-          {rangeTitle}
-        </Text>
-        <Text style={[styles.metaTxt, { color: theme.textMuted }]} numberOfLines={1}>
-          {startField}
-          {endField && endField !== startField ? ` → ${endField}` : ""} · {scheduled.length}
-        </Text>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={[styles.timelineRangeTitle, { color: theme.text }]} numberOfLines={1}>
+            {rangeTitle}
+          </Text>
+          <Text style={[styles.metaTxt, { color: theme.textMuted }]} numberOfLines={1}>
+            {startField}
+            {endField && endField !== startField ? ` → ${endField}` : ""} · {scheduled.length} scheduled
+          </Text>
+        </View>
+        <View
+          style={[
+            styles.timelineSegmentWrap,
+            { backgroundColor: theme.bgElevated, borderColor: theme.border },
+          ]}
+        >
+          {(
+            [
+              { id: "agenda", label: "Agenda" },
+              { id: "bars", label: "Timeline" },
+            ] as const
+          ).map((m) => {
+            const active = displayMode === m.id;
+            return (
+              <Pressable
+                key={m.id}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                style={[
+                  styles.timelineSegmentBtn,
+                  active && {
+                    backgroundColor: theme.bgCard,
+                    borderColor: theme.borderStrong,
+                  },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setDisplayMode(m.id);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.timelineSegmentTxt,
+                    { color: active ? theme.text : theme.textMuted },
+                  ]}
+                >
+                  {m.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
 
       {/* Mobile Controls Bar: Zoom segmented switcher + Pan/Today controls */}
@@ -958,6 +1104,8 @@ export function TimelineCollectionView({
             return (
               <Pressable
                 key={z}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
                 style={[
                   styles.timelineSegmentBtn,
                   active && {
@@ -982,6 +1130,8 @@ export function TimelineCollectionView({
 
         <View style={styles.timelineNavGroup}>
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Previous period"
             style={[
               styles.timelineNavBtn,
               { backgroundColor: theme.bgCard, borderColor: theme.border },
@@ -989,9 +1139,11 @@ export function TimelineCollectionView({
             onPress={() => shiftWindow(-1)}
             hitSlop={4}
           >
-            <IconChevronLeft size={14} color={theme.text} />
+            <IconChevronLeft size={15} color={theme.text} />
           </Pressable>
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Jump to today"
             style={[
               styles.timelineTodayBtn,
               { backgroundColor: theme.bgCard, borderColor: theme.border },
@@ -1001,6 +1153,8 @@ export function TimelineCollectionView({
             <Text style={[styles.timelineTodayTxt, { color: theme.accent }]}>Today</Text>
           </Pressable>
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Next period"
             style={[
               styles.timelineNavBtn,
               { backgroundColor: theme.bgCard, borderColor: theme.border },
@@ -1008,7 +1162,7 @@ export function TimelineCollectionView({
             onPress={() => shiftWindow(1)}
             hitSlop={4}
           >
-            <IconChevronRight size={14} color={theme.text} />
+            <IconChevronRight size={15} color={theme.text} />
           </Pressable>
         </View>
       </View>
@@ -1019,21 +1173,75 @@ export function TimelineCollectionView({
           <Text style={[styles.metaTxt, { color: theme.textDim }]}>
             {visibleScheduled.length} in range · {outsideCount} outside
           </Text>
-          {canSchedule && (
+          {canSchedule && displayMode === "bars" && (
             <Text style={[styles.metaTxt, { color: theme.textDim }]}>
               Hold bar to reschedule
             </Text>
           )}
         </View>
       )}
-      {outsideCount === 0 && visibleScheduled.length > 0 && canSchedule && (
+      {outsideCount === 0 && visibleScheduled.length > 0 && canSchedule && displayMode === "bars" && (
         <Text style={[styles.metaTxt, { color: theme.textDim }]}>
           Tap to open · Hold a bar to shift or resize dates
         </Text>
       )}
 
-      {/* Horizontally Scrollable Mobile Gantt */}
-      {visibleScheduled.length > 0 ? (
+      {/* Default Mobile Agenda List vs Horizontally Scrollable Gantt Bars */}
+      {displayMode === "agenda" ? (
+        agendaRows.length > 0 ? (
+          <>
+            {visibleScheduled.length === 0 && scheduled.length > 0 && (
+              <View style={styles.timelineHintRow}>
+                <Text style={[styles.metaTxt, { color: theme.textMuted }]}>
+                  Showing all {scheduled.length} scheduled items (none in {rangeTitle})
+                </Text>
+                <Pressable onPress={jumpToEarliest} hitSlop={8}>
+                  <Text style={[styles.metaTxt, { color: theme.accent, fontWeight: "700" }]}>
+                    Jump to first
+                  </Text>
+                </Pressable>
+              </View>
+            )}
+            {primaryScroll ? (
+              <FlatList
+                data={agendaRows}
+                keyExtractor={(item) => String(item.node.id)}
+                renderItem={({ item }) => renderAgendaRow(item)}
+                windowSize={7}
+                initialNumToRender={16}
+                maxToRenderPerBatch={12}
+                removeClippedSubviews
+                style={{ flex: 1 }}
+                contentContainerStyle={{ gap: 8, paddingBottom: 20 }}
+                keyboardShouldPersistTaps="handled"
+              />
+            ) : (
+              <View style={{ gap: 8 }}>
+                {embeddedAgendaRows.map((item) => renderAgendaRow(item))}
+                {agendaRows.length > embeddedAgendaRows.length && (
+                  <Pressable
+                    style={[
+                      styles.showMoreBtn,
+                      { borderColor: theme.border, backgroundColor: theme.bgCard },
+                    ]}
+                    onPress={() => setEmbeddedGanttLimit((prev) => prev + TIMELINE_EMBEDDED_PAGE_SIZE)}
+                  >
+                    <Text style={[styles.tinyBtnTxt, { color: theme.accent }]}>
+                      Show {Math.min(TIMELINE_EMBEDDED_PAGE_SIZE, agendaRows.length - embeddedAgendaRows.length)} more ({embeddedAgendaRows.length} of {agendaRows.length})
+                    </Text>
+                  </Pressable>
+                )}
+              </View>
+            )}
+          </>
+        ) : (
+          <View style={[styles.emptyCard, { borderColor: theme.border, gap: 8 }]}>
+            <Text style={[styles.emptySmall, { color: theme.textMuted, textAlign: "center" }]}>
+              No items have dates in &ldquo;{startField}&rdquo;.
+            </Text>
+          </View>
+        )
+      ) : visibleScheduled.length > 0 ? (
         <>
           <ScrollView
             ref={scrollRef}

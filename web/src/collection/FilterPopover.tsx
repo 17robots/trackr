@@ -13,37 +13,25 @@ import { AMOUNT_OPS, DATE_EXPR_OPS } from "../filterEval";
 import { compileFilterScript, filtersToScript, type FormulaVal } from "../formulas";
 import { currentUser } from "../app/access";
 import { usePopoverAlign } from "./popoverAlign";
+import {
+  FILTER_OPERATOR_OPTIONS,
+  defaultFilterOpForField,
+  filterOpLabel,
+  filterOperatorsForField,
+  formatFilterValueDisplay,
+  inferFilterFieldKind,
+  type FilterFieldKind,
+} from "./filterOperators";
 
-export const FILTER_OPERATOR_OPTIONS: { value: string; label: string }[] = [
-  { value: "is", label: "is" },
-  { value: "is_not", label: "is not" },
-  { value: "is_any_of", label: "is any of" },
-  { value: "is_none_of", label: "is none of" },
-  { value: "contains", label: "contains" },
-  { value: "does_not_contain", label: "does not contain" },
-  { value: "gt", label: ">" },
-  { value: "gte", label: "≥" },
-  { value: "lt", label: "<" },
-  { value: "lte", label: "≤" },
-  { value: "is_today", label: "is today" },
-  { value: "is_overdue", label: "is overdue" },
-  { value: "is_today_or_overdue", label: "is today or overdue" },
-  { value: "this_week", label: "next 7 days" },
-  { value: "calendar_week", label: "this week (Mon–Sun)" },
-  { value: "this_month", label: "this month" },
-  { value: "last_week", label: "last week" },
-  { value: "last_month", label: "last month" },
-  { value: "within_last", label: "within last" },
-  { value: "within_next", label: "within next" },
-  { value: "before", label: "before" },
-  { value: "after", label: "after" },
-  { value: "is_empty", label: "is empty" },
-  { value: "is_not_empty", label: "is not empty" },
-];
-
-export function filterOpLabel(op: string): string {
-  return FILTER_OPERATOR_OPTIONS.find((o) => o.value === op)?.label ?? op.replace(/_/g, " ");
-}
+export {
+  FILTER_OPERATOR_OPTIONS,
+  defaultFilterOpForField,
+  filterOpLabel,
+  filterOperatorsForField,
+  formatFilterValueDisplay,
+  inferFilterFieldKind,
+  type FilterFieldKind,
+};
 
 export interface FilterPopoverProps {
   activeView: SavedBaseView;
@@ -64,26 +52,32 @@ export interface FilterPopoverProps {
 }
 
 export function FilterPopover(props: FilterPopoverProps) {
-  const [draftField, setDraftField] = createSignal(
-    props.allColumns.length > 0 ? props.allColumns[0] : "title",
+  const initialField = props.allColumns.length > 0 ? props.allColumns[0] : "title";
+  const [draftField, setDraftField] = createSignal(initialField);
+  const [draftOp, setDraftOp] = createSignal<string>(
+    defaultFilterOpForField(initialField, props.fieldByCol?.(initialField), props.nodes),
   );
-  const [draftOp, setDraftOp] = createSignal<string>("contains");
   const [draftVal, setDraftVal] = createSignal("");
   const [draftJoin, setDraftJoin] = createSignal<"and" | "or">("and");
   const [editingRuleId, setEditingRuleId] = createSignal<string | null>(null);
   const [editField, setEditField] = createSignal("");
   const [editOp, setEditOp] = createSignal<string>("is");
   const [editVal, setEditVal] = createSignal("");
+  const [confirmConvert, setConfirmConvert] = createSignal(false);
+  const [convertedBackup, setConvertedBackup] = createSignal<{
+    filters: BaseFilter[];
+    prevScript: string | undefined;
+  } | null>(null);
 
-  const isDateFieldName = (f: string) => {
-    const fld = props.fieldByCol?.(f);
-    if (fld && (fld.widget === "date" || fld.widget === "datetime")) return true;
-    if (/date|due|deadline|updated_at|created_at/i.test(f)) return true;
-    return props.nodes.slice(0, 20).some((n) => {
-      const v = n.props?.[f];
-      return typeof v === "string" && /^\d{4}-\d{2}-\d{2}/.test(v.trim());
-    });
-  };
+  const isDateFieldName = (f: string) =>
+    inferFilterFieldKind(f, props.fieldByCol?.(f), props.nodes) === "date";
+
+  const draftOpOptions = createMemo(() =>
+    filterOperatorsForField(draftField(), props.fieldByCol?.(draftField()), props.nodes, draftOp()),
+  );
+  const editOpOptions = createMemo(() =>
+    filterOperatorsForField(editField(), props.fieldByCol?.(editField()), props.nodes, editOp()),
+  );
   const [filterScriptDraft, setFilterScriptDraft] = createSignal<string | null>(null);
   let filterScriptEl: HTMLTextAreaElement | undefined;
   let filterScriptTimer: number | undefined;
@@ -129,9 +123,11 @@ export function FilterPopover(props: FilterPopoverProps) {
     autoFocus = false,
   ) {
     const fld = () => props.fieldByCol?.(field());
+    const fieldKind = () => inferFilterFieldKind(field(), fld(), props.nodes);
     const isAmount = () => AMOUNT_OPS.has(op());
     const isDateExpr = () => DATE_EXPR_OPS.has(op()) || isDateFieldName(field());
-    const isCheck = () => fld()?.widget === "checkbox" && !isAmount() && !DATE_EXPR_OPS.has(op());
+    const isNumberField = () => fieldKind() === "number" && !isAmount() && !DATE_EXPR_OPS.has(op());
+    const isCheck = () => fieldKind() === "checkbox" && !isAmount() && !DATE_EXPR_OPS.has(op());
     const relTarget = () => (!isAmount() && !DATE_EXPR_OPS.has(op()) && fld() ? relationTargetOf(fld()!) : null);
     const isSelectLike = () => {
       const f = fld();
@@ -181,17 +177,17 @@ export function FilterPopover(props: FilterPopoverProps) {
             autofocus={autoFocus}
             value={val()}
             onInput={(e) => setVal(e.currentTarget.value)}
-            placeholder="Page title or {{self}}…"
+            placeholder="Page title or This page…"
           />
           <datalist id={`filter-rel-list-${field().replace(/\W+/g, "_")}`}>
-            <option value="{{self}}" />
+            <option value="{{self}}">This page</option>
             <For each={candidates()}>
               {(c) => <option value={c.title} />}
             </For>
           </datalist>
           <button
             type="button"
-            class="btn compact"
+            class={val() === "{{self}}" ? "btn compact active" : "btn compact"}
             style="padding: 3px 6px; font-size: 11px; flex-shrink: 0"
             title={
               props.hostNode
@@ -200,7 +196,7 @@ export function FilterPopover(props: FilterPopoverProps) {
             }
             onClick={() => setVal("{{self}}")}
           >
-            {"{{self}}"}
+            This page
           </button>
         </div>
       );
@@ -238,16 +234,18 @@ export function FilterPopover(props: FilterPopoverProps) {
                 : "a, b, c..."
               : isDateExpr()
                 ? "YYYY-MM-DD or today"
-                : "value, {{self}}, {{user}}..."
+                : isNumberField()
+                  ? "Enter number…"
+                  : "Enter value…"
           }
         />
         <Show
           when={isDateExpr()}
           fallback={
-            <>
+            <Show when={!isNumberField()}>
               <button
                 type="button"
-                class="btn compact"
+                class={val() === "{{self}}" ? "btn compact active" : "btn compact"}
                 style="padding: 3px 6px; font-size: 11px; flex-shrink: 0"
                 title={
                   props.hostNode
@@ -256,22 +254,22 @@ export function FilterPopover(props: FilterPopoverProps) {
                 }
                 onClick={() => setVal("{{self}}")}
               >
-                {"{{self}}"}
+                This page
               </button>
               <button
                 type="button"
-                class="btn compact"
+                class={val() === "{{user}}" ? "btn compact active" : "btn compact"}
                 style="padding: 3px 6px; font-size: 11px; flex-shrink: 0"
                 title={
                   currentUser()?.username
-                    ? `Match current user (${currentUser()!.username})`
-                    : "Match the signed-in user's username"
+                    ? `Match current user (${currentUser()!.username}) — same as me() in Script`
+                    : "Match the signed-in user — same as me() in Script"
                 }
                 onClick={() => setVal("{{user}}")}
               >
-                {"{{user}}"}
+                Me
               </button>
-            </>
+            </Show>
           }
         >
           <input
@@ -421,6 +419,14 @@ export function FilterPopover(props: FilterPopoverProps) {
         if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
+          if (confirmConvert()) {
+            setConfirmConvert(false);
+            return;
+          }
+          if (editingRuleId() !== null) {
+            setEditingRuleId(null);
+            return;
+          }
           props.onClose();
         }
       }}
@@ -504,7 +510,9 @@ export function FilterPopover(props: FilterPopoverProps) {
                             <span class="muted">{f.field}</span>{" "}
                             <span class="muted">{filterOpLabel(f.op)}</span>{" "}
                             <Show when={f.value}>
-                              <strong>{f.value}</strong>
+                              <strong title={f.value === "{{self}}" || f.value === "{{user}}" ? f.value : undefined}>
+                                {formatFilterValueDisplay(f.value)}
+                              </strong>
                             </Show>
                           </button>
                           <button
@@ -529,7 +537,16 @@ export function FilterPopover(props: FilterPopoverProps) {
                         <select
                           class="input compact"
                           value={editField()}
-                          onChange={(e) => setEditField(e.currentTarget.value)}
+                          onChange={(e) => {
+                            const nextField = e.currentTarget.value;
+                            setEditField(nextField);
+                            const nextFld = props.fieldByCol?.(nextField);
+                            const validOps = filterOperatorsForField(nextField, nextFld, props.nodes);
+                            if (!validOps.some((o) => o.value === editOp())) {
+                              setEditOp(defaultFilterOpForField(nextField, nextFld, props.nodes));
+                              setEditVal("");
+                            }
+                          }}
                         >
                           <For each={props.filterableFields}>
                             {(col) => <option value={col}>{col}</option>}
@@ -540,7 +557,7 @@ export function FilterPopover(props: FilterPopoverProps) {
                           value={editOp()}
                           onChange={(e) => setEditOp(e.currentTarget.value)}
                         >
-                          <For each={FILTER_OPERATOR_OPTIONS}>
+                          <For each={editOpOptions()}>
                             {(opt) => <option value={opt.value}>{opt.label}</option>}
                           </For>
                         </select>
@@ -582,10 +599,13 @@ export function FilterPopover(props: FilterPopoverProps) {
                 style="min-width: 0; max-width: 128px; flex: 0 1 auto"
                 value={draftField()}
                 onChange={(e) => {
-                  setDraftField(e.currentTarget.value);
-                  const fld = props.fieldByCol?.(e.currentTarget.value);
-                  if (fld?.widget === "checkbox" || fld?.widget === "select") {
-                    setDraftOp("is");
+                  const nextField = e.currentTarget.value;
+                  setDraftField(nextField);
+                  const nextFld = props.fieldByCol?.(nextField);
+                  const validOps = filterOperatorsForField(nextField, nextFld, props.nodes);
+                  const kind = inferFilterFieldKind(nextField, nextFld, props.nodes);
+                  if (!validOps.some((o) => o.value === draftOp()) || kind === "checkbox" || kind === "select") {
+                    setDraftOp(defaultFilterOpForField(nextField, nextFld, props.nodes));
                     setDraftVal("");
                   }
                 }}
@@ -598,7 +618,7 @@ export function FilterPopover(props: FilterPopoverProps) {
                 value={draftOp()}
                 onChange={(e) => setDraftOp(e.currentTarget.value)}
               >
-                <For each={FILTER_OPERATOR_OPTIONS}>
+                <For each={draftOpOptions()}>
                   {(opt) => <option value={opt.value}>{opt.label}</option>}
                 </For>
               </select>
@@ -611,34 +631,69 @@ export function FilterPopover(props: FilterPopoverProps) {
             </form>
 
             <Show when={props.activeView.filters.length > 0}>
-              <div class="filter-rules-footer">
-                <button
-                  type="button"
-                  class="link-btn"
-                  title="Convert visual rules into an editable filter script"
-                  onClick={() => {
-                    const generated = filtersToScript(props.activeView.filters);
-                    const existing = activeFilterScriptText();
-                    const combined =
-                      existing && generated
-                        ? `(${existing}) && (${generated})`
-                        : generated || existing;
-                    props.onPatchActiveView({ filters: [], filterScript: combined || undefined });
-                    setFilterScriptDraft(combined);
-                    props.onSetFilterTab("script");
-                    queueMicrotask(() => filterScriptEl?.focus());
-                  }}
+              <Show
+                when={confirmConvert()}
+                fallback={
+                  <div class="filter-rules-footer">
+                    <button
+                      type="button"
+                      class="link-btn"
+                      title="Convert visual rules into an editable filter script (one-way conversion)"
+                      onClick={() => setConfirmConvert(true)}
+                    >
+                      Convert rules to Script →
+                    </button>
+                    <button
+                      type="button"
+                      class="link-btn"
+                      onClick={() => props.onPatchActiveView({ filters: [] })}
+                    >
+                      Clear rules
+                    </button>
+                  </div>
+                }
+              >
+                <div
+                  class="filter-rules-footer"
+                  style="gap: 8px; align-items: center; flex-wrap: wrap; background: var(--subtle-bg); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; margin-top: 8px"
                 >
-                  Convert rules to Script →
-                </button>
-                <button
-                  type="button"
-                  class="link-btn"
-                  onClick={() => props.onPatchActiveView({ filters: [] })}
-                >
-                  Clear rules
-                </button>
-              </div>
+                  <span style="font-size: 11.5px; color: var(--text-soft); flex: 1; min-width: 180px">
+                    Convert {props.activeView.filters.length}{" "}
+                    {props.activeView.filters.length === 1 ? "rule" : "rules"} to Script? Visual rules will be cleared.
+                  </span>
+                  <div class="row" style="gap: 4px">
+                    <button
+                      type="button"
+                      class="btn compact primary"
+                      onClick={() => {
+                        const prevFilters = [...props.activeView.filters];
+                        const prevScript = props.activeView.filterScript;
+                        const generated = filtersToScript(prevFilters);
+                        const existing = activeFilterScriptText();
+                        const combined =
+                          existing && generated
+                            ? `(${existing}) && (${generated})`
+                            : generated || existing;
+                        setConvertedBackup({ filters: prevFilters, prevScript });
+                        setConfirmConvert(false);
+                        props.onPatchActiveView({ filters: [], filterScript: combined || undefined });
+                        setFilterScriptDraft(combined);
+                        props.onSetFilterTab("script");
+                        queueMicrotask(() => filterScriptEl?.focus());
+                      }}
+                    >
+                      Convert
+                    </button>
+                    <button
+                      type="button"
+                      class="btn compact"
+                      onClick={() => setConfirmConvert(false)}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              </Show>
             </Show>
           </>
         }
@@ -704,6 +759,31 @@ export function FilterPopover(props: FilterPopoverProps) {
               </span>
             </Show>
             <div class="row" style="gap: 4px">
+              <Show when={convertedBackup()}>
+                {(backup) => (
+                  <button
+                    type="button"
+                    class="btn compact"
+                    title="Revert conversion and restore previous visual rules"
+                    onClick={() => {
+                      const b = backup();
+                      if (filterScriptTimer !== undefined) {
+                        window.clearTimeout(filterScriptTimer);
+                        filterScriptTimer = undefined;
+                      }
+                      setFilterScriptDraft(null);
+                      setConvertedBackup(null);
+                      props.onPatchActiveView({
+                        filters: b.filters,
+                        filterScript: b.prevScript,
+                      });
+                      props.onSetFilterTab("rules");
+                    }}
+                  >
+                    ↩ Restore rules
+                  </button>
+                )}
+              </Show>
               <Show when={liveFilterScriptText().trim().length > 0}>
                 <button
                   type="button"
@@ -753,7 +833,7 @@ export function FilterPopover(props: FilterPopoverProps) {
             <span class="filter-chips-label">Snippets:</span>
             <For
               each={[
-                { label: "me()", code: `== me()` },
+                { label: "Me — me()", code: `== me()` },
                 { label: "contains()", code: `contains(title, "")` },
                 { label: "in()", code: `in(status, "Todo", "Doing")` },
                 { label: "is_overdue()", code: `is_overdue(due)` },

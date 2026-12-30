@@ -69,6 +69,99 @@ fn alloc_vault_slot_addr_raw() usize {
   return p
 }
 
+// Re-usable process-lifetime arena for lazily reopened single-vault WAL reader engines.
+// Guarded by app.reader_pool_lock; only reset after evict_idle_reader_pool closed all readers.
+single_reader_arena: region
+single_reader_arena_init: bool
+
+fn init_single_vault_readers_in_arena_raw(app: *ServerApp) {
+  if !single_reader_arena_init {
+    single_reader_arena = region(label: "server.single_readers", limit: 8 * 1024 * 1024)
+    single_reader_arena_init = true
+  } else {
+    #clear(&single_reader_arena)
+  }
+  addr := #cast(usize, app)
+  in single_reader_arena {
+    init_reader_pool(#cast(*ServerApp, addr))
+  }
+}
+
+// Per-ServerApp reusable arenas for lazily-opened burst WAL reader handles (slots 2..MaxReadEngines).
+// Guarded by burst_arena_table lock; only cleared after all burst reader handles for that app are closed.
+const MaxBurstArenaApps: usize = 64
+
+nocopy struct BurstArenaEntry {
+  app_addr: usize,
+  mem: region,
+  mem_init: bool,
+}
+
+nocopy struct BurstArenaTable {
+  entries: [MaxBurstArenaApps]BurstArenaEntry,
+}
+
+burst_arena_table: sync.Locked<BurstArenaTable>
+
+fn open_burst_reader_for_app_raw(app: *ServerApp) *core.Engine {
+  if app == nil || app.engine == nil { return nil }
+  app_addr := #cast(usize, app)
+  st := sync.acquire(&burst_arena_table)
+  defer sync.release(&burst_arena_table)
+  idx: usize = MaxBurstArenaApps
+  for i in 0..MaxBurstArenaApps {
+    if st.entries[i].app_addr == app_addr {
+      idx = i
+      break
+    }
+    if st.entries[i].app_addr == 0 && idx == MaxBurstArenaApps {
+      idx = i
+    }
+  }
+  if idx >= MaxBurstArenaApps { return nil }
+  entry := &st.entries[idx]
+  entry.app_addr = app_addr
+  if !entry.mem_init {
+    entry.mem = region(label: "server.reader_burst", limit: 16 * 1024 * 1024)
+    entry.mem_init = true
+  }
+  eng_addr: usize = 0
+  in entry.mem {
+    app_ptr := #cast(*ServerApp, app_addr)
+    if core.is_postgres(app_ptr.engine) {
+      dsn := core.pg_dsn(app_ptr.engine)
+      if dsn.len > 0 {
+        ro := core.open_postgres_readonly(dsn, app_ptr.engine.boot_nonce) catch nil
+        if ro != nil { eng_addr = #cast(usize, ro) }
+      }
+    } else {
+      path := core.db_path(app_ptr.engine)
+      if path.len > 0 && path != ":memory:" {
+        ro := core.open_sqlite_readonly_with_cache(path, app_ptr.engine.boot_nonce, BurstReaderCacheKb) catch nil
+        if ro != nil { eng_addr = #cast(usize, ro) }
+      }
+    }
+  }
+  if eng_addr == 0 { return nil }
+  return #cast(*core.Engine, eng_addr)
+}
+
+fn clear_burst_arena_for_app_raw(app: *ServerApp) {
+  if app == nil { return }
+  app_addr := #cast(usize, app)
+  st := sync.acquire(&burst_arena_table)
+  defer sync.release(&burst_arena_table)
+  for i in 0..MaxBurstArenaApps {
+    if st.entries[i].app_addr == app_addr {
+      if st.entries[i].mem_init {
+        #clear(&st.entries[i].mem)
+      }
+      st.entries[i].app_addr = 0
+      return
+    }
+  }
+}
+
 fn vault_slot_from_addr(addr: usize) *VaultSlot {
   return #cast(*VaultSlot, addr)
 }

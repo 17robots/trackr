@@ -12,7 +12,6 @@ import {
   REPORT_KIND_META,
   type ReportDef,
 } from "../reports";
-import { hydrateReportNodes } from "../reportStudio/evaluate";
 import type { AutoModalState } from "./modalState";
 
 export interface ReportDeps {
@@ -115,7 +114,10 @@ export function createReportActions(deps: ReportDeps) {
     }
     const container = nodesById().get(out.containerId) ?? currentPage();
     if (!container) return;
-    const { executeDocumentReport } = await import("../reportRunner");
+    const [{ executeDocumentReport }, { hydrateReportNodes }] = await Promise.all([
+      import("../reportRunner"),
+      import("../reportStudio/evaluate"),
+    ]);
     if (out.docSpec.params.length > 0 || out.kind === "pdf") {
       setRunReportModal({ output: out, container });
       return;

@@ -23,6 +23,8 @@ export interface ConflictDiffModalProps {
   visible: boolean;
   conflict: SyncConflict | null;
   queueCount?: number;
+  crossVaultLabel?: string | null;
+  onSwitchToConflictVault?: () => void;
   onClose: () => void;
   onResolve: (choice: "local" | "remote" | "both", conflict: SyncConflict) => void | Promise<void>;
   onMutationRevUpdated?: (mutationId: string, nextRev: number) => void;
@@ -37,6 +39,8 @@ export function ConflictDiffModal({
   visible,
   conflict,
   queueCount = 1,
+  crossVaultLabel = null,
+  onSwitchToConflictVault,
   onClose,
   onResolve,
   onMutationRevUpdated,
@@ -406,66 +410,122 @@ export function ConflictDiffModal({
             </View>
           ) : null}
 
-          {/* 3 Resolution actions */}
-          <View style={[styles.conflictFooter, { borderTopColor: theme.border }]}>
-            <Pressable
-              disabled={Boolean(busyChoice)}
-              onPress={() => void handleChoice("local")}
-              style={({ pressed }) => [
-                styles.resolveBtn,
+          {/* Cross-vault notice or 3 Resolution actions */}
+          {crossVaultLabel ? (
+            <View
+              style={[
+                styles.conflictFooter,
                 {
-                  backgroundColor: theme.accentBg,
-                  borderColor: theme.accentBorder,
-                  opacity: pressed ? 0.72 : 1,
+                  borderTopColor: theme.border,
+                  flexDirection: "column",
+                  alignItems: "stretch",
+                  gap: 10,
                 },
               ]}
             >
-              {busyChoice === "local" ? (
-                <ActivityIndicator size="small" color={theme.accent} />
-              ) : (
-                <Text style={[styles.resolveBtnText, { color: theme.accent }]}>Keep mine</Text>
-              )}
-            </Pressable>
+              <Text style={{ fontSize: 12.5, color: theme.textSoft, lineHeight: 18 }}>
+                This conflict belongs to{" "}
+                <Text style={{ fontWeight: "700", color: theme.text }}>{crossVaultLabel}</Text>.
+                Switch to that vault to resolve it — it will stay queued until then.
+              </Text>
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                {onSwitchToConflictVault && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Switch to ${crossVaultLabel}`}
+                    onPress={onSwitchToConflictVault}
+                    style={({ pressed }) => [
+                      styles.resolveBtn,
+                      {
+                        flex: 1,
+                        backgroundColor: theme.accent,
+                        borderColor: theme.accent,
+                        opacity: pressed ? 0.78 : 1,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.resolveBtnText, { color: theme.accentText }]}>
+                      Switch Vault
+                    </Text>
+                  </Pressable>
+                )}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Keep conflict queued for later"
+                  onPress={onClose}
+                  style={({ pressed }) => [
+                    styles.resolveBtn,
+                    {
+                      backgroundColor: pressed ? theme.surfaceHover : theme.bgElevated,
+                      borderColor: theme.borderStrong,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.resolveBtnText, { color: theme.text }]}>Later</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : (
+            <View style={[styles.conflictFooter, { borderTopColor: theme.border }]}>
+              <Pressable
+                disabled={Boolean(busyChoice)}
+                onPress={() => void handleChoice("local")}
+                style={({ pressed }) => [
+                  styles.resolveBtn,
+                  {
+                    backgroundColor: theme.accentBg,
+                    borderColor: theme.accentBorder,
+                    opacity: pressed ? 0.72 : 1,
+                  },
+                ]}
+              >
+                {busyChoice === "local" ? (
+                  <ActivityIndicator size="small" color={theme.accent} />
+                ) : (
+                  <Text style={[styles.resolveBtnText, { color: theme.accent }]}>Keep mine</Text>
+                )}
+              </Pressable>
 
-            <Pressable
-              disabled={Boolean(busyChoice)}
-              onPress={() => void handleChoice("remote")}
-              style={({ pressed }) => [
-                styles.resolveBtn,
-                {
-                  backgroundColor: pressed ? theme.surfaceHover : theme.bgElevated,
-                  borderColor: theme.borderStrong,
-                },
-              ]}
-            >
-              {busyChoice === "remote" ? (
-                <ActivityIndicator size="small" color={theme.textSoft} />
-              ) : (
-                <Text style={[styles.resolveBtnText, { color: theme.text }]}>Keep server's</Text>
-              )}
-            </Pressable>
+              <Pressable
+                disabled={Boolean(busyChoice)}
+                onPress={() => void handleChoice("remote")}
+                style={({ pressed }) => [
+                  styles.resolveBtn,
+                  {
+                    backgroundColor: pressed ? theme.surfaceHover : theme.bgElevated,
+                    borderColor: theme.borderStrong,
+                  },
+                ]}
+              >
+                {busyChoice === "remote" ? (
+                  <ActivityIndicator size="small" color={theme.textSoft} />
+                ) : (
+                  <Text style={[styles.resolveBtnText, { color: theme.text }]}>Keep server's</Text>
+                )}
+              </Pressable>
 
-            <Pressable
-              disabled={Boolean(busyChoice)}
-              onPress={() => void handleChoice("both")}
-              style={({ pressed }) => [
-                styles.resolveBtn,
-                {
-                  backgroundColor: theme.okBg,
-                  borderColor: theme.ok,
-                  opacity: pressed ? 0.72 : 1,
-                },
-              ]}
-            >
-              {busyChoice === "both" ? (
-                <ActivityIndicator size="small" color={theme.ok} />
-              ) : (
-                <Text style={[styles.resolveBtnText, { color: theme.ok }]}>
-                  Save both (append)
-                </Text>
-              )}
-            </Pressable>
-          </View>
+              <Pressable
+                disabled={Boolean(busyChoice)}
+                onPress={() => void handleChoice("both")}
+                style={({ pressed }) => [
+                  styles.resolveBtn,
+                  {
+                    backgroundColor: theme.okBg,
+                    borderColor: theme.ok,
+                    opacity: pressed ? 0.72 : 1,
+                  },
+                ]}
+              >
+                {busyChoice === "both" ? (
+                  <ActivityIndicator size="small" color={theme.ok} />
+                ) : (
+                  <Text style={[styles.resolveBtnText, { color: theme.ok }]}>
+                    Save both (append)
+                  </Text>
+                )}
+              </Pressable>
+            </View>
+          )}
         </View>
       </View>
     </Modal>

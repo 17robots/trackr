@@ -963,8 +963,8 @@ fn test_mirror_export_skips_unchanged_files() {
       return
     }
     testing.expect(step.action == .Exported, "sync_watch_step exported single DB edit")
-    // Only Beta.md and .trackr/workspace.dcf changed; Alpha.md, Gamma.md, sync.dcf, folders.dcf are untouched.
-    testing.expect(step.report.files_written == 2, "only the edited page and workspace.dcf were rewritten on disk")
+    // Incremental delta export rewrites only Beta.md (skipping full workspace.dcf sweep); Alpha.md, Gamma.md, sync.dcf, folders.dcf are untouched.
+    testing.expect(step.report.files_written == 1, "incremental delta export rewrote only the edited page on disk")
 
     beta_txt := fs.read_text_bounded(beta_path, 4096) catch ""
     testing.expect(strings.contains(beta_txt, "Beta updated body"), "edited file has updated contents")

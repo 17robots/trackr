@@ -55,7 +55,11 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
   });
   const actions = createDiagramActions(state);
   const pointer = createDiagramPointerHandlers(state, actions);
-  const handleKeyDown = createDiagramKeyHandler(state, actions, () => props);
+  const handleKeyDown = createDiagramKeyHandler(state, actions, () => ({
+    onExit: props.onExit,
+    onOpenWikilink: props.onOpenWikilink,
+    onBeforeCloseDrawer: flushDrawerSave,
+  }));
   const { doc, tx, ty, zoom, spaceDown, setSpaceDown, marquee } = state;
 
   // Sync when switching canvas pages or receiving external updates
@@ -148,6 +152,12 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
     ) {
       props.onSaveLinkedNodeBody(dn, draft);
     }
+  }
+
+  function closeNoteDrawer() {
+    flushDrawerSave();
+    state.setDrawerNodeId(null);
+    state.focusViewport();
   }
 
   async function handleSynthesizeSelection() {
@@ -420,7 +430,15 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
             class="cd-note-drawer"
             onPointerDown={(e) => e.stopPropagation()}
             onWheel={(e) => e.stopPropagation()}
-            onKeyDown={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                closeNoteDrawer();
+                return;
+              }
+              e.stopPropagation();
+            }}
           >
             <div class="cd-note-drawer-head">
               <span class="cd-file-icon">{String(dn().props?.icon ?? "¶")}</span>
@@ -463,11 +481,7 @@ export function CanvasDiagramView(props: CanvasDiagramViewProps) {
                 type="button"
                 class="cd-ctrl-btn"
                 title="Close drawer (Esc)"
-                onClick={() => {
-                  flushDrawerSave();
-                  state.setDrawerNodeId(null);
-                  state.focusViewport();
-                }}
+                onClick={closeNoteDrawer}
               >
                 ×
               </button>

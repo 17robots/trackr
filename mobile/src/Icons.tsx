@@ -708,3 +708,68 @@ export const IconMinimize = memo(function IconMinimize(p: IconProps) {
     </Svg>
   );
 });
+
+export const IconInspector = memo(function IconInspector(p: IconProps) {
+  const fill = p.color ?? "#f1f1f3";
+  return (
+    <Svg {...baseProps(p)}>
+      <Circle cx="12" cy="12" r="9" />
+      <Line x1="12" y1="11" x2="12" y2="16" />
+      <Circle cx="12" cy="8" r="1" fill={fill} stroke="none" />
+    </Svg>
+  );
+});
+
+export const IconType = memo(function IconType(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Polyline points="4 7 4 4 20 4 20 7" />
+      <Line x1="9" y1="20" x2="15" y2="20" />
+      <Line x1="12" y1="4" x2="12" y2="20" />
+    </Svg>
+  );
+});
+
+export const IconDollarSign = memo(function IconDollarSign(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Line x1="12" y1="2" x2="12" y2="22" />
+      <Path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+    </Svg>
+  );
+});
+
+export const IconPercent = memo(function IconPercent(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Line x1="19" y1="5" x2="5" y2="19" />
+      <Circle cx="6.5" cy="6.5" r="2.5" />
+      <Circle cx="17.5" cy="17.5" r="2.5" />
+    </Svg>
+  );
+});
+
+export const IconMail = memo(function IconMail(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Rect x="2" y="4" width="20" height="16" rx="2" />
+      <Polyline points="22 6 12 13 2 6" />
+    </Svg>
+  );
+});
+
+export const IconPhone = memo(function IconPhone(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
+    </Svg>
+  );
+});
+
+export const IconSigma = memo(function IconSigma(p: IconProps) {
+  return (
+    <Svg {...baseProps(p, 15)}>
+      <Polyline points="18 7 18 4 6 4 12 12 6 20 18 20 18 17" />
+    </Svg>
+  );
+});

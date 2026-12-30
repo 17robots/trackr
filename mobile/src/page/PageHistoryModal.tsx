@@ -306,11 +306,28 @@ export function PageHistoryModal({
     void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
   };
 
-  const handleDelete = async (id: string) => {
+  const executeDelete = async (id: string) => {
     const next = await deleteLocalPageSnapshot(serverId, vault, nodeId, id);
     setSnapshots(next);
     if (selectedId === id) setSelectedId(next[0]?.id ?? null);
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+  };
+
+  const handleDelete = (snap: LocalPageSnapshot) => {
+    Alert.alert(
+      "Delete Snapshot?",
+      `Permanently delete the snapshot saved ${formatSnapTime(snap.ts)}? This cannot be undone.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: () => {
+            void executeDelete(snap.id);
+          },
+        },
+      ],
+    );
   };
 
   const handleRestore = () => {
@@ -470,7 +487,12 @@ export function PageHistoryModal({
                       </Text>
                     </Pressable>
                   </View>
-                  <Pressable onPress={() => void handleDelete(selectedSnap.id)} hitSlop={8}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Delete snapshot"
+                    onPress={() => handleDelete(selectedSnap)}
+                    hitSlop={8}
+                  >
                     <IconTrash size={15} color={theme.err} />
                   </Pressable>
                 </View>

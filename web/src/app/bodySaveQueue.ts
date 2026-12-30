@@ -41,6 +41,8 @@ export interface BodySaveQueue<T> {
   settled: (key: string) => Promise<void>;
   /** Synchronously returns all dirty entries (pending, in-flight, or waiting to retry). */
   dirtyEntries: () => Array<{ key: string; body: string }>;
+  /** Immediately retries any failed/backed-off pending saves; returns how many were kicked off. */
+  retryAllNow: () => number;
 }
 
 const DEFAULT_RETRY_DELAYS_MS = [1000, 2000, 5000, 10000, 30000];
@@ -155,6 +157,20 @@ export function createBodySaveQueue<T>(opts: BodySaveQueueOptions<T>): BodySaveQ
         }
       }
       return out;
+    },
+    retryAllNow() {
+      let retried = 0;
+      for (const [key, e] of entries.entries()) {
+        if (e.timer !== undefined) {
+          clearTimer(e.timer);
+          e.timer = undefined;
+        }
+        if (e.pending && !e.inflight) {
+          retried += 1;
+          void pump(key);
+        }
+      }
+      return retried;
     },
   };
 }

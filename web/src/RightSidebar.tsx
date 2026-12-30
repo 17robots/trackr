@@ -1,3 +1,4 @@
+import "./styles/02-right-sidebar.css";
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import {
   computeBacklinks,
@@ -34,7 +35,12 @@ import {
   type PageComment,
 } from "./pageComments";
 import { pageIcon } from "./pageView";
-import { collectVaultPropertyUsage, planVaultPropertyRename } from "./vaultRefactor";
+import {
+  collectVaultPropertyUsage,
+  planVaultPropertyRename,
+  previewVaultPropertyRename,
+  type PropertyRenameCollisionPolicy,
+} from "./vaultRefactor";
 import {
   buildNestedTagTree,
   buildWorkspaceGraph,
@@ -105,7 +111,14 @@ export interface RightSidebarProps {
   onUnlinkRelationItem?: (group: IncomingRelationGroup, item: TrackrNode) => void;
   onCreateRelationItem?: (group: IncomingRelationGroup, title: string) => Promise<void> | void;
   onSaveComments: (node: TrackrNode, nextJson: string) => void;
-  onRenameProperty?: (edits: Array<{ node: TrackrNode; patch: Record<string, PropValue> }>, oldKey: string, newKey: string) => Promise<void> | void;
+  onRenameProperty?: (
+    edits: Array<{ node: TrackrNode; patch: Record<string, PropValue> }>,
+    oldKey: string,
+    newKey: string,
+    opts?: { skippedCount?: number; collisionPolicy?: PropertyRenameCollisionPolicy },
+  ) => Promise<void> | void;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
+  onToast?: (msg: string, canUndo?: boolean, durationMs?: number) => void;
   onOpenFullGraph?: (node?: TrackrNode | null) => void;
   onLoadAiProviders?: () => Promise<AiProvidersResponse>;
   onAskVault?: (input: AiAskVaultInput) => Promise<AiResponse>;
@@ -267,6 +280,7 @@ export function RightSidebar(props: RightSidebarProps) {
   const [expandedPropKey, setExpandedPropKey] = createSignal<string | null>(null);
   const [renamingPropKey, setRenamingPropKey] = createSignal<string | null>(null);
   const [propRenameDraft, setPropRenameDraft] = createSignal("");
+  const [propRenameCollision, setPropRenameCollision] = createSignal<PropertyRenameCollisionPolicy>("skip");
   const [propRenameBusy, setPropRenameBusy] = createSignal(false);
   const [lastSubTabByGroup, setLastSubTabByGroup] = createSignal<Record<RightSidebarGroupId, RightSidebarTab>>({
     outline: "outline",
@@ -524,19 +538,82 @@ export function RightSidebar(props: RightSidebarProps) {
     return q ? list.filter((p) => p.key.toLowerCase().includes(q)) : list;
   });
 
+  async function handleDeleteComment(c: PageComment) {
+    const replyCount = c.replies?.length ?? 0;
+    const message =
+      replyCount > 0
+        ? `Delete this comment thread and its ${replyCount} ${replyCount === 1 ? "reply" : "replies"}?`
+        : "Delete this comment thread?";
+    if (props.askConfirm) {
+      const ok = await props.askConfirm({
+        title: "Delete comment thread?",
+        message,
+        confirmLabel: "Delete",
+        danger: true,
+      });
+      if (!ok) return;
+    } else if (typeof window !== "undefined" && typeof window.confirm === "function") {
+      if (!window.confirm(message)) return;
+    }
+    commitComments(deletePageComment(comments(), c.id));
+    props.onToast?.(
+      replyCount > 0
+        ? `Deleted comment thread (${replyCount} ${replyCount === 1 ? "reply" : "replies"})`
+        : "Deleted comment thread",
+      true,
+      4000,
+    );
+  }
+
   async function submitPropertyRename(oldKey: string, nextKey: string) {
     const clean = nextKey.trim();
     if (!clean || clean === oldKey || !props.onRenameProperty || propRenameBusy()) return;
-    const edits = planVaultPropertyRename(props.allNodes, oldKey, clean);
-    if (edits.length === 0) {
+    const preview = previewVaultPropertyRename(props.allNodes, oldKey, clean);
+    if (preview.affectedCount === 0) {
       setRenamingPropKey(null);
       return;
     }
+    const policy = propRenameCollision();
+    const edits = planVaultPropertyRename(props.allNodes, oldKey, clean, policy);
+    if (edits.length === 0) {
+      props.onToast?.(
+        `All ${preview.collisionCount} ${preview.collisionCount === 1 ? "page already has" : "pages already have"} "${clean}" — choose Overwrite to replace existing values`,
+        false,
+        4000,
+      );
+      return;
+    }
+    const skippedCount = preview.affectedCount - edits.length;
+    const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+    const message =
+      preview.collisionCount === 0
+        ? `Rename "${oldKey}" to "${clean}" on ${plural(edits.length, "page", "pages")}?`
+        : policy === "skip"
+          ? `Rename "${oldKey}" to "${clean}" on ${edits.length} of ${plural(preview.affectedCount, "affected page", "affected pages")}? ${plural(preview.collisionCount, "colliding page already has", "colliding pages already have")} "${clean}" and will be skipped so no values are lost.`
+          : `Rename "${oldKey}" to "${clean}" on ${plural(edits.length, "affected page", "affected pages")}? ${plural(preview.collisionCount, "colliding page already has", "colliding pages already have")} "${clean}" — existing "${clean}" values on those pages will be overwritten.`;
+    if (props.askConfirm) {
+      const ok = await props.askConfirm({
+        title: `Rename property "${oldKey}" → "${clean}"?`,
+        message,
+        confirmLabel:
+          preview.collisionCount > 0 && policy === "overwrite"
+            ? "Rename & Overwrite"
+            : "Rename property",
+        danger: preview.collisionCount > 0 && policy === "overwrite",
+      });
+      if (!ok) return;
+    } else if (typeof window !== "undefined" && typeof window.confirm === "function") {
+      if (!window.confirm(message)) return;
+    }
     setPropRenameBusy(true);
     try {
-      await props.onRenameProperty(edits, oldKey, clean);
+      await props.onRenameProperty(edits, oldKey, clean, {
+        skippedCount,
+        collisionPolicy: policy,
+      });
       setRenamingPropKey(null);
       setPropRenameDraft("");
+      setPropRenameCollision("skip");
       if (expandedPropKey() === oldKey) setExpandedPropKey(clean);
     } finally {
       setPropRenameBusy(false);
@@ -1519,7 +1596,9 @@ export function RightSidebar(props: RightSidebarProps) {
                             <button
                               type="button"
                               class="page-comment-act danger"
-                              onClick={() => commitComments(deletePageComment(comments(), c.id))}
+                              title="Delete comment"
+                              aria-label="Delete comment"
+                              onClick={() => void handleDeleteComment(c)}
                             >
                               ×
                             </button>
@@ -1709,6 +1788,7 @@ export function RightSidebar(props: RightSidebarProps) {
                               onClick={() => {
                                 setRenamingPropKey(prop.key);
                                 setPropRenameDraft(prop.key);
+                                setPropRenameCollision("skip");
                               }}
                             >
                               ✎
@@ -1716,36 +1796,83 @@ export function RightSidebar(props: RightSidebarProps) {
                           </Show>
                         </div>
                         <Show when={isRenaming()}>
-                          <form
-                            class="right-prop-rename-form"
-                            onSubmit={(e) => {
-                              e.preventDefault();
-                              void submitPropertyRename(prop.key, propRenameDraft());
-                            }}
-                          >
-                            <input
-                              type="text"
-                              class="input compact"
-                              style="flex: 1; font-size: 12px"
-                              value={propRenameDraft()}
-                              placeholder="New property key…"
-                              onInput={(e) => setPropRenameDraft(e.currentTarget.value)}
-                            />
-                            <button
-                              type="submit"
-                              class="btn compact primary"
-                              disabled={!propRenameDraft().trim() || propRenameDraft().trim() === prop.key || propRenameBusy()}
-                            >
-                              {propRenameBusy() ? "…" : "Apply"}
-                            </button>
-                            <button
-                              type="button"
-                              class="btn compact"
-                              onClick={() => setRenamingPropKey(null)}
-                            >
-                              ×
-                            </button>
-                          </form>
+                          {(() => {
+                            const draftClean = () => propRenameDraft().trim();
+                            const preview = createMemo(() =>
+                              draftClean() && draftClean() !== prop.key
+                                ? previewVaultPropertyRename(props.allNodes, prop.key, draftClean())
+                                : null,
+                            );
+                            return (
+                              <form
+                                class="right-prop-rename-form"
+                                style="flex-direction: column; align-items: stretch; gap: 6px"
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  void submitPropertyRename(prop.key, propRenameDraft());
+                                }}
+                              >
+                                <div class="row" style="gap: 4px; align-items: center">
+                                  <input
+                                    type="text"
+                                    class="input compact"
+                                    style="flex: 1; font-size: 12px"
+                                    value={propRenameDraft()}
+                                    placeholder="New property key…"
+                                    onInput={(e) => setPropRenameDraft(e.currentTarget.value)}
+                                  />
+                                  <button
+                                    type="submit"
+                                    class="btn compact primary"
+                                    disabled={!draftClean() || draftClean() === prop.key || propRenameBusy()}
+                                  >
+                                    {propRenameBusy() ? "…" : "Apply"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    class="btn compact"
+                                    aria-label="Cancel rename"
+                                    onClick={() => setRenamingPropKey(null)}
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                                <Show when={preview()}>
+                                  {(pv) => (
+                                    <div class="right-prop-rename-preview" style="display: flex; flex-direction: column; gap: 4px; font-size: 11.5px">
+                                      <div class="muted">
+                                        Affects {pv().affectedCount} {pv().affectedCount === 1 ? "page" : "pages"}
+                                        <Show when={pv().collisionCount > 0}>
+                                          {" · "}
+                                          <strong style="color: var(--danger, #e5484d)">
+                                            {pv().collisionCount} already {pv().collisionCount === 1 ? "has" : "have"} &ldquo;{draftClean()}&rdquo;
+                                          </strong>
+                                        </Show>
+                                      </div>
+                                      <Show when={pv().collisionCount > 0}>
+                                        <label class="row" style="gap: 6px; align-items: center">
+                                          <span class="muted">On collision:</span>
+                                          <select
+                                            class="input compact"
+                                            style="flex: 1; font-size: 11.5px; padding: 2px 6px"
+                                            value={propRenameCollision()}
+                                            onChange={(e) =>
+                                              setPropRenameCollision(
+                                                e.currentTarget.value as PropertyRenameCollisionPolicy,
+                                              )
+                                            }
+                                          >
+                                            <option value="skip">Skip colliding (keep both values)</option>
+                                            <option value="overwrite">Overwrite existing &ldquo;{draftClean()}&rdquo;</option>
+                                          </select>
+                                        </label>
+                                      </Show>
+                                    </div>
+                                  )}
+                                </Show>
+                              </form>
+                            );
+                          })()}
                         </Show>
                         <Show when={isExpanded()}>
                           <Show when={prop.sampleValues.length > 0}>

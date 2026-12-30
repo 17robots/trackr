@@ -9,8 +9,13 @@ const {
   queryWikilinkSuggestions,
 } = await import("../src/PageScreen");
 const {
+  clearMobileBodyLowCache,
   compileSearchRegexFilters,
   evaluateNodeSearch,
+  getMobileBodyLow,
+  getMobileBodyLowCacheStats,
+  MOBILE_BODY_LOW_CACHE_MAX_CHARS,
+  MOBILE_BODY_LOW_CACHE_MAX_ENTRIES,
   parseSearchQuery,
   runVaultSearch,
   SEARCH_DEBOUNCE_MS,
@@ -43,6 +48,7 @@ describe("Mobile Typing & Search Performance Fixes", () => {
   beforeEach(() => {
     resetMockVfs();
     clearLocalSnapMetaCache();
+    clearMobileBodyLowCache();
   });
 
   test("wikilink autocomplete caches vault index and resolves titles, aliases, unresolved targets, headings & block IDs", () => {
@@ -268,5 +274,143 @@ describe("Mobile Typing & Search Performance Fixes", () => {
     });
     expect(semantic.results.map((r) => r.node.id)).toEqual([2]);
     expect(semantic.results[0].semanticMatch).toBe(true);
+  });
+
+  test("SearchModal bodyLow LRU cache enforces char and entry caps while preserving 100% search parity", () => {
+    // 1. Char-budget cap: inserting >5 MB of bodies evicts oldest entries and never exceeds 4M chars
+    const chunkBody = (idx: number) => `Body_${idx}_` + "A".repeat(10_000);
+    for (let i = 0; i < 520; i += 1) {
+      const low = getMobileBodyLow(chunkBody(i));
+      expect(low.startsWith(`body_${i}_aaa`)).toBe(true);
+    }
+    const statsAfterCharOverflow = getMobileBodyLowCacheStats();
+    expect(statsAfterCharOverflow.chars).toBeLessThanOrEqual(MOBILE_BODY_LOW_CACHE_MAX_CHARS);
+    expect(statsAfterCharOverflow.entries).toBeLessThan(520);
+    expect(statsAfterCharOverflow.entries).toBeGreaterThan(350);
+
+    // 2. Oversized single body (>256 KB) still lowercases accurately without evicting existing entries
+    const beforeHuge = getMobileBodyLowCacheStats();
+    const hugeBody = "BIG_" + "Z".repeat(300 * 1024);
+    expect(getMobileBodyLow(hugeBody).startsWith("big_zzz")).toBe(true);
+    expect(getMobileBodyLowCacheStats()).toEqual(beforeHuge);
+
+    // 3. populateCache=false does not mutate cache stats
+    expect(getMobileBodyLow("Uncached_Token_123", false)).toBe("uncached_token_123");
+    expect(getMobileBodyLowCacheStats()).toEqual(beforeHuge);
+
+    // 4. Entry-count cap: inserting >MOBILE_BODY_LOW_CACHE_MAX_ENTRIES small bodies stays capped
+    clearMobileBodyLowCache();
+    for (let i = 0; i < MOBILE_BODY_LOW_CACHE_MAX_ENTRIES + 250; i += 1) {
+      expect(getMobileBodyLow(`SmallNote_${i}`)).toBe(`smallnote_${i}`);
+    }
+    const statsAfterEntryOverflow = getMobileBodyLowCacheStats();
+    expect(statsAfterEntryOverflow.entries).toBe(MOBILE_BODY_LOW_CACHE_MAX_ENTRIES);
+    expect(statsAfterEntryOverflow.chars).toBeLessThanOrEqual(MOBILE_BODY_LOW_CACHE_MAX_CHARS);
+
+    // 5. Full search parity on >500-node vault with large bodies (>5 MB total) + edge cases
+    clearMobileBodyLowCache();
+    const largePad = "Filler paragraph text with MixedCase words. ".repeat(180); // ~8.2 KB per node
+    const longHashes = Array.from({ length: 45 }, (_, k) => `#longtag_${k}_abcdefghij`).join(" ");
+    const vault: TrackrNode[] = [];
+    for (let i = 1; i <= 650; i += 1) {
+      let body = `Doc ${i} ${largePad}`;
+      let props: TrackrNode["props"] = { status: i % 2 === 0 ? "draft" : "active" };
+      let models: string[] = i % 3 === 0 ? ["Spec"] : ["Note"];
+      if (i === 101) {
+        body = `HyperEngine note with #Eng/Perf and foo#BarTag plus #MyTag!\n- [ ] Ship cache fix\n${largePad}`;
+        props = { tags: "core", aliases: "EngineAlias", status: "active" };
+      } else if (i === 202) {
+        body = `Long hash overflow ${longHashes} #OverflowNeedle\n${largePad}`;
+      } else if (i === 303) {
+        body = `Quoted tag test #multi word tag and Unicode \u0130stanbul \u212Aelvin\n${largePad}`;
+      } else if (i === 404) {
+        body = `Excluded draft note with HyperEngine #Eng/Perf\n${largePad}`;
+        props = { status: "draft" };
+      }
+      vault.push(
+        makeNode({
+          id: i,
+          parent_id: i === 101 ? 1 : null,
+          title: i === 1 ? "RootFolder" : `VaultPage ${i}`,
+          body_md: body,
+          models,
+          props,
+        }),
+      );
+    }
+    const vaultById = new Map(vault.map((n) => [n.id, n]));
+
+    // Narrowing + negation + nested inline tag
+    const res1 = runVaultSearch({
+      nodes: vault,
+      nodesById: vaultById,
+      remoteResults: [],
+      rawQuery: "hyperengine #eng/perf -draft",
+      parsed: parseSearchQuery("hyperengine #eng/perf -draft"),
+      tab: "all",
+    });
+    expect(res1.results.map((r) => r.node.id)).toEqual([101]);
+
+    // Mid-word #BarTag and punctuation-adjacent #MyTag
+    expect(
+      runVaultSearch({
+        nodes: vault,
+        nodesById: vaultById,
+        remoteResults: [],
+        rawQuery: "#bartag #mytag",
+        parsed: parseSearchQuery("#bartag #mytag"),
+        tab: "all",
+      }).results.map((r) => r.node.id),
+    ).toEqual([101]);
+
+    // >512-char hash-token fallback to getMobileBodyLow
+    expect(
+      runVaultSearch({
+        nodes: vault,
+        nodesById: vaultById,
+        remoteResults: [],
+        rawQuery: "#overflowneedle",
+        parsed: parseSearchQuery("#overflowneedle"),
+        tab: "all",
+      }).results.map((r) => r.node.id),
+    ).toEqual([202]);
+
+    // Quoted whitespace tag + Unicode İ (U+0130) & K (U+212A) tokenization fallback
+    expect(
+      runVaultSearch({
+        nodes: vault,
+        nodesById: vaultById,
+        remoteResults: [],
+        rawQuery: 'tag:"multi word" kelvin',
+        parsed: parseSearchQuery('tag:"multi word" kelvin'),
+        tab: "all",
+      }).results.map((r) => r.node.id),
+    ).toEqual([303]);
+
+    // Path + task-todo + model filters
+    expect(
+      runVaultSearch({
+        nodes: vault,
+        nodesById: vaultById,
+        remoteResults: [],
+        rawQuery: "path:RootFolder model:Note task-todo:cache",
+        parsed: parseSearchQuery("path:RootFolder model:Note task-todo:cache"),
+        tab: "all",
+      }).results.map((r) => r.node.id),
+    ).toEqual([101]);
+
+    // Full-vault non-narrowing scan across >5 MB of bodies keeps bodyLow LRU strictly <= 4M chars
+    const missRes = runVaultSearch({
+      nodes: vault,
+      nodesById: vaultById,
+      remoteResults: [],
+      rawQuery: "zz",
+      parsed: parseSearchQuery("zz"),
+      tab: "all",
+    });
+    expect(missRes.results).toEqual([]);
+    const finalStats = getMobileBodyLowCacheStats();
+    expect(finalStats.chars).toBeLessThanOrEqual(MOBILE_BODY_LOW_CACHE_MAX_CHARS);
+    expect(finalStats.entries).toBeLessThanOrEqual(MOBILE_BODY_LOW_CACHE_MAX_ENTRIES);
   });
 });

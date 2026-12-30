@@ -3,7 +3,7 @@
 
 import type { Accessor, Setter } from "solid-js";
 import { HttpError, isAuthError, type TrackrClient, type TrackrNode, type Workspace } from "../api";
-import { swapUploadPlaceholder } from "../markdownHelpers";
+import { swapUploadPlaceholder } from "../markdownLeaf";
 import { VIEW_ONLY_MESSAGE } from "./access";
 import { createBodySaveQueue, type BodySaveQueue } from "./bodySaveQueue";
 import {
@@ -377,5 +377,6 @@ export function createPageBodyActions(deps: PageBodyDeps) {
     bodyOf,
     restoreText,
     persistDirtyDraftsToOffline,
+    retryFailedSaves: () => bodySaves.retryAllNow(),
   };
 }

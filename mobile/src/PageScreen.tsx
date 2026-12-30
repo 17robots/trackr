@@ -87,6 +87,7 @@ import { evaluateComputedField, evaluateLocalFieldSpec, getNodeTreeIndex, isComp
 import { isLocalServer } from "./hosts";
 import {
   IconArrowLeft,
+  IconBell,
   IconCalendar,
   IconCanvas,
   IconCheck,
@@ -98,14 +99,13 @@ import {
   IconCopy,
   IconDatabase,
   IconDownload,
-  IconEdit,
   IconExternalLink,
-  IconEye,
   IconFileText,
+  IconFolder,
   IconFolderPlus,
-  IconGraph,
   IconHash,
   IconImage,
+  IconInspector,
   IconLayers,
   IconLink,
   IconList,
@@ -317,6 +317,8 @@ export interface PageHeaderActions {
   toggleEdit: () => void;
   openMenu: () => void;
   scrollToTop: () => void;
+  retrySave: () => void;
+  getDraftContent: () => string;
 }
 
 export interface PageHeaderState {
@@ -978,13 +980,18 @@ export interface PageScreenProps {
   onOpenModelsManager?: (initialModelName?: string) => void;
   onNotify?: (message: string) => void;
   onEditingChange?: (editing: boolean) => void;
-  onSaveStatusChange?: (status: SaveStatus) => void;
+  onSaveStatusChange?: (status: SaveStatus, errorMessage?: string) => void;
+  onOpenInspector?: () => void;
+  onOpenNotifications?: () => void;
+  unreadNotifications?: number;
   pageHeaderActionsRef?: React.MutableRefObject<PageHeaderActions | null>;
   onHeaderStateChange?: (state: PageHeaderState) => void;
   onOpenAiSettings?: () => void;
   extraTopOffset?: number;
   autoEdit?: boolean;
   onAutoEditConsumed?: () => void;
+  isQuickCapture?: boolean;
+  onDismissQuickCapture?: () => void;
 }
 
 const InlineBlockEditorCard = memo(function InlineBlockEditorCard({
@@ -1193,12 +1200,17 @@ const PageScreenInner = function PageScreen({
   onNotify,
   onEditingChange,
   onSaveStatusChange,
+  onOpenInspector,
+  onOpenNotifications,
+  unreadNotifications = 0,
   pageHeaderActionsRef,
   onHeaderStateChange,
   onOpenAiSettings,
   extraTopOffset = 0,
   autoEdit = false,
   onAutoEditConsumed,
+  isQuickCapture = false,
+  onDismissQuickCapture,
 }: PageScreenProps) {
   const { theme, editorFont, lineHeightMult, scaleFactor } = useTheme();
   const bodyStoreEntry = useNodeBody(rawNode.id);
@@ -1354,6 +1366,11 @@ const PageScreenInner = function PageScreen({
 
   // Page menu, Share, Block Studio & Page Extras sheets
   const [actionsOpen, setActionsOpen] = useState(false);
+  const [templatesMenuOpen, setTemplatesMenuOpen] = useState(false);
+  const [organizeMenuOpen, setOrganizeMenuOpen] = useState(false);
+  const [shareExportMenuOpen, setShareExportMenuOpen] = useState(false);
+  const [formatMoreOpen, setFormatMoreOpen] = useState(false);
+  const [quickLocationOpen, setQuickLocationOpen] = useState(false);
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
   const [shareLoading, setShareLoading] = useState(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
@@ -1375,6 +1392,7 @@ const PageScreenInner = function PageScreen({
   const addingPropMounted = useSheetMounted(addingProp);
   const editingPropMounted = useSheetMounted(editingPropSpec !== null);
   const actionsSheetMounted = useSheetMounted(actionsOpen);
+  const quickLocationMounted = useSheetMounted(quickLocationOpen);
   const richPropSheetMounted = useSheetMounted(richPropEditSpec !== null);
   const shareSheetMounted = useSheetMounted(shareSheetOpen);
   const modelPickerMounted = useSheetMounted(modelPickerOpen);
@@ -1662,6 +1680,11 @@ const PageScreenInner = function PageScreen({
       setFindOpen(false);
       setFindQuery("");
       setSlashMenuOpen(false);
+      setFormatMoreOpen(false);
+      setQuickLocationOpen(false);
+      setTemplatesMenuOpen(false);
+      setOrganizeMenuOpen(false);
+      setShareExportMenuOpen(false);
       return;
     }
     if (!dirtyRef.current) {
@@ -2438,8 +2461,9 @@ const PageScreenInner = function PageScreen({
           dirtyRef.current = false;
         }
         onSaveStatusChange?.("saved");
-      } catch {
-        onSaveStatusChange?.("error");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err || "Could not save changes.");
+        onSaveStatusChange?.("error", msg);
       } finally {
         if (
           inFlightFlushRef.current?.nodeId === targetNodeId &&
@@ -2604,6 +2628,7 @@ const PageScreenInner = function PageScreen({
       setEditing(false);
       setSlashMenuOpen(false);
       setSlashDismissedKey(null);
+      setFormatMoreOpen(false);
       onEditingChange?.(false);
     } finally {
       savingExitRef.current = false;
@@ -3276,8 +3301,9 @@ const PageScreenInner = function PageScreen({
       await insertMarkdownImage(attachment.filename, attachment.url);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (err) {
-      onSaveStatusChange?.("error");
-      Alert.alert("Upload failed", err instanceof Error ? err.message : "Could not upload image.");
+      const msg = err instanceof Error ? err.message : "Could not upload image.";
+      onSaveStatusChange?.("error", msg);
+      Alert.alert("Upload failed", msg);
     } finally {
       setUploading(false);
     }
@@ -3368,7 +3394,12 @@ const PageScreenInner = function PageScreen({
     onSaveStatusChange?.("saving");
     void onSavePatch(node.id, { props: { [key]: val } })
       .then(() => onSaveStatusChange?.("saved"))
-      .catch(() => onSaveStatusChange?.("error"));
+      .catch((err) =>
+        onSaveStatusChange?.(
+          "error",
+          err instanceof Error ? err.message : `Could not update property "${key}".`,
+        ),
+      );
   };
 
   const handleRenameCustomProp = (oldKey: string, nextKeyRaw: string) => {
@@ -3387,7 +3418,12 @@ const PageScreenInner = function PageScreen({
       },
     })
       .then(() => onSaveStatusChange?.("saved"))
-      .catch(() => onSaveStatusChange?.("error"));
+      .catch((err) =>
+        onSaveStatusChange?.(
+          "error",
+          err instanceof Error ? err.message : `Could not rename property "${oldKey}".`,
+        ),
+      );
   };
 
   const handleSaveParentCollectionField = (
@@ -3610,6 +3646,21 @@ const PageScreenInner = function PageScreen({
     else enterEditMode();
   };
 
+  const retrySaveRef = useRef<() => void>(() => {});
+  retrySaveRef.current = () => {
+    const targetId = latestDraftRef.current.nodeId === node.id ? node.id : latestDraftRef.current.nodeId;
+    const nextTitle = latestDraftRef.current.nodeId === node.id ? latestDraftRef.current.title : titleDraft;
+    const nextBody = latestDraftRef.current.nodeId === node.id ? latestDraftRef.current.body : bodyDraft;
+    void flushSave(nextTitle, nextBody, targetId);
+  };
+
+  const getDraftContentRef = useRef<() => string>(() => "");
+  getDraftContentRef.current = () => {
+    const curTitle = latestDraftRef.current.nodeId === node.id ? latestDraftRef.current.title : titleDraft;
+    const curBody = latestDraftRef.current.nodeId === node.id ? latestDraftRef.current.body : bodyDraft;
+    return curTitle ? `# ${curTitle}\n\n${curBody}` : curBody;
+  };
+
   useEffect(() => {
     if (!pageHeaderActionsRef) return;
     pageHeaderActionsRef.current = {
@@ -3619,6 +3670,8 @@ const PageScreenInner = function PageScreen({
         scrollViewRef.current?.scrollTo({ y: 0, animated: true });
         docFlatListRef.current?.scrollToOffset({ offset: 0, animated: true });
       },
+      retrySave: () => retrySaveRef.current(),
+      getDraftContent: () => getDraftContentRef.current(),
     };
     return () => {
       pageHeaderActionsRef.current = null;
@@ -5144,6 +5197,11 @@ const PageScreenInner = function PageScreen({
     ],
   );
 
+  const quickCaptureParentTitle = useMemo(() => {
+    if (!isQuickCapture || node.parent_id == null) return "Top level";
+    return allNodes.find((n) => n.id === node.parent_id)?.title || "Folder";
+  }, [isQuickCapture, node.parent_id, allNodes]);
+
   // Memoize pageHeaderEl so state updates in modals, sheets, or virtualized body blocks
   // do not recreate the entire cover/title/properties/agenda header subtree.
   const pageHeaderEl = useMemo(() => {
@@ -5295,6 +5353,108 @@ const PageScreenInner = function PageScreen({
             }}
           />
         </View>
+
+        {/* Quick-Capture Inline Setup Pills (Location, Template, Type) on freshly instant-captured notes */}
+        {isQuickCapture && !pageLocked && !isFullCollection && !isCanvas && (
+          <View style={styles.quickCaptureBar}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="always"
+              contentContainerStyle={styles.quickCapturePills}
+            >
+              {onBulkMoveRows && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Choose note location"
+                  style={[
+                    styles.quickCapturePill,
+                    { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setQuickLocationOpen(true);
+                  }}
+                >
+                  <IconFolder size={13} color={theme.accent} />
+                  <Text style={[styles.quickCapturePillTxt, { color: theme.textSoft }]}>
+                    {quickCaptureParentTitle}
+                  </Text>
+                </Pressable>
+              )}
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Apply a template"
+                style={[
+                  styles.quickCapturePill,
+                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  pendingTemplateCursorRef.current = editingRef.current
+                    ? prevSelectionRef.current.start
+                    : null;
+                  setTemplatePickerOpen(true);
+                }}
+              >
+                <IconLayers size={13} color={theme.accent} />
+                <Text style={[styles.quickCapturePillTxt, { color: theme.textSoft }]}>
+                  Template
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Switch note to Canvas"
+                style={[
+                  styles.quickCapturePill,
+                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onDismissQuickCapture?.();
+                  void onChangePageView(node, "canvas");
+                }}
+              >
+                <IconCanvas size={13} color={theme.textMuted} />
+                <Text style={[styles.quickCapturePillTxt, { color: theme.textSoft }]}>
+                  Canvas
+                </Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Switch note to Collection"
+                style={[
+                  styles.quickCapturePill,
+                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onDismissQuickCapture?.();
+                  void onChangePageView(node, "collection");
+                }}
+              >
+                <IconDatabase size={13} color={theme.textMuted} />
+                <Text style={[styles.quickCapturePillTxt, { color: theme.textSoft }]}>
+                  Collection
+                </Text>
+              </Pressable>
+            </ScrollView>
+            {onDismissQuickCapture && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss quick options"
+                hitSlop={8}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onDismissQuickCapture();
+                }}
+                style={{ paddingHorizontal: 4, paddingVertical: 4 }}
+              >
+                <IconX size={13} color={theme.textDim} />
+              </Pressable>
+            )}
+          </View>
+        )}
 
         {/* Editable Page Description (hidden when empty until triggered from ⋯ menu) */}
         {(displayDesc.trim().length > 0 || editingDesc) && (
@@ -5601,6 +5761,11 @@ const PageScreenInner = function PageScreen({
     dailyAgendaItems,
     onSelectNode,
     onOpenWikilink,
+    isQuickCapture,
+    quickCaptureParentTitle,
+    onDismissQuickCapture,
+    onBulkMoveRows,
+    onChangePageView,
   ]);
 
   // Memoize pageFooterEl (attachments strip + orphan child pages) so unrelated state updates
@@ -6382,9 +6547,8 @@ const PageScreenInner = function PageScreen({
                 const segHeadingHandlers = getSegmentHeadingHandlers(idx);
 
                 return (
-                  <Pressable
+                  <View
                     key={`prose-${idx}`}
-                    onPress={inlineBlockEdit ? undefined : enterEditMode}
                     onLayout={(e) => {
                       const nextY = e.nativeEvent.layout.y;
                       if (segmentYMapRef.current[idx] !== nextY) {
@@ -6416,7 +6580,7 @@ const PageScreenInner = function PageScreen({
                       onJumpToHeading={handleJumpToHeadingStable}
                       onToggleTask={pageLocked ? undefined : handleToggleTaskStable}
                     />
-                  </Pressable>
+                  </View>
                 );
               })
             ) : orphanChildPages.length === 0 ? (
@@ -6604,11 +6768,11 @@ const PageScreenInner = function PageScreen({
         </View>
       )}
 
-      {/* Docked Formatting Toolbar above keyboard while editing */}
+      {/* Docked 2-Tier Formatting Toolbar above keyboard while editing */}
       {editing && (
         <View
           style={[
-            styles.formatBar,
+            styles.formatBarWrap,
             {
               backgroundColor: theme.surface,
               borderTopColor: theme.borderStrong,
@@ -6618,295 +6782,361 @@ const PageScreenInner = function PageScreen({
             },
           ]}
         >
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.formatBarInner}
-            keyboardShouldPersistTaps="always"
-          >
+          {/* Expandable secondary formatting tray (15 secondary tools, zero horizontal hunting) */}
+          {formatMoreOpen && (
+            <View
+              style={[
+                styles.formatMoreTray,
+                { borderBottomColor: theme.border, backgroundColor: theme.bgElevated },
+              ]}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Slash commands"
+                style={[
+                  styles.fmtBtn,
+                  {
+                    borderColor: slashMenuOpen || slashFilterCtx !== null ? theme.accent : theme.border,
+                    backgroundColor: slashMenuOpen || slashFilterCtx !== null ? theme.accentBg : theme.bg,
+                  },
+                ]}
+                onPress={() => {
+                  setSlashDismissedKey(null);
+                  setSlashMenuOpen((v) => !v);
+                }}
+              >
+                <Text style={[styles.fmtBold, { color: slashMenuOpen || slashFilterCtx !== null ? theme.accent : theme.text }]}>/</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Undo"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg, opacity: undoDepth > 0 ? 1 : 0.4 }]}
+                disabled={undoDepth === 0}
+                onPress={handleUndo}
+              >
+                <Text style={[styles.fmtTxt, { color: theme.text }]}>Undo</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Redo"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg, opacity: redoDepth > 0 ? 1 : 0.4 }]}
+                disabled={redoDepth === 0}
+                onPress={handleRedo}
+              >
+                <Text style={[styles.fmtTxt, { color: theme.text }]}>Redo</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="AI Assistant"
+                style={[
+                  styles.fmtBtn,
+                  { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setAiSheetOpen(true);
+                }}
+              >
+                <Text style={[styles.fmtTxt, { color: theme.accent, fontWeight: "700" }]}>✦ AI</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Italic"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() =>
+                  applySelectionTransform(
+                    wrapSelectionMarkdown(
+                      bodyDraft,
+                      prevSelectionRef.current.start,
+                      prevSelectionRef.current.end,
+                      "*",
+                    ),
+                  )
+                }
+              >
+                <Text style={[styles.fmtItalic, { color: theme.text }]}>I</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Highlight"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() =>
+                  applySelectionTransform(
+                    wrapSelectionMarkdown(
+                      bodyDraft,
+                      prevSelectionRef.current.start,
+                      prevSelectionRef.current.end,
+                      "==",
+                    ),
+                  )
+                }
+              >
+                <Text style={[styles.fmtTxt, { color: theme.text, fontWeight: "700" }]}>==</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Strikethrough"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() =>
+                  applySelectionTransform(
+                    wrapSelectionMarkdown(
+                      bodyDraft,
+                      prevSelectionRef.current.start,
+                      prevSelectionRef.current.end,
+                      "~~",
+                    ),
+                  )
+                }
+              >
+                <Text style={[styles.fmtTxt, { color: theme.text, textDecorationLine: "line-through" }]}>S</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Inline code"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() =>
+                  applySelectionTransform(
+                    wrapSelectionMarkdown(
+                      bodyDraft,
+                      prevSelectionRef.current.start,
+                      prevSelectionRef.current.end,
+                      "`",
+                    ),
+                  )
+                }
+              >
+                <Text style={[styles.fmtMono, { color: theme.text }]}>`Code`</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Code block"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() => insertSnippet("```\n", "\n```")}
+              >
+                <IconCode size={14} color={theme.text} />
+                <Text style={[styles.fmtTxt, { color: theme.text }]}>Block</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Indent lines"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() =>
+                  applySelectionTransform(
+                    indentLines(
+                      bodyDraft,
+                      prevSelectionRef.current.start,
+                      prevSelectionRef.current.end,
+                      "indent",
+                    ),
+                  )
+                }
+              >
+                <Text style={[styles.fmtTxt, { color: theme.text }]}>Indent</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Outdent lines"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() =>
+                  applySelectionTransform(
+                    indentLines(
+                      bodyDraft,
+                      prevSelectionRef.current.start,
+                      prevSelectionRef.current.end,
+                      "outdent",
+                    ),
+                  )
+                }
+              >
+                <Text style={[styles.fmtTxt, { color: theme.text }]}>Outdent</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Move line up"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() =>
+                  applySelectionTransform(
+                    moveLines(
+                      bodyDraft,
+                      prevSelectionRef.current.start,
+                      prevSelectionRef.current.end,
+                      "up",
+                    ),
+                  )
+                }
+              >
+                <Text style={[styles.fmtTxt, { color: theme.text }]}>Move ↑</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Move line down"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() =>
+                  applySelectionTransform(
+                    moveLines(
+                      bodyDraft,
+                      prevSelectionRef.current.start,
+                      prevSelectionRef.current.end,
+                      "down",
+                    ),
+                  )
+                }
+              >
+                <Text style={[styles.fmtTxt, { color: theme.text }]}>Move ↓</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Insert callout"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() => {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  const res = insertCalloutAtCursor(bodyDraft, prevSelectionRef.current.start, "note");
+                  applyBodyChange(res.text, { immediate: true });
+                  updateEditorSelection({ start: res.cursor, end: res.cursor });
+                }}
+              >
+                <Text style={[styles.fmtTxt, { color: theme.text }]}>Callout</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Insert template"
+                style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  pendingTemplateCursorRef.current = prevSelectionRef.current.start;
+                  setTemplatePickerOpen(true);
+                }}
+              >
+                <IconLayers size={13} color={theme.accent} />
+                <Text style={[styles.fmtTxt, { color: theme.text }]}>Template</Text>
+              </Pressable>
+            </View>
+          )}
+
+          {/* Primary row: 6 daily mobile tools pinned above the fold + More toggle + Done */}
+          <View style={styles.formatBar}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.formatBarInner}
+              keyboardShouldPersistTaps="always"
+              style={{ flex: 1 }}
+            >
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Toggle checkbox"
+                style={[styles.fmtPrimaryBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() =>
+                  applySelectionTransform(
+                    toggleCheckboxLines(
+                      bodyDraft,
+                      prevSelectionRef.current.start,
+                      prevSelectionRef.current.end,
+                    ),
+                  )
+                }
+              >
+                <IconCheckSquare size={15} color={theme.text} />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Insert bullet list"
+                style={[styles.fmtPrimaryBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() => insertSnippet("- ")}
+              >
+                <IconList size={15} color={theme.text} />
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Insert heading"
+                style={[styles.fmtPrimaryBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() => insertSnippet("## ")}
+              >
+                <Text style={[styles.fmtBold, { color: theme.text }]}>H</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Bold"
+                style={[styles.fmtPrimaryBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() =>
+                  applySelectionTransform(
+                    wrapSelectionMarkdown(
+                      bodyDraft,
+                      prevSelectionRef.current.start,
+                      prevSelectionRef.current.end,
+                      "**",
+                    ),
+                  )
+                }
+              >
+                <Text style={[styles.fmtBold, { color: theme.text }]}>B</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Insert wikilink"
+                style={[styles.fmtPrimaryBtn, { borderColor: theme.border, backgroundColor: theme.bg, paddingHorizontal: 7 }]}
+                onPress={() => insertSnippet("[[", "]]")}
+              >
+                <Text style={[styles.fmtMono, { color: theme.text }]}>[[]]</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Attach photo"
+                style={[styles.fmtPrimaryBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
+                onPress={() => void handleAttachPhoto()}
+                disabled={uploading}
+              >
+                <IconImage size={15} color={theme.text} />
+              </Pressable>
+            </ScrollView>
+
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={formatMoreOpen ? "Hide more formatting tools" : "More formatting tools"}
+              accessibilityState={{ expanded: formatMoreOpen }}
               style={[
                 styles.fmtBtn,
                 {
-                  borderColor: slashMenuOpen || slashFilterCtx !== null ? theme.accent : theme.border,
-                  backgroundColor: slashMenuOpen || slashFilterCtx !== null ? theme.accentBg : theme.bg,
+                  borderColor: formatMoreOpen ? theme.accentBorder : theme.border,
+                  backgroundColor: formatMoreOpen ? theme.accentBg : theme.bg,
+                  paddingHorizontal: 8,
                 },
               ]}
               onPress={() => {
-                setSlashDismissedKey(null);
-                setSlashMenuOpen((v) => !v);
-              }}
-            >
-              <Text style={[styles.fmtBold, { color: slashMenuOpen || slashFilterCtx !== null ? theme.accent : theme.text }]}>/</Text>
-            </Pressable>
-            <Pressable
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg, opacity: undoDepth > 0 ? 1 : 0.4 }]}
-              disabled={undoDepth === 0}
-              onPress={handleUndo}
-            >
-              <Text style={[styles.fmtTxt, { color: theme.text }]}>Undo</Text>
-            </Pressable>
-            <Pressable
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg, opacity: redoDepth > 0 ? 1 : 0.4 }]}
-              disabled={redoDepth === 0}
-              onPress={handleRedo}
-            >
-              <Text style={[styles.fmtTxt, { color: theme.text }]}>Redo</Text>
-            </Pressable>
-            <Pressable
-              style={[
-                styles.fmtBtn,
-                { borderColor: theme.accentBorder, backgroundColor: theme.accentBg },
-              ]}
-              onPress={() => {
                 void Haptics.selectionAsync();
-                setAiSheetOpen(true);
+                setFormatMoreOpen((v) => !v);
               }}
             >
-              <Text style={[styles.fmtTxt, { color: theme.accent, fontWeight: "700" }]}>✦ AI</Text>
+              <Text style={[styles.fmtTxt, { color: formatMoreOpen ? theme.accent : theme.text }]}>
+                {formatMoreOpen ? "More ▴" : "More ▾"}
+              </Text>
             </Pressable>
-            <Pressable
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() => insertSnippet("## ")}
-            >
-              <IconHash size={14} color={theme.text} />
-              <Text style={[styles.fmtTxt, { color: theme.text }]}>H</Text>
-            </Pressable>
-            <Pressable
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() =>
-                applySelectionTransform(
-                  wrapSelectionMarkdown(
-                    bodyDraft,
-                    prevSelectionRef.current.start,
-                    prevSelectionRef.current.end,
-                    "**",
-                  ),
-                )
-              }
-            >
-              <Text style={[styles.fmtBold, { color: theme.text }]}>B</Text>
-            </Pressable>
-            <Pressable
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() =>
-                applySelectionTransform(
-                  wrapSelectionMarkdown(
-                    bodyDraft,
-                    prevSelectionRef.current.start,
-                    prevSelectionRef.current.end,
-                    "*",
-                  ),
-                )
-              }
-            >
-              <Text style={[styles.fmtItalic, { color: theme.text }]}>I</Text>
-            </Pressable>
-            <Pressable
-              accessibilityLabel="Highlight"
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() =>
-                applySelectionTransform(
-                  wrapSelectionMarkdown(
-                    bodyDraft,
-                    prevSelectionRef.current.start,
-                    prevSelectionRef.current.end,
-                    "==",
-                  ),
-                )
-              }
-            >
-              <Text style={[styles.fmtTxt, { color: theme.text, fontWeight: "700" }]}>==</Text>
-            </Pressable>
-            <Pressable
-              accessibilityLabel="Strikethrough"
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() =>
-                applySelectionTransform(
-                  wrapSelectionMarkdown(
-                    bodyDraft,
-                    prevSelectionRef.current.start,
-                    prevSelectionRef.current.end,
-                    "~~",
-                  ),
-                )
-              }
-            >
-              <Text style={[styles.fmtTxt, { color: theme.text, textDecorationLine: "line-through" }]}>S</Text>
-            </Pressable>
-            <Pressable
-              accessibilityLabel="Inline code"
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() =>
-                applySelectionTransform(
-                  wrapSelectionMarkdown(
-                    bodyDraft,
-                    prevSelectionRef.current.start,
-                    prevSelectionRef.current.end,
-                    "`",
-                  ),
-                )
-              }
-            >
-              <Text style={[styles.fmtMono, { color: theme.text }]}>`Code`</Text>
-            </Pressable>
-            <Pressable
-              accessibilityLabel="Toggle checkbox"
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() =>
-                applySelectionTransform(
-                  toggleCheckboxLines(
-                    bodyDraft,
-                    prevSelectionRef.current.start,
-                    prevSelectionRef.current.end,
-                  ),
-                )
-              }
-            >
-              <IconCheckSquare size={14} color={theme.text} />
-              <Text style={[styles.fmtTxt, { color: theme.text }]}>Task</Text>
-            </Pressable>
-            <Pressable
-              accessibilityLabel="Indent lines"
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() =>
-                applySelectionTransform(
-                  indentLines(
-                    bodyDraft,
-                    prevSelectionRef.current.start,
-                    prevSelectionRef.current.end,
-                    "indent",
-                  ),
-                )
-              }
-            >
-              <Text style={[styles.fmtTxt, { color: theme.text }]}>Indent</Text>
-            </Pressable>
-            <Pressable
-              accessibilityLabel="Outdent lines"
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() =>
-                applySelectionTransform(
-                  indentLines(
-                    bodyDraft,
-                    prevSelectionRef.current.start,
-                    prevSelectionRef.current.end,
-                    "outdent",
-                  ),
-                )
-              }
-            >
-              <Text style={[styles.fmtTxt, { color: theme.text }]}>Outdent</Text>
-            </Pressable>
-            <Pressable
-              accessibilityLabel="Move line up"
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() =>
-                applySelectionTransform(
-                  moveLines(
-                    bodyDraft,
-                    prevSelectionRef.current.start,
-                    prevSelectionRef.current.end,
-                    "up",
-                  ),
-                )
-              }
-            >
-              <Text style={[styles.fmtTxt, { color: theme.text }]}>Move ↑</Text>
-            </Pressable>
-            <Pressable
-              accessibilityLabel="Move line down"
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() =>
-                applySelectionTransform(
-                  moveLines(
-                    bodyDraft,
-                    prevSelectionRef.current.start,
-                    prevSelectionRef.current.end,
-                    "down",
-                  ),
-                )
-              }
-            >
-              <Text style={[styles.fmtTxt, { color: theme.text }]}>Move ↓</Text>
-            </Pressable>
-            <Pressable
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() => insertSnippet("- ")}
-            >
-              <IconList size={14} color={theme.text} />
-              <Text style={[styles.fmtTxt, { color: theme.text }]}>Bullet</Text>
-            </Pressable>
-            <Pressable
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() => insertSnippet("[[", "]]")}
-            >
-              <Text style={[styles.fmtMono, { color: theme.text }]}>[[Link]]</Text>
-            </Pressable>
-            <Pressable
-              accessibilityLabel="Insert callout"
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() => {
-                void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                const res = insertCalloutAtCursor(bodyDraft, prevSelectionRef.current.start, "note");
-                applyBodyChange(res.text, { immediate: true });
-                updateEditorSelection({ start: res.cursor, end: res.cursor });
-              }}
-            >
-              <Text style={[styles.fmtTxt, { color: theme.text }]}>Callout</Text>
-            </Pressable>
-            <Pressable
-              accessibilityLabel="Insert template"
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                pendingTemplateCursorRef.current = prevSelectionRef.current.start;
-                setTemplatePickerOpen(true);
-              }}
-            >
-              <IconLayers size={13} color={theme.accent} />
-              <Text style={[styles.fmtTxt, { color: theme.text }]}>Template</Text>
-            </Pressable>
-            <Pressable
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() => insertSnippet("```\n", "\n```")}
-            >
-              <IconCode size={14} color={theme.text} />
-            </Pressable>
-            <Pressable
-              style={[styles.fmtBtn, { borderColor: theme.border, backgroundColor: theme.bg }]}
-              onPress={() => void handleAttachPhoto()}
-              disabled={uploading}
-            >
-              <IconImage size={14} color={theme.text} />
-              <Text style={[styles.fmtTxt, { color: theme.text }]}>Photo</Text>
-            </Pressable>
-          </ScrollView>
 
-          {kbVisible && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Dismiss keyboard"
-              hitSlop={6}
-              style={[
-                styles.fmtBtn,
-                { borderColor: theme.border, backgroundColor: theme.bg, minWidth: 34, paddingHorizontal: 7 },
-              ]}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                Keyboard.dismiss();
-              }}
-            >
-              <IconChevronDown size={15} color={theme.textSoft} />
-            </Pressable>
-          )}
+            {kbVisible && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Dismiss keyboard"
+                hitSlop={6}
+                style={[
+                  styles.fmtPrimaryBtn,
+                  { borderColor: theme.border, backgroundColor: theme.bg, minWidth: 32, paddingHorizontal: 6 },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  Keyboard.dismiss();
+                }}
+              >
+                <IconChevronDown size={15} color={theme.textSoft} />
+              </Pressable>
+            )}
 
-          <Pressable
-            style={[styles.doneEditBtn, { backgroundColor: theme.accent }]}
-            onPress={() => void exitEditMode()}
-          >
-            <Text style={[styles.doneEditTxt, { color: theme.accentText }]}>Done</Text>
-          </Pressable>
+            <Pressable
+              style={[styles.doneEditBtn, { backgroundColor: theme.accent }]}
+              onPress={() => void exitEditMode()}
+            >
+              <Text style={[styles.doneEditTxt, { color: theme.accentText }]}>Done</Text>
+            </Pressable>
+          </View>
         </View>
       )}
 
@@ -7436,93 +7666,114 @@ const PageScreenInner = function PageScreen({
       </BottomSheet>
       )}
 
-      {/* Page Menu (⋯) Bottom Sheet — full desktop PageMenu parity */}
+      {/* Page Menu (⋯) Bottom Sheet — streamlined grouped unique actions */}
       {actionsSheetMounted && (
       <BottomSheet
         visible={actionsOpen}
-        onClose={() => setActionsOpen(false)}
+        onClose={() => {
+          setActionsOpen(false);
+          setTemplatesMenuOpen(false);
+          setOrganizeMenuOpen(false);
+          setShareExportMenuOpen(false);
+        }}
         title={node.title || "Untitled"}
         maxHeightFraction={0.85}
       >
         <ScrollView contentContainerStyle={styles.sheetList}>
           {!pageLocked && (
             <>
-              <Text style={[styles.menuSectionLabel, { color: theme.textMuted }]}>View</Text>
-              {(
-                [
-                  { id: "text", label: "Text", Icon: IconFileText },
-                  { id: "canvas", label: "Canvas", Icon: IconCanvas },
-                  { id: "collection", label: "Collection", Icon: IconDatabase },
-                ] as const
-              ).map(({ id, label, Icon }) => {
-                const active = currentView === id;
-                const blocked = viewBlockedReason(id);
-                return (
-                  <Pressable
-                    key={id}
-                    disabled={blocked !== null}
-                    style={[
-                      styles.sheetRow,
-                      active && { backgroundColor: theme.accentBg },
-                      blocked !== null && { opacity: 0.45 },
-                    ]}
-                    onPress={() => {
-                      if (active || blocked) return;
-                      setActionsOpen(false);
-                      void Haptics.selectionAsync();
-                      void onChangePageView(node, id);
-                    }}
-                  >
-                    <Icon size={16} color={active ? theme.accent : theme.textSoft} />
-                    <Text
+              <View style={styles.viewSegRow}>
+                {(
+                  [
+                    { id: "text", label: "Text", Icon: IconFileText },
+                    { id: "canvas", label: "Canvas", Icon: IconCanvas },
+                    { id: "collection", label: "Collection", Icon: IconDatabase },
+                  ] as const
+                ).map(({ id, label, Icon }) => {
+                  const active = currentView === id;
+                  const blocked = viewBlockedReason(id);
+                  return (
+                    <Pressable
+                      key={id}
+                      disabled={blocked !== null}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active, disabled: blocked !== null }}
                       style={[
-                        styles.sheetRowTxt,
-                        { color: active ? theme.accent : theme.text },
+                        styles.viewSegBtn,
+                        {
+                          borderColor: active ? theme.accentBorder : theme.border,
+                          backgroundColor: active ? theme.accentBg : theme.bgElevated,
+                        },
+                        blocked !== null && { opacity: 0.45 },
                       ]}
+                      onPress={() => {
+                        if (active || blocked) return;
+                        setActionsOpen(false);
+                        void Haptics.selectionAsync();
+                        void onChangePageView(node, id);
+                      }}
                     >
-                      {label}
-                    </Text>
-                    {active && <IconCheck size={15} color={theme.accent} />}
-                  </Pressable>
-                );
-              })}
+                      <Icon size={14} color={active ? theme.accent : theme.textSoft} />
+                      <Text
+                        style={{
+                          fontSize: 13,
+                          fontWeight: active ? "700" : "500",
+                          color: active ? theme.accent : theme.text,
+                        }}
+                      >
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
               <View style={[styles.sheetSep, { backgroundColor: theme.border }]} />
             </>
           )}
 
-          <Text style={[styles.menuSectionLabel, { color: theme.textMuted }]}>Page</Text>
-
-          <Pressable
-            style={styles.sheetRow}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              closeActionsThen(() => onOpenPageSettings(node));
-            }}
-          >
-            <IconSettings size={16} color={theme.accent} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Page settings</Text>
-            {settingsCount > 0 && (
-              <Text style={[styles.menuMetaTxt, { color: theme.textMuted }]}>{settingsCount}</Text>
-            )}
-          </Pressable>
-
-          {!isFullCollection && !isCanvas && !pageLocked && (
+          {onOpenInspector && (
             <Pressable
-              style={[styles.sheetRow, bodyUnavailable && !editing && { opacity: 0.45 }]}
+              accessibilityRole="button"
+              accessibilityLabel="Open Page Inspector"
+              style={styles.sheetRow}
               onPress={() => {
+                void Haptics.selectionAsync();
                 setActionsOpen(false);
-                if (editing) void exitEditMode();
-                else enterEditMode();
+                onOpenInspector();
               }}
             >
-              {editing ? (
-                <IconEye size={16} color={theme.textSoft} />
-              ) : (
-                <IconEdit size={16} color={theme.textSoft} />
-              )}
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
-                {editing ? "Finish editing" : "Edit page"}
+              <IconInspector size={16} color={theme.accent} />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Page Inspector</Text>
+              <Text style={[styles.menuMetaTxt, { color: theme.textMuted }]}>
+                Outline, Links, Graph, AI
               </Text>
+            </Pressable>
+          )}
+
+          {onOpenNotifications && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                unreadNotifications > 0
+                  ? `Notifications (${unreadNotifications} unread)`
+                  : "Notifications"
+              }
+              style={styles.sheetRow}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                closeActionsThen(onOpenNotifications);
+              }}
+            >
+              <IconBell
+                size={16}
+                color={unreadNotifications > 0 ? theme.accent : theme.textSoft}
+              />
+              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Notifications</Text>
+              {unreadNotifications > 0 && (
+                <Text style={[styles.menuMetaTxt, { color: theme.accent, fontWeight: "700" }]}>
+                  {unreadNotifications} unread
+                </Text>
+              )}
             </Pressable>
           )}
 
@@ -7530,12 +7781,11 @@ const PageScreenInner = function PageScreen({
             style={styles.sheetRow}
             onPress={() => {
               setActionsOpen(false);
-              void Haptics.selectionAsync();
-              onOpenNodeNewTab(node);
+              setFindOpen(true);
             }}
           >
-            <IconExternalLink size={16} color={theme.textSoft} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Open in new tab</Text>
+            <IconSearch size={16} color={theme.textSoft} />
+            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Find in page</Text>
           </Pressable>
 
           <Pressable
@@ -7556,26 +7806,6 @@ const PageScreenInner = function PageScreen({
             </Text>
           </Pressable>
 
-          {!isViewer && pageEditPolicy.allowed && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() => {
-                setActionsOpen(false);
-                void Haptics.selectionAsync();
-                void onSavePatch(node.id, {
-                  props: { _page_locked: userPageLocked ? null : "true" },
-                });
-              }}
-            >
-              <Text style={{ fontSize: 15, width: 16, textAlign: "center" }}>
-                {userPageLocked ? "🔓" : "🔒"}
-              </Text>
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
-                {userPageLocked ? "Unlock page" : "Lock page (read-only)"}
-              </Text>
-            </Pressable>
-          )}
-
           {!isViewer && (
             <Pressable
               style={styles.sheetRow}
@@ -7586,268 +7816,328 @@ const PageScreenInner = function PageScreen({
             </Pressable>
           )}
 
-          {!isFullCollection && !isCanvas && !pageLocked && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() =>
-                closeActionsThen(() => {
-                  setAddBlockInitialKind("collection");
-                  setAddBlockOpen(true);
-                })
-              }
-            >
-              <IconPlus size={16} color={theme.accent} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Add block…</Text>
-            </Pressable>
-          )}
-
-          {!pageLocked && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() =>
-                closeActionsThen(() => {
-                  setAddPropMode(primaryParentCollectionBlock ? "collection" : "custom");
-                  setNewPropKey("");
-                  setNewPropVal("");
-                  setNewPropType("text");
-                  setAddingProp(true);
-                })
-              }
-            >
-              <IconTag size={16} color={theme.textSoft} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Add property…</Text>
-            </Pressable>
-          )}
-
-          {!pageLocked && scopedModels.length > 0 && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() => closeActionsThen(() => setModelPickerOpen(true))}
-            >
-              <IconLayers size={16} color={theme.textSoft} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
-                {(node.models?.length ?? 0) > 0 ? "Manage models…" : "Attach model…"}
-              </Text>
-            </Pressable>
-          )}
-
-          {!pageLocked && !displayDesc.trim() && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() =>
-                closeActionsThen(() => {
-                  setEditingDesc(true);
-                  setTimeout(() => descInputRef.current?.focus(), 60);
-                })
-              }
-            >
-              <IconFileText size={16} color={theme.textSoft} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Add description</Text>
-            </Pressable>
-          )}
-
-          {!pageLocked && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() => closeActionsThen(() => setCoverSheetOpen(true))}
-            >
-              <IconImage size={16} color={theme.textSoft} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
-                {node.props?.cover ? "Change cover & icon" : "Add cover & icon"}
-              </Text>
-            </Pressable>
-          )}
-
           <Pressable
             style={styles.sheetRow}
             onPress={() => {
-              setActionsOpen(false);
-              setFindOpen(true);
+              void Haptics.selectionAsync();
+              closeActionsThen(() => onOpenPageSettings(node));
             }}
           >
-            <IconSearch size={16} color={theme.textSoft} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Find in page</Text>
+            <IconSettings size={16} color={theme.accent} />
+            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Page settings</Text>
+            {settingsCount > 0 && (
+              <Text style={[styles.menuMetaTxt, { color: theme.textMuted }]}>{settingsCount}</Text>
+            )}
           </Pressable>
-
-          {!isFullCollection && !isCanvas && !pageLocked && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() => closeActionsThen(() => setAiSheetOpen(true))}
-            >
-              <Text style={{ fontSize: 15, color: theme.accent, width: 16, textAlign: "center" }}>✦</Text>
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>AI assistant…</Text>
-            </Pressable>
-          )}
-
-          {!isFullCollection && !isCanvas && !pageLocked && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() =>
-                closeActionsThen(() => {
-                  pendingTemplateCursorRef.current = editing ? prevSelectionRef.current.start : null;
-                  setTemplatePickerOpen(true);
-                })
-              }
-            >
-              <IconFileText size={16} color={theme.accent} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Insert template…</Text>
-            </Pressable>
-          )}
-
-          {!isFullCollection && !isCanvas && !pageLocked && !isViewer && onCreateExtractedNote && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() => closeActionsThen(() => openExtractComposer())}
-            >
-              <IconSplit size={16} color={theme.textSoft} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
-                Extract to new note…
-              </Text>
-            </Pressable>
-          )}
-
-          {!isFullCollection && !isCanvas && !pageLocked && !isViewer && onMergeIntoTarget && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() =>
-                closeActionsThen(() => {
-                  setMergeSearch("");
-                  setMergeModalOpen(true);
-                })
-              }
-            >
-              <IconLayers size={16} color={theme.textSoft} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Merge note into…</Text>
-            </Pressable>
-          )}
-
-          <Pressable
-            style={styles.sheetRow}
-            onPress={() => closeActionsThen(() => setOutlineOpen(true))}
-          >
-            <IconList size={16} color={theme.textSoft} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Page outline</Text>
-          </Pressable>
-
-          <Pressable
-            style={styles.sheetRow}
-            onPress={() => closeActionsThen(() => setBacklinksOpen(true))}
-          >
-            <IconLink size={16} color={theme.textSoft} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Backlinks</Text>
-          </Pressable>
-
-          <Pressable
-            style={styles.sheetRow}
-            onPress={() => closeActionsThen(() => setHistoryOpen(true))}
-          >
-            <IconClock size={16} color={theme.textSoft} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Page history</Text>
-          </Pressable>
-
-          <Pressable
-            style={styles.sheetRow}
-            onPress={() => closeActionsThen(() => onOpenGraph())}
-          >
-            <IconGraph size={16} color={theme.textSoft} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Knowledge graph</Text>
-          </Pressable>
-
-          {!pageLocked && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() => closeActionsThen(() => void handleAttachPhoto())}
-            >
-              <IconImage size={16} color={theme.textSoft} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Attach photo</Text>
-            </Pressable>
-          )}
 
           <View style={[styles.sheetSep, { backgroundColor: theme.border }]} />
 
-          {!isViewer && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() => closeActionsThen(() => void openShareSheet())}
-            >
-              <IconShare size={16} color={theme.textSoft} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Share read-only link…</Text>
-            </Pressable>
+          {/* Grouped Templates submenu */}
+          {((!isFullCollection && !isCanvas && !pageLocked) ||
+            (!isTemplateNode(node) && !isViewer) ||
+            (isTemplateNode(node) && !isViewer && Boolean(onUseTemplate || onToggleDefaultTemplate))) && (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ expanded: templatesMenuOpen }}
+                style={styles.sheetRow}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setTemplatesMenuOpen((v) => !v);
+                }}
+              >
+                <IconLayers size={16} color={theme.accent} />
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Templates</Text>
+                {templatesMenuOpen ? (
+                  <IconChevronDown size={15} color={theme.textMuted} />
+                ) : (
+                  <IconChevronRight size={15} color={theme.textMuted} />
+                )}
+              </Pressable>
+              {templatesMenuOpen && (
+                <View style={styles.sheetSubgroup}>
+                  {!isFullCollection && !isCanvas && !pageLocked && (
+                    <Pressable
+                      style={styles.sheetSubRow}
+                      onPress={() =>
+                        closeActionsThen(() => {
+                          pendingTemplateCursorRef.current = editing
+                            ? prevSelectionRef.current.start
+                            : null;
+                          setTemplatePickerOpen(true);
+                        })
+                      }
+                    >
+                      <IconFileText size={15} color={theme.accent} />
+                      <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Insert template…</Text>
+                    </Pressable>
+                  )}
+                  {!isTemplateNode(node) && !isViewer && (
+                    <Pressable
+                      style={styles.sheetSubRow}
+                      onPress={() => {
+                        setActionsOpen(false);
+                        void onSaveAsTemplate(node);
+                      }}
+                    >
+                      <IconLayers size={15} color={theme.textSoft} />
+                      <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Save as template</Text>
+                    </Pressable>
+                  )}
+                  {isTemplateNode(node) && onUseTemplate && !isViewer && (
+                    <Pressable
+                      style={styles.sheetSubRow}
+                      onPress={() => {
+                        setActionsOpen(false);
+                        void Haptics.selectionAsync();
+                        void (async () => {
+                          if (dirtyRef.current) {
+                            await flushSave(titleDraft, bodyDraft);
+                          }
+                          await onUseTemplate(node);
+                        })();
+                      }}
+                    >
+                      <IconLayers size={15} color={theme.accent} />
+                      <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Use template</Text>
+                    </Pressable>
+                  )}
+                  {isTemplateNode(node) && onToggleDefaultTemplate && !isViewer && (
+                    <Pressable
+                      style={styles.sheetSubRow}
+                      onPress={() => {
+                        setActionsOpen(false);
+                        void Haptics.selectionAsync();
+                        void onToggleDefaultTemplate(node);
+                      }}
+                    >
+                      <IconStar size={15} color={isDefaultTemplate ? theme.accent : theme.textSoft} />
+                      <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                        {isDefaultTemplate ? "Remove default template" : "Set as default template"}
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              )}
+            </>
           )}
 
+          {/* Grouped Customize & Organize submenu */}
           <Pressable
-            style={styles.sheetRow}
-            onPress={() => closeActionsThen(() => setExportOpen(true))}
-          >
-            <IconDownload size={16} color={theme.textSoft} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Export (MD / JSON / CSV)…</Text>
-          </Pressable>
-
-          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: organizeMenuOpen }}
             style={styles.sheetRow}
             onPress={() => {
-              setActionsOpen(false);
-              const cleanMd = stripAllEmbedMarkers(bodyDraft || "").trim();
-              const payload = cleanMd
-                ? /^#\s+/.test(cleanMd)
-                  ? cleanMd
-                  : `# ${titleDraft}\n\n${cleanMd}`
-                : `# ${titleDraft}`;
-              void Clipboard.setStringAsync(payload);
-              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-              onNotify?.("Copied Markdown to clipboard");
+              void Haptics.selectionAsync();
+              setOrganizeMenuOpen((v) => !v);
             }}
           >
-            <IconCopy size={16} color={theme.textSoft} />
-            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Copy Markdown</Text>
+            <IconPlus size={16} color={theme.textSoft} />
+            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Customize & organize</Text>
+            {organizeMenuOpen ? (
+              <IconChevronDown size={15} color={theme.textMuted} />
+            ) : (
+              <IconChevronRight size={15} color={theme.textMuted} />
+            )}
           </Pressable>
-
-          {!isTemplateNode(node) && !isViewer && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() => {
-                setActionsOpen(false);
-                void onSaveAsTemplate(node);
-              }}
-            >
-              <IconLayers size={16} color={theme.textSoft} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Save as template</Text>
-            </Pressable>
-          )}
-
-          {isTemplateNode(node) && onUseTemplate && !isViewer && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() => {
-                setActionsOpen(false);
-                void Haptics.selectionAsync();
-                void (async () => {
-                  if (dirtyRef.current) {
-                    await flushSave(titleDraft, bodyDraft);
+          {organizeMenuOpen && (
+            <View style={styles.sheetSubgroup}>
+              {!isFullCollection && !isCanvas && !pageLocked && (
+                <Pressable
+                  style={styles.sheetSubRow}
+                  onPress={() =>
+                    closeActionsThen(() => {
+                      setAddBlockInitialKind("collection");
+                      setAddBlockOpen(true);
+                    })
                   }
-                  await onUseTemplate(node);
-                })();
-              }}
-            >
-              <IconLayers size={16} color={theme.accent} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Use template</Text>
-            </Pressable>
+                >
+                  <IconPlus size={15} color={theme.accent} />
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Add block…</Text>
+                </Pressable>
+              )}
+              {!pageLocked && (
+                <Pressable
+                  style={styles.sheetSubRow}
+                  onPress={() =>
+                    closeActionsThen(() => {
+                      setAddPropMode(primaryParentCollectionBlock ? "collection" : "custom");
+                      setNewPropKey("");
+                      setNewPropVal("");
+                      setNewPropType("text");
+                      setAddingProp(true);
+                    })
+                  }
+                >
+                  <IconTag size={15} color={theme.textSoft} />
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Add property…</Text>
+                </Pressable>
+              )}
+              {!pageLocked && scopedModels.length > 0 && (
+                <Pressable
+                  style={styles.sheetSubRow}
+                  onPress={() => closeActionsThen(() => setModelPickerOpen(true))}
+                >
+                  <IconLayers size={15} color={theme.textSoft} />
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                    {(node.models?.length ?? 0) > 0 ? "Manage models…" : "Attach model…"}
+                  </Text>
+                </Pressable>
+              )}
+              {!pageLocked && !displayDesc.trim() && (
+                <Pressable
+                  style={styles.sheetSubRow}
+                  onPress={() =>
+                    closeActionsThen(() => {
+                      setEditingDesc(true);
+                      setTimeout(() => descInputRef.current?.focus(), 60);
+                    })
+                  }
+                >
+                  <IconFileText size={15} color={theme.textSoft} />
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Add description</Text>
+                </Pressable>
+              )}
+              {!pageLocked && (
+                <Pressable
+                  style={styles.sheetSubRow}
+                  onPress={() => closeActionsThen(() => setCoverSheetOpen(true))}
+                >
+                  <IconImage size={15} color={theme.textSoft} />
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                    {node.props?.cover ? "Change cover & icon" : "Add cover & icon"}
+                  </Text>
+                </Pressable>
+              )}
+              {!isFullCollection && !isCanvas && !pageLocked && (
+                <Pressable
+                  style={styles.sheetSubRow}
+                  onPress={() => closeActionsThen(() => setAiSheetOpen(true))}
+                >
+                  <Text style={{ fontSize: 14, color: theme.accent, width: 15, textAlign: "center" }}>✦</Text>
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]}>AI assistant…</Text>
+                </Pressable>
+              )}
+              {!isViewer && pageEditPolicy.allowed && (
+                <Pressable
+                  style={styles.sheetSubRow}
+                  onPress={() => {
+                    setActionsOpen(false);
+                    void Haptics.selectionAsync();
+                    void onSavePatch(node.id, {
+                      props: { _page_locked: userPageLocked ? null : "true" },
+                    });
+                  }}
+                >
+                  <Text style={{ fontSize: 14, width: 15, textAlign: "center" }}>
+                    {userPageLocked ? "🔓" : "🔒"}
+                  </Text>
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                    {userPageLocked ? "Unlock page" : "Lock page (read-only)"}
+                  </Text>
+                </Pressable>
+              )}
+              <Pressable
+                style={styles.sheetSubRow}
+                onPress={() => {
+                  setActionsOpen(false);
+                  void Haptics.selectionAsync();
+                  onOpenNodeNewTab(node);
+                }}
+              >
+                <IconExternalLink size={15} color={theme.textSoft} />
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Open in new tab</Text>
+              </Pressable>
+              {!isFullCollection && !isCanvas && !pageLocked && !isViewer && onCreateExtractedNote && (
+                <Pressable
+                  style={styles.sheetSubRow}
+                  onPress={() => closeActionsThen(() => openExtractComposer())}
+                >
+                  <IconSplit size={15} color={theme.textSoft} />
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
+                    Extract to new note…
+                  </Text>
+                </Pressable>
+              )}
+              {!isFullCollection && !isCanvas && !pageLocked && !isViewer && onMergeIntoTarget && (
+                <Pressable
+                  style={styles.sheetSubRow}
+                  onPress={() =>
+                    closeActionsThen(() => {
+                      setMergeSearch("");
+                      setMergeModalOpen(true);
+                    })
+                  }
+                >
+                  <IconLayers size={15} color={theme.textSoft} />
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Merge note into…</Text>
+                </Pressable>
+              )}
+              <Pressable
+                style={styles.sheetSubRow}
+                onPress={() => closeActionsThen(() => setHistoryOpen(true))}
+              >
+                <IconClock size={15} color={theme.textSoft} />
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Page history</Text>
+              </Pressable>
+            </View>
           )}
 
-          {isTemplateNode(node) && onToggleDefaultTemplate && !isViewer && (
-            <Pressable
-              style={styles.sheetRow}
-              onPress={() => {
-                setActionsOpen(false);
-                void Haptics.selectionAsync();
-                void onToggleDefaultTemplate(node);
-              }}
-            >
-              <IconStar size={16} color={isDefaultTemplate ? theme.accent : theme.textSoft} />
-              <Text style={[styles.sheetRowTxt, { color: theme.text }]}>
-                {isDefaultTemplate ? "Remove default template" : "Set as default template"}
-              </Text>
-            </Pressable>
+          {/* Grouped Share & Export submenu */}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ expanded: shareExportMenuOpen }}
+            style={styles.sheetRow}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setShareExportMenuOpen((v) => !v);
+            }}
+          >
+            <IconShare size={16} color={theme.textSoft} />
+            <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Share & export</Text>
+            {shareExportMenuOpen ? (
+              <IconChevronDown size={15} color={theme.textMuted} />
+            ) : (
+              <IconChevronRight size={15} color={theme.textMuted} />
+            )}
+          </Pressable>
+          {shareExportMenuOpen && (
+            <View style={styles.sheetSubgroup}>
+              {!isViewer && (
+                <Pressable
+                  style={styles.sheetSubRow}
+                  onPress={() => closeActionsThen(() => void openShareSheet())}
+                >
+                  <IconShare size={15} color={theme.textSoft} />
+                  <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Share read-only link…</Text>
+                </Pressable>
+              )}
+              <Pressable
+                style={styles.sheetSubRow}
+                onPress={() => closeActionsThen(() => setExportOpen(true))}
+              >
+                <IconDownload size={15} color={theme.textSoft} />
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Export (MD / JSON / CSV)…</Text>
+              </Pressable>
+              <Pressable
+                style={styles.sheetSubRow}
+                onPress={() => {
+                  setActionsOpen(false);
+                  const cleanMd = stripAllEmbedMarkers(bodyDraft || "").trim();
+                  const payload = cleanMd
+                    ? /^#\s+/.test(cleanMd)
+                      ? cleanMd
+                      : `# ${titleDraft}\n\n${cleanMd}`
+                    : `# ${titleDraft}`;
+                  void Clipboard.setStringAsync(payload);
+                  void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                  onNotify?.("Copied Markdown to clipboard");
+                }}
+              >
+                <IconCopy size={15} color={theme.textSoft} />
+                <Text style={[styles.sheetRowTxt, { color: theme.text }]}>Copy Markdown</Text>
+              </Pressable>
+            </View>
           )}
 
           {!isViewer && (
@@ -7876,6 +8166,81 @@ const PageScreenInner = function PageScreen({
           )}
         </ScrollView>
       </BottomSheet>
+      )}
+
+      {/* Quick Location Picker Sheet (from instant quick-capture Location pill) */}
+      {quickLocationMounted && (
+        <BottomSheet
+          visible={quickLocationOpen}
+          onClose={() => setQuickLocationOpen(false)}
+          title="Move Note to Location"
+          maxHeightFraction={0.72}
+        >
+          <ScrollView contentContainerStyle={styles.sheetList} keyboardShouldPersistTaps="handled">
+            <Pressable
+              style={[
+                styles.sheetRow,
+                node.parent_id == null && { backgroundColor: theme.accentBg },
+              ]}
+              onPress={() => {
+                setQuickLocationOpen(false);
+                if (node.parent_id != null && onBulkMoveRows) {
+                  void Haptics.selectionAsync();
+                  void onBulkMoveRows([node.id], null);
+                }
+              }}
+            >
+              <IconFolder size={16} color={node.parent_id == null ? theme.accent : theme.textSoft} />
+              <Text
+                style={[
+                  styles.sheetRowTxt,
+                  { color: node.parent_id == null ? theme.accent : theme.text },
+                ]}
+              >
+                Top level (Workspace root)
+              </Text>
+              {node.parent_id == null && <IconCheck size={15} color={theme.accent} />}
+            </Pressable>
+            {allNodes
+              .filter(
+                (n) =>
+                  n.id !== node.id &&
+                  !isTrashedNode(n) &&
+                  !isTemplateNode(n) &&
+                  !isBackingList(n) &&
+                  !isCollectionRow(n),
+              )
+              .sort((a, b) => (a.title || "").localeCompare(b.title || ""))
+              .map((target) => {
+                const selected = node.parent_id === target.id;
+                return (
+                  <Pressable
+                    key={target.id}
+                    style={[styles.sheetRow, selected && { backgroundColor: theme.accentBg }]}
+                    onPress={() => {
+                      setQuickLocationOpen(false);
+                      if (!selected && onBulkMoveRows) {
+                        void Haptics.selectionAsync();
+                        void onBulkMoveRows([node.id], target.id);
+                      }
+                    }}
+                  >
+                    <IconFileText size={16} color={selected ? theme.accent : theme.textSoft} />
+                    <Text
+                      style={[
+                        styles.sheetRowTxt,
+                        { color: selected ? theme.accent : theme.text },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {target.title || "Untitled"}
+                    </Text>
+                    {selected && <IconCheck size={15} color={theme.accent} />}
+                  </Pressable>
+                );
+              })}
+          </ScrollView>
+        </BottomSheet>
       )}
 
       {/* Focused Rich Property Editor Bottom Sheet (Date, Rating, Progress, Currency, URL, Email, Phone, Relation) */}
@@ -8237,7 +8602,7 @@ const PageScreenInner = function PageScreen({
             onNotify?.("Replaced selection with AI output");
           }}
           onReplaceBody={(text) => {
-            applyBodyChange(text);
+            applyBodyChange(text, { immediate: true });
             onNotify?.("Replaced note with AI output");
           }}
           onOpenAiSettings={onOpenAiSettings}
@@ -9063,18 +9428,41 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     paddingHorizontal: 0,
   },
+  formatBarWrap: {
+    borderTopWidth: 1,
+  },
+  formatMoreTray: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingTop: 7,
+    paddingBottom: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
   formatBar: {
     flexDirection: "row",
     alignItems: "center",
-    borderTopWidth: 1,
     paddingHorizontal: 8,
-    paddingVertical: 6,
-    gap: 6,
+    paddingTop: 6,
+    gap: 5,
   },
   formatBarInner: {
     flexDirection: "row",
     alignItems: "center",
     gap: 5,
+  },
+  fmtPrimaryBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 3,
+    minWidth: 34,
+    height: 34,
+    paddingHorizontal: 8,
+    borderRadius: 7,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   fmtBtn: {
     flexDirection: "row",
@@ -9086,6 +9474,62 @@ const styles = StyleSheet.create({
     paddingHorizontal: 9,
     borderRadius: 7,
     borderWidth: StyleSheet.hairlineWidth,
+  },
+  viewSegRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+  },
+  viewSegBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    height: 36,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  sheetSubgroup: {
+    paddingLeft: 18,
+    gap: 1,
+    paddingBottom: 4,
+  },
+  sheetSubRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    minHeight: 40,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  quickCaptureBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: -2,
+    marginBottom: 2,
+  },
+  quickCapturePills: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  quickCapturePill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  quickCapturePillTxt: {
+    fontSize: 12,
+    fontWeight: "600",
   },
   fmtTxt: { fontSize: 12.5, fontWeight: "600" },
   fmtMono: { fontSize: 12.5, fontFamily: MONO_FONT_FAMILY, fontWeight: "700" },

@@ -117,7 +117,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
                 >
                   <span class="empty-tab-migrate-icon" aria-hidden="true">▤</span>
                   <span class="empty-tab-migrate-title">Import Notion Export</span>
-                  <span class="empty-tab-migrate-desc">Unzipped Markdown &amp; CSV databases</span>
+                  <span class="empty-tab-migrate-desc">Unzipped Markdown &amp; CSV collections</span>
                 </button>
               </Show>
               <Show when={props.onOpenMirrorSettings}>
@@ -251,7 +251,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             class="empty-tab-action"
             onClick={() => props.onNewPage()}
           >
-            <span class="empty-tab-action-label">New page or item</span>
+            <span class="empty-tab-action-label">New page</span>
             <span class="kbd">{hotkeyHint("newPage")}</span>
           </button>
           <Show when={props.onNewCollectionPage || props.onNewCanvasPage || props.onNewFromTemplate}>
@@ -293,7 +293,7 @@ export function EmptyTabView(props: EmptyTabViewProps) {
             class="empty-tab-action"
             onClick={() => props.onOpenQuickOpen()}
           >
-            <span class="empty-tab-action-label">Go to file</span>
+            <span class="empty-tab-action-label">Go to page</span>
             <span class="kbd">{hotkeyHint("quickOpen")}</span>
           </button>
           <Show when={props.onOpenDailyNote}>

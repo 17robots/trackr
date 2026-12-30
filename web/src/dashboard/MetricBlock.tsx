@@ -1,3 +1,4 @@
+import "../styles/05-dashboard-blocks.css";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { PageBlock, TrackrNode } from "../api";
 import { currentUser } from "../app/access";

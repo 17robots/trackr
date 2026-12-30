@@ -1,7 +1,8 @@
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import {
   formatDateRangeValue,
+  isBackingList,
   isTemplateNode,
   isTrashedNode,
   parseDateRange,
@@ -39,6 +40,7 @@ export interface RowContextMenuProps {
 
 export function RowContextMenu(props: RowContextMenuProps) {
   const [moveOpen, setMoveOpen] = createSignal(false);
+  const [moveQuery, setMoveQuery] = createSignal("");
   const [deferOpen, setDeferOpen] = createSignal(false);
 
   const deferDateField = () => {
@@ -74,11 +76,19 @@ export function RowContextMenu(props: RowContextMenuProps) {
   }
 
   // Any page in the sidebar tree can take the row.
-  const targets = () =>
+  const targets = createMemo(() =>
     props.poolNodes
-      .filter((x) => !isRow(x) && !isTemplateNode(x) && !isTrashedNode(x))
+      .filter((x) => !isRow(x) && !isTemplateNode(x) && !isTrashedNode(x) && !isBackingList(x))
       .filter((x) => x.id !== props.node.id && x.id !== props.node.parent_id)
-      .sort((a, b) => a.title.localeCompare(b.title));
+      .sort((a, b) => (a.title || "Untitled").localeCompare(b.title || "Untitled")),
+  );
+
+  const filteredTargets = createMemo(() => {
+    const q = moveQuery().trim().toLowerCase();
+    const all = targets();
+    if (!q) return all;
+    return all.filter((sp) => (sp.title || "Untitled").toLowerCase().includes(q));
+  });
 
   return (
     <Portal>
@@ -220,32 +230,70 @@ export function RowContextMenu(props: RowContextMenuProps) {
         <button
           type="button"
           class="popover-item"
-          onClick={() => setMoveOpen(!moveOpen())}
+          onClick={() => {
+            const next = !moveOpen();
+            setMoveOpen(next);
+            if (next) setMoveQuery("");
+          }}
         >
           <span>→</span>
           <span style="flex: 1">Move to page</span>
           <span class="muted">{moveOpen() ? "▾" : "▸"}</span>
         </button>
         <Show when={moveOpen()}>
-          <div class="row-move-list">
-            <For each={targets().slice(0, 12)}>
-              {(sp) => (
-                <button
-                  type="button"
-                  class="popover-item"
-                  style="padding-left: 22px"
-                  onClick={() => {
+          <div class="row-move-list" style="padding: 4px 6px 2px">
+            <input
+              type="text"
+              class="input compact"
+              style="width: 100%; margin: 2px 0 6px"
+              placeholder="Search destination page…"
+              aria-label="Search destination page"
+              value={moveQuery()}
+              ref={(el) => queueMicrotask(() => el.focus())}
+              onInput={(e) => setMoveQuery(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setMoveOpen(false);
+                } else if (e.key === "Enter") {
+                  const first = filteredTargets()[0];
+                  if (first) {
+                    e.preventDefault();
+                    e.stopPropagation();
                     const n = props.node;
                     props.onClose();
                     setMoveOpen(false);
-                    props.onMoveNode?.(n, sp.id);
-                  }}
-                >
-                  <span>{pageIcon(sp)}</span>
-                  <span class="popover-item-label">{sp.title}</span>
-                </button>
-              )}
-            </For>
+                    props.onMoveNode?.(n, first.id);
+                  }
+                }
+              }}
+            />
+            <div class="popover-list" style="max-height: 220px; overflow-y: auto">
+              <For each={filteredTargets()}>
+                {(sp) => (
+                  <button
+                    type="button"
+                    class="popover-item"
+                    style="padding-left: 16px"
+                    onClick={() => {
+                      const n = props.node;
+                      props.onClose();
+                      setMoveOpen(false);
+                      props.onMoveNode?.(n, sp.id);
+                    }}
+                  >
+                    <span>{pageIcon(sp)}</span>
+                    <span class="popover-item-label">{sp.title || "Untitled"}</span>
+                  </button>
+                )}
+              </For>
+              <Show when={filteredTargets().length === 0}>
+                <div class="muted" style="padding: 6px 8px; font-size: 11.5px">
+                  No matching pages
+                </div>
+              </Show>
+            </div>
           </div>
         </Show>
       </Show>

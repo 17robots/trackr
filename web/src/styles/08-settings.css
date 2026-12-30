@@ -3768,3 +3768,634 @@ pre.blueprint {
   border: 1px solid var(--border);
   background: var(--subtle-bg);
 }
+
+/* BlockSettingsModal tabs & interactive chip list inputs */
+.block-settings-tabs {
+  display: flex;
+  gap: 4px;
+  margin: -4px 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.block-settings-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  margin-bottom: -1px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 120ms ease, border-color 120ms ease;
+}
+
+.block-settings-tab:hover {
+  color: var(--text);
+}
+
+.block-settings-tab.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.block-tab-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.chip-input-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--input-bg, var(--bg));
+  cursor: text;
+  transition: border-color 120ms ease;
+}
+
+.chip-input-box:focus-within {
+  border-color: var(--accent);
+}
+
+.chip-input-box.disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.chip-input-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--subtle-bg);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.chip-input-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.chip-input-remove:hover {
+  color: var(--text);
+}
+
+.chip-input-field {
+  flex: 1;
+  min-width: 90px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 2px 2px;
+}
+
+/* ServerAccountsModal mode switcher & secondary hints */
+.accounts-mode-switch {
+  flex-shrink: 0;
+}
+
+.accounts-cli-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.accounts-cli-hint > summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.accounts-sso-disclosure {
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--subtle-bg);
+}
+
+/* SyncMirrorTab plain-language mode picker & advanced disclosures */
+.sync-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+@media (max-width: 640px) {
+  .sync-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.sync-mode-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--subtle-bg);
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.sync-mode-card:hover {
+  border-color: var(--border-strong, var(--accent-border));
+}
+
+.sync-mode-card.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.sync-mode-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  font-size: 12.5px;
+}
+
+.sync-mode-card-desc {
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.sync-advanced-disclosure {
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.sync-advanced-disclosure > summary {
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+  user-select: none;
+}
+
+.sync-advanced-section {
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--subtle-bg);
+}
+
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+}
+
+.theme-swatch {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--subtle-bg);
+  color: var(--text-soft);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.theme-swatch:hover {
+  background: var(--subtle-hover);
+  color: var(--text);
+}
+
+.theme-swatch.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.theme-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+/* Accounts window / Admin Portal: users, vaults, members & invites. */
+.accounts-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.admin-stats-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.admin-stat-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+.admin-stat-card:hover {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.admin-stat-num {
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.15;
+}
+
+.admin-stat-label {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.admin-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.admin-toolbar-row > .input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.admin-inline-create {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 220px;
+}
+
+.admin-inline-create .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.admin-vault-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 52vh;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.admin-vault-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--text) 2%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.admin-vault-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.admin-vault-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-vault-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.admin-vault-members-box {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.admin-vault-member-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.admin-vault-member-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+.accounts-signup-box {
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+}
+
+.accounts-invite-code {
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.accounts-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 4px 0 6px;
+}
+
+.accounts-created-key {
+  padding: 9px 11px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.accounts-key-value {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  word-break: break-all;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+}
+
+.accounts-table td {
+  vertical-align: middle;
+}
+
+.accounts-actions {
+  white-space: nowrap;
+  text-align: right;
+}
+
+.accounts-actions .vault-link + .vault-link {
+  margin-left: 10px;
+}
+
+.accounts-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 10px 0 6px;
+}
+
+.accounts-form .input {
+  flex: 1;
+  min-width: 120px;
+}
+
+.accounts-form select.input {
+  flex: 0 0 auto;
+  min-width: 0;
+}
+
+.accounts-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+
+.accounts-notice {
+  font-size: 12px;
+  margin-top: 6px;
+}
+
+/* --- ModelEditor Formula Function Reference Drawer --- */
+
+.formula-fn-ref {
+  margin-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--subtle-bg);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.formula-fn-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 5px;
+}
+
+.formula-fn-tab {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.formula-fn-tab:hover {
+  background: var(--subtle-hover);
+  color: var(--text);
+}
+
+.formula-fn-tab.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.formula-fn-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.formula-fn-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: background 90ms ease, border-color 90ms ease;
+}
+
+.formula-fn-item:hover {
+  background: var(--surface);
+  border-color: var(--border);
+}
+
+.formula-fn-sig {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.formula-fn-desc {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+@media (max-width: 780px) {
+  .admin-stats-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .accounts-table,
+  .accounts-table tbody,
+  .accounts-table tr,
+  .accounts-table td {
+    display: block;
+    width: 100%;
+    max-width: none !important;
+    white-space: normal !important;
+  }
+
+  .accounts-table thead {
+    display: none;
+  }
+
+  .accounts-table tr {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 10px;
+    margin-bottom: 8px;
+    background: color-mix(in srgb, var(--text) 2.5%, transparent);
+  }
+
+  .accounts-table td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 0 !important;
+    border: none !important;
+    text-align: right;
+  }
+
+  .accounts-table td[data-label]::before {
+    content: attr(data-label);
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 500;
+    text-align: left;
+  }
+
+  .accounts-table td.accounts-name {
+    font-size: 14.5px;
+    font-weight: 600;
+    padding-bottom: 6px !important;
+    border-bottom: 1px solid var(--border) !important;
+    margin-bottom: 4px;
+  }
+
+  .accounts-table td.accounts-actions {
+    justify-content: flex-end;
+    padding-top: 6px !important;
+    border-top: 1px solid var(--border) !important;
+    margin-top: 4px;
+  }
+
+  .theme-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .accounts-tabs {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+  }
+
+  .accounts-tabs > .btn {
+    flex-shrink: 0;
+  }
+}

@@ -419,9 +419,14 @@ describe("Image resize syntax, relative @date chips, and All Properties Explorer
     ]);
 
     const edits = planVaultPropertyRename(nodes, "status", "Status");
-    expect(edits.length).toBe(2);
+    expect(edits.length).toBe(1);
+    expect(edits[0].node.id).toBe(1);
     expect(edits[0].patch).toEqual({ status: "", Status: "Open" });
-    // Preserves existing target value when merging into a key that already has a value
-    expect(edits[1].patch).toEqual({ status: "" });
+
+    // Explicit overwrite mode updates colliding pages as well
+    const overwriteEdits = planVaultPropertyRename(nodes, "status", "Status", "overwrite");
+    expect(overwriteEdits.length).toBe(2);
+    expect(overwriteEdits[1].node.id).toBe(2);
+    expect(overwriteEdits[1].patch).toEqual({ status: "", Status: "Done" });
   });
 });

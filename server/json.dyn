@@ -179,10 +179,12 @@ pub fn encode_nodes_preloaded_with_omitted(
   json.object_begin(&w)
   json.key(&w, "nodes")
   json.array_begin(&w)
+  mi_cur: usize = 0
+  pi_cur: usize = 0
   for i in 0..nodes.len {
     n := nodes[i]
     inc := node_body_included(i, n, max_body_bytes, body_omitted)
-    core.write_node_preloaded_opts(&w, n, all_models, all_props, inc)
+    core.write_node_preloaded_cursor(&w, n, all_models, all_props, &mi_cur, &pi_cur, inc)
   }
   json.array_end(&w)
   json.object_end(&w)
@@ -282,10 +284,12 @@ pub fn encode_bootstrap_preloaded_with_forms_json(
 
   json.key(&w, "nodes")
   json.array_begin(&w)
+  mi_cur: usize = 0
+  pi_cur: usize = 0
   for i in 0..nodes.len {
     n := nodes[i]
     inc := node_body_included(i, n, max_body_bytes, body_omitted)
-    core.write_node_preloaded_opts(&w, n, all_models, all_props, inc)
+    core.write_node_preloaded_cursor(&w, n, all_models, all_props, &mi_cur, &pi_cur, inc)
   }
   json.array_end(&w)
 
@@ -384,10 +388,12 @@ pub fn encode_bootstrap_preloaded_with_omitted(
 
   json.key(&w, "nodes")
   json.array_begin(&w)
+  mi_cur: usize = 0
+  pi_cur: usize = 0
   for i in 0..nodes.len {
     n := nodes[i]
     inc := node_body_included(i, n, max_body_bytes, body_omitted)
-    core.write_node_preloaded_opts(&w, n, all_models, all_props, inc)
+    core.write_node_preloaded_cursor(&w, n, all_models, all_props, &mi_cur, &pi_cur, inc)
   }
   json.array_end(&w)
 

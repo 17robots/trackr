@@ -5,6 +5,7 @@ use "core/io"
 use "core/parse"
 use json "core/encoding/json"
 use "core/strings"
+use "core/sync/atomic"
 use "std/fs"
 use "std/net/http"
 use "std/net/http/evented"
@@ -961,8 +962,13 @@ fn automation_worker(app: *ServerApp) {
     http.pool_load_system_roots(&relay_pool.pool) catch {}
   }
   match_every: i64 = 0
+  idle_evict_secs: i64 = DefaultIdleEvictSeconds
   in tick_reg {
     match_every = match_tick_seconds()
+    idle_evict_secs = idle_evict_seconds()
+  }
+  if atomic.load_u64(&app.last_used_at, atomic.Acquire) == 0 {
+    touch_app_activity(app)
   }
   mirrors: [32]MirrorSlot
   for {
@@ -977,6 +983,54 @@ fn automation_worker(app: *ServerApp) {
       ok = step_app_automations(app, mirrors[..], &relay_pool, ticks, match_every, now)
     }
     if !ok { return }
+    last_used := #cast(i64, atomic.load_u64(&app.last_used_at, atomic.Acquire))
+    idle_for := now - last_used
+    if idle_for >= 2 && reader_pool_count(app) > InitialReadEngines {
+      shrink_burst_readers(app)
+      reclaim_stale_async_result_slots()
+    }
+    if ticks > 0 && ticks % 300 == 0 && idle_for >= 300 {
+      sync.lock(&app.lock)
+      stopping := app.auto_stop
+      sync.unlock(&app.lock)
+      if !stopping {
+        _ = core.evict_idle_embedding_caches(core.EmbeddingCacheIdleTtlSeconds)
+        sq.checkout(&app.db_gate)
+        in tick_reg {
+          if app.engine != nil {
+            core.shrink_memory(app.engine)
+          }
+        }
+        sq.checkin(&app.db_gate)
+        rcount := reader_pool_count(app)
+        for ri in 0..rcount {
+          rslot := &app.readers[ri]
+          sq.checkout(&rslot.gate)
+          in tick_reg {
+            if rslot.engine != nil {
+              core.shrink_memory(rslot.engine)
+            }
+          }
+          sq.checkin(&rslot.gate)
+        }
+      }
+    }
+    if idle_for >= idle_evict_secs && reader_pool_count(app) > 0 && app.engine != nil && !has_active_vault_clients(app.engine.boot_nonce) {
+      sync.lock(&app.lock)
+      stopping := app.auto_stop
+      busy := app.auto_busy || app.slow_busy
+      sync.unlock(&app.lock)
+      if !stopping && !busy {
+        sq.checkout(&app.db_gate)
+        in tick_reg {
+          if app.engine != nil {
+            core.shrink_memory(app.engine)
+          }
+        }
+        sq.checkin(&app.db_gate)
+        evict_idle_reader_pool(app)
+      }
+    }
     ticks += 1
     time.sleep(time.Second)
   }

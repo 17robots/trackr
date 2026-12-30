@@ -1,6 +1,7 @@
 // Everything App draws over the workspace: the peek card, the modals and
 // dialogs, the vim ex line, the toast, and the drop dock shown while dragging.
 
+import "./styles/07-modals.css";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import type { PageTemplate, PropValue, TrackrNode } from "./api";
 import { exLine } from "./app/keyboard";

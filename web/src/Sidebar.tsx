@@ -7,7 +7,7 @@ import {
 } from "./api";
 import { IconChevron, IconChevronsUpDown, IconPlus, IconTrash } from "./Icons";
 import { hotkeyHint } from "./hotkeys";
-import { extractDocumentHeadings, stripInlineColorMarkup } from "./markdownHelpers";
+import { extractDocumentHeadings, stripInlineColorMarkup } from "./markdownLeaf";
 import type { AccountsTab } from "./modals/ServerAccountsModal";
 
 const VaultSwitcherPopover = lazy(() => import("./modals/VaultSwitcherPopover"), {
@@ -326,9 +326,70 @@ export function Sidebar(props: SidebarProps) {
     );
   }
 
-  function deleteBookmarkFolder(folderId: string) {
+  async function deleteBookmarkFolder(folderId: string) {
+    const folder = bookmarkFolders().find((f) => f.id === folderId);
+    if (!folder) return;
+    if (folder.items.length > 0 && props.askConfirm) {
+      const count = folder.items.length;
+      const ok = await props.askConfirm({
+        title: `Delete folder "${folder.name}"?`,
+        message: `This bookmark folder contains ${count} ${count === 1 ? "bookmark" : "bookmarks"}. Delete the folder and all of its bookmarks?`,
+        confirmLabel: "Delete folder",
+        danger: true,
+      });
+      if (!ok) return;
+    }
     commitFolders(bookmarkFolders().filter((f) => f.id !== folderId));
   }
+
+  async function confirmDeleteSavedLayout(ws: SavedWorkspaceLayout) {
+    if (props.askConfirm) {
+      const ok = await props.askConfirm({
+        title: `Delete saved layout "${ws.name}"?`,
+        message: `Remove "${ws.name}" (${ws.tabs.length} ${ws.tabs.length === 1 ? "tab" : "tabs"}) from Saved Layouts?`,
+        confirmLabel: "Delete layout",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    props.onDeleteWorkspaceLayout?.(ws.id);
+  }
+
+  const rootNonSearchBookmarks = createMemo(() =>
+    rootBookmarks().filter((it) => it.kind !== "search"),
+  );
+
+  // Merge Saved Searches with any legacy root search bookmarks into 1 consistent Sidebar section.
+  const unifiedSavedSearches = createMemo(() => {
+    const out: Array<{
+      key: string;
+      label: string;
+      query: string;
+      savedSearchId?: string;
+      bookmarkId?: string;
+    }> = [];
+    const byQuery = new Map<string, number>();
+    for (const sv of props.savedSearches ?? []) {
+      const q = sv.query.trim();
+      if (!q) continue;
+      const low = q.toLowerCase();
+      byQuery.set(low, out.length);
+      out.push({ key: `sv:${sv.id}`, label: sv.label || q, query: q, savedSearchId: sv.id });
+    }
+    for (const bm of rootBookmarks()) {
+      if (bm.kind !== "search" || !bm.query?.trim()) continue;
+      const q = bm.query.trim();
+      const low = q.toLowerCase();
+      const existingIdx = byQuery.get(low);
+      if (existingIdx !== undefined) {
+        out[existingIdx] = { ...out[existingIdx], bookmarkId: bm.id };
+      } else {
+        byQuery.set(low, out.length);
+        out.push({ key: `bm:${bm.id}`, label: bm.label || q, query: q, bookmarkId: bm.id });
+      }
+    }
+    return out;
+  });
 
   const currentActiveNode = createMemo(() =>
     props.currentPageId ? nodesById().get(props.currentPageId) ?? null : null,
@@ -1035,7 +1096,7 @@ export function Sidebar(props: SidebarProps) {
       if (item.kind === "block") {
         return item.label || (item.subpath ?? "").replace(/^#/, "") || targetNode()?.title || "Block";
       }
-      return item.label || targetNode()?.title || "Note";
+      return item.label || targetNode()?.title || "Page";
     };
     const subHint = () =>
       (item.kind === "heading" || item.kind === "block") && targetNode()
@@ -1168,8 +1229,8 @@ export function Sidebar(props: SidebarProps) {
       </div>
 
       <div class="sidebar-scroll" ref={(el) => setSidebarScrollEl(el)}>
-        {/* Bookmarks / Favorites + Bookmark Folders (Notes, Headings, Blocks, Searches) */}
-        <Show when={!filterTerm() && (pinnedNodes().length > 0 || bookmarkFolders().length > 0 || rootBookmarks().length > 0 || addingFolder() || addBookmarkTarget() !== null)}>
+        {/* Bookmarks / Favorites + Bookmark Folders (Pages, Headings, Blocks) */}
+        <Show when={!filterTerm() && (pinnedNodes().length > 0 || bookmarkFolders().length > 0 || rootNonSearchBookmarks().length > 0 || addingFolder() || addBookmarkTarget() !== null)}>
           <div class="sidebar-section">
             <div class="sidebar-heading sidebar-heading-row">
               <span>Bookmarks</span>
@@ -1177,7 +1238,7 @@ export function Sidebar(props: SidebarProps) {
                 <button
                   type="button"
                   class="sidebar-mini-btn"
-                  title="Bookmark a heading, block, note, or search"
+                  title="Bookmark a heading, block, or page"
                   onClick={() => {
                     if (addBookmarkTarget() === "root") {
                       setAddBookmarkTarget(null);
@@ -1310,7 +1371,7 @@ export function Sidebar(props: SidebarProps) {
                         <button
                           type="button"
                           class="tree-action"
-                          title="Add note, heading, block, or search to folder"
+                          title="Add page, heading, block, or search to folder"
                           onClick={(e) => {
                             e.stopPropagation();
                             if (addBookmarkTarget() === folder.id) {
@@ -1342,7 +1403,7 @@ export function Sidebar(props: SidebarProps) {
                           title="Delete folder"
                           onClick={(e) => {
                             e.stopPropagation();
-                            deleteBookmarkFolder(folder.id);
+                            void deleteBookmarkFolder(folder.id);
                           }}
                         >
                           ×
@@ -1373,7 +1434,7 @@ export function Sidebar(props: SidebarProps) {
                 );
               }}
             </For>
-            <For each={rootBookmarks()}>
+            <For each={rootNonSearchBookmarks()}>
               {(item) =>
                 renderTypedBookmarkRow(item, null, () => removeRootBookmarkItem(item.id))
               }
@@ -1448,17 +1509,18 @@ export function Sidebar(props: SidebarProps) {
           </div>
         </Show>
 
-        {/* Saved Workspaces (layout snapshots — shown once at least one is saved) */}
-        <Show when={!filterTerm() && props.onSaveWorkspaceLayout && (props.savedWorkspaces?.length ?? 0) > 0}>
+        {/* Saved Layouts (tab & split layout snapshots — header always reachable even when empty) */}
+        <Show when={!filterTerm() && props.onSaveWorkspaceLayout}>
           <div class="sidebar-section">
             <div class="sidebar-heading sidebar-heading-row">
               <button
                 type="button"
                 class="sidebar-heading-btn"
                 style="padding: 0; margin: 0; flex: 1; text-align: left"
+                aria-expanded={workspacesOpen() ? "true" : "false"}
                 onClick={() => setWorkspacesOpen((v) => !v)}
               >
-                <span>{workspacesOpen() ? "▾ Workspaces" : "▸ Workspaces"}</span>
+                <span>{workspacesOpen() ? "▾ Saved Layouts" : "▸ Saved Layouts"}</span>
                 <Show when={(props.savedWorkspaces?.length ?? 0) > 0}>
                   <span class="muted" style="margin-left: 5px; font-size: 10.5px">
                     ({props.savedWorkspaces!.length})
@@ -1493,7 +1555,7 @@ export function Sidebar(props: SidebarProps) {
                   <input
                     type="text"
                     class="input"
-                    placeholder="Workspace name…"
+                    placeholder="Layout name…"
                     value={wsDraft()}
                     onInput={(e) => setWsDraft(e.currentTarget.value)}
                   />
@@ -1508,7 +1570,7 @@ export function Sidebar(props: SidebarProps) {
                     class="tree-item"
                     role="button"
                     tabindex={0}
-                    title={`Load workspace "${ws.name}" (${ws.tabs.length} tabs)`}
+                    title={`Load layout "${ws.name}" (${ws.tabs.length} ${ws.tabs.length === 1 ? "tab" : "tabs"})`}
                     onClick={() => props.onLoadWorkspaceLayout?.(ws)}
                   >
                     <span class="tree-icon">
@@ -1520,10 +1582,10 @@ export function Sidebar(props: SidebarProps) {
                       <button
                         type="button"
                         class="tree-action danger-hover"
-                        title={`Delete workspace "${ws.name}"`}
+                        title={`Delete saved layout "${ws.name}"`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          props.onDeleteWorkspaceLayout?.(ws.id);
+                          void confirmDeleteSavedLayout(ws);
                         }}
                       >
                         ×
@@ -1533,19 +1595,28 @@ export function Sidebar(props: SidebarProps) {
                 )}
               </For>
               <Show when={(props.savedWorkspaces?.length ?? 0) === 0 && !savingWs()}>
-                <div class="bookmark-folder-empty">Save open tabs & splits as reusable layouts</div>
+                <div class="bookmark-folder-empty" style="display: flex; flex-direction: column; gap: 6px; align-items: flex-start">
+                  <span>Save open tabs &amp; splits as reusable layouts.</span>
+                  <button
+                    type="button"
+                    class="sidebar-mini-btn"
+                    onClick={() => setSavingWs(true)}
+                  >
+                    + Save current layout
+                  </button>
+                </div>
               </Show>
             </Show>
           </div>
         </Show>
 
-        {/* Saved Searches / Smart Views */}
-        <Show when={!filterTerm() && (props.savedSearches?.length ?? 0) > 0}>
+        {/* Saved Searches (unified section covering saved searches & legacy search bookmarks) */}
+        <Show when={!filterTerm() && unifiedSavedSearches().length > 0}>
           <div class="sidebar-section">
             <div class="sidebar-heading">
               <span>⌕ Saved Searches</span>
             </div>
-            <For each={props.savedSearches}>
+            <For each={unifiedSavedSearches()}>
               {(sv) => (
                 <div
                   class="tree-item"
@@ -1559,15 +1630,16 @@ export function Sidebar(props: SidebarProps) {
                   </span>
                   <span class="tree-label">{sv.label}</span>
                   <span class="tree-actions">
-                    <Show when={canEdit()}>
+                    <Show when={canEdit() || sv.bookmarkId}>
                       <button
                         type="button"
-                        class="tree-action edit-only"
+                        class="tree-action"
                         title="Remove saved search"
                         aria-label={`Remove saved search ${sv.label}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          props.onRemoveSavedSearch?.(sv.id);
+                          if (sv.savedSearchId) props.onRemoveSavedSearch?.(sv.savedSearchId);
+                          if (sv.bookmarkId) removeRootBookmarkItem(sv.bookmarkId);
                         }}
                       >
                         ×

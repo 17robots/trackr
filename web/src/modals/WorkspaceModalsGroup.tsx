@@ -184,6 +184,7 @@ export function WorkspaceModalsGroup() {
     stepTopLevelPage,
     savedSearches,
     saveSearch,
+    removeSavedSearch,
     setRawNodes,
     setAllBlocks,
     trashOpen,
@@ -217,6 +218,11 @@ export function WorkspaceModalsGroup() {
               initialTab={globalSearchInitialTab()}
               savedQueries={savedSearches().map((s) => s.query)}
               onSaveSearch={(q) => saveSearch(q)}
+              onRemoveSavedSearch={(q) => {
+                const low = q.trim().toLowerCase();
+                const hit = savedSearches().find((s) => s.query.trim().toLowerCase() === low);
+                if (hit) removeSavedSearch(hit.id);
+              }}
               onUpdateBody={(node, nextBody) => handleQuickBodyChange(node, nextBody)}
               onUpdateProps={(node, patch) => handleQuickPropsChange(node, patch)}
               onRunHistoryGroup={runHistoryGroup}

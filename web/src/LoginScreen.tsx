@@ -6,6 +6,7 @@
 // - "setup": such a server with no accounts yet takes the setup code it printed
 //   and the admin's username and password.
 
+import "./styles/02-login-screen.css";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import {
   oauthStartUrl,

@@ -5,18 +5,12 @@ import { parseBody, stripAllEmbedMarkers } from "../docEmbeds";
 import { extractBlockById, extractHeadingSection, parseWikilinkRef } from "../markdownHelpers";
 import { isCanvasPageNode, isCollectionPage, pageIcon, pageViewOf, VIEW_LABELS } from "../pageView";
 
-export const SAVE_TRANSCLUDED_NODE_EVENT = "trackr:save-transcluded-node";
-export const HYDRATE_TRANSCLUDED_NODE_EVENT = "trackr:hydrate-transcluded-node";
-
-export interface SaveTranscludedNodeDetail {
-  node: TrackrNode;
-  nextBody: string;
-}
-
-export interface HydrateTranscludedNodeDetail {
-  nodeId: number;
-  workspaceId: number;
-}
+export {
+  HYDRATE_TRANSCLUDED_NODE_EVENT,
+  SAVE_TRANSCLUDED_NODE_EVENT,
+  type HydrateTranscludedNodeDetail,
+  type SaveTranscludedNodeDetail,
+} from "./transclusionEvents";
 
 const HTML_BLOCK_MARKER_RE = /^\s*<!--\s*block:[\s\S]*?-->\s*$/i;
 
