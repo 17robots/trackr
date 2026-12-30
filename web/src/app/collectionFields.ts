@@ -26,6 +26,7 @@ import {
 import { removeFieldFromViews, renameFieldInViews } from "../collection/collectionHelpers";
 import { PAGE_TILE } from "../pageTile";
 import { isCollectionPage } from "../pageView";
+import type { HistoryEntry } from "./modalState";
 import type { NodesUpdate } from "./workspaceHelpers";
 
 export interface LinkedDatabaseSelection {
@@ -115,6 +116,14 @@ export interface CollectionFieldDeps {
   setNodes: (next: NodesUpdate) => void;
   client: () => TrackrClient;
   showToast: (msg: string, canUndo?: boolean) => void;
+  askConfirm?: (opts: {
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    danger?: boolean;
+  }) => Promise<boolean>;
+  pushHistory?: (entry: HistoryEntry) => void;
+  runHistoryGroup?: <T>(label: string, fn: () => Promise<T>) => Promise<T>;
   deletePages?: (nodeIds: number[], label: string, toast: string) => Promise<boolean>;
   updateNodeClearProps?: (
     wsId: number,
@@ -127,6 +136,7 @@ export interface CollectionFieldDeps {
 export function createCollectionFieldActions(deps: CollectionFieldDeps) {
   const {
     allBlocks, formsByModel, commitBlock, workspace, nodes, setNodes, client, showToast,
+    askConfirm, pushHistory, runHistoryGroup,
     deletePages, updateNodeClearProps,
   } = deps;
 
@@ -239,11 +249,11 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     sourceFieldName: string,
     reverseBlockId: number,
     reverseFieldName: string,
-  ) {
+  ): Promise<{ prev: PageBlock; next: PageBlock } | null> {
     const targetBlk = allBlocks().find(
       (blk) => blk.kind === "collection" && blk.id === reverseBlockId && blk.id !== sourceBlockId,
     );
-    if (!targetBlk) return;
+    if (!targetBlk) return null;
     const tCfg = parseFlatDcf(targetBlk.config_dcf);
     const tFields = parseCollectionFields(tCfg);
     const targetLow = reverseFieldName.trim().toLowerCase();
@@ -262,9 +272,11 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
       delete cleaned.reverseBlockId;
       return cleaned;
     });
-    if (!changed) return;
+    if (!changed) return null;
     tCfg.fields_json = JSON.stringify(nextTFields);
-    await commitBlock({ ...targetBlk, config_dcf: encodeFlatDcf(tCfg) }, false);
+    const nextTargetBlk: PageBlock = { ...targetBlk, config_dcf: encodeFlatDcf(tCfg) };
+    await commitBlock(nextTargetBlk, false);
+    return { prev: { ...targetBlk }, next: nextTargetBlk };
   }
 
   async function updateReciprocalPointer(
@@ -568,74 +580,161 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
     if (!ws || !fieldName) return;
     if (fieldName === "page" || fieldName === "collection" || fieldName === "view") return;
     const fresh = allBlocks().find((x) => x.id === b.id) ?? b;
-    const cfg = parseFlatDcf(fresh.config_dcf);
-    let blockChanged = false;
-    const existingSpecs = parseCollectionFields(cfg);
-    const deletedSpec = existingSpecs.find((f) => f.name === fieldName);
-    const prevSourceId = selectSourceCollectionIdOf(deletedSpec);
-    if (deletedSpec) {
-      const remainingSpecs = existingSpecs.filter((f) => f.name !== fieldName);
-      if (remainingSpecs.length > 0) cfg.fields_json = JSON.stringify(remainingSpecs);
-      else delete cfg.fields_json;
-      blockChanged = true;
-    }
-    const existing = (cfg.extra_fields || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (existing.includes(fieldName)) {
-      const remainingExtra = existing.filter((f) => f !== fieldName);
-      if (remainingExtra.length > 0) cfg.extra_fields = remainingExtra.join(", ");
-      else delete cfg.extra_fields;
-      blockChanged = true;
-    }
-    // Clean any view references to the deleted property (columns, sorts, groups, filters, dates, charts)
-    if (migrateViews(cfg, (views) => removeFieldFromViews(views, fieldName))) blockChanged = true;
-    const updatedBlock: PageBlock = blockChanged
-      ? { ...fresh, config_dcf: encodeFlatDcf(cfg) }
-      : fresh;
-    if (blockChanged) {
-      await commitBlock(updatedBlock, false);
-    }
-    if (
-      deletedSpec?.type === "relation" &&
-      deletedSpec.twoWay &&
-      deletedSpec.reverseBlockId &&
-      deletedSpec.reverseField?.trim()
-    ) {
-      await cleanupReciprocalRelation(
-        fresh.id,
-        deletedSpec.name,
-        deletedSpec.reverseBlockId,
-        deletedSpec.reverseField,
-      );
-    }
     const affected = resolveCollectionNodes(fresh, nodes(), allBlocks()).filter(
       (n) => n.props[fieldName] !== undefined && n.props[fieldName] !== "",
     );
-    if (affected.length > 0) {
-      const affectedIds = new Set(affected.map((n) => n.id));
-      setNodes(
-        (prev) => prev.map((n) => {
-          if (!affectedIds.has(n.id)) return n;
-          const nextProps = { ...n.props };
-          delete nextProps[fieldName];
-          return { ...n, props: nextProps };
-        }),
-      );
-      await Promise.all(
-        affected.map((n) => client().updateNode(ws.id, n.id, { props: { [fieldName]: "" } })),
-      );
+
+    if (askConfirm) {
+      const count = affected.length;
+      const impact =
+        count === 0
+          ? "No rows currently have a value for this property. It will be removed from all views."
+          : `This will clear "${fieldName}" on ${count} ${count === 1 ? "row" : "rows"} and remove the column from all views.`;
+      const ok = await askConfirm({
+        title: `Delete property "${fieldName}"?`,
+        message: `${impact}${pushHistory ? " You can undo this right after deleting." : ""}`,
+        confirmLabel: count > 0 ? `Delete (${count} ${count === 1 ? "row" : "rows"})` : "Delete property",
+        danger: true,
+      });
+      if (!ok) return;
     }
-    const detachedOutcome = prevSourceId
-      ? await reconcileDetachedBackingList(
-          prevSourceId,
-          updatedBlock,
-          `Deleted property "${fieldName}"`,
-        )
-      : "none";
+
+    const executeDelete = async () => {
+      const prevBlockSnapshot: PageBlock = { ...fresh };
+      const cfg = parseFlatDcf(fresh.config_dcf);
+      let blockChanged = false;
+      const existingSpecs = parseCollectionFields(cfg);
+      const deletedSpec = existingSpecs.find((f) => f.name === fieldName);
+      const prevSourceId = selectSourceCollectionIdOf(deletedSpec);
+      if (deletedSpec) {
+        const remainingSpecs = existingSpecs.filter((f) => f.name !== fieldName);
+        if (remainingSpecs.length > 0) cfg.fields_json = JSON.stringify(remainingSpecs);
+        else delete cfg.fields_json;
+        blockChanged = true;
+      }
+      const existing = (cfg.extra_fields || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (existing.includes(fieldName)) {
+        const remainingExtra = existing.filter((f) => f !== fieldName);
+        if (remainingExtra.length > 0) cfg.extra_fields = remainingExtra.join(", ");
+        else delete cfg.extra_fields;
+        blockChanged = true;
+      }
+      // Clean any view references to the deleted property (columns, sorts, groups, filters, dates, charts)
+      if (migrateViews(cfg, (views) => removeFieldFromViews(views, fieldName))) blockChanged = true;
+      const updatedBlock: PageBlock = blockChanged
+        ? { ...fresh, config_dcf: encodeFlatDcf(cfg) }
+        : fresh;
+      if (blockChanged) {
+        await commitBlock(updatedBlock, false);
+      }
+      let reciprocalChange: { prev: PageBlock; next: PageBlock } | null = null;
+      if (
+        deletedSpec?.type === "relation" &&
+        deletedSpec.twoWay &&
+        deletedSpec.reverseBlockId &&
+        deletedSpec.reverseField?.trim()
+      ) {
+        reciprocalChange = await cleanupReciprocalRelation(
+          fresh.id,
+          deletedSpec.name,
+          deletedSpec.reverseBlockId,
+          deletedSpec.reverseField,
+        );
+      }
+
+      const savedValues: { id: number; value: PropValue }[] = affected.map((n) => ({
+        id: n.id,
+        value: n.props[fieldName],
+      }));
+      if (savedValues.length > 0) {
+        const affectedIds = new Set(savedValues.map((s) => s.id));
+        setNodes(
+          (prev) => prev.map((n) => {
+            if (!affectedIds.has(n.id)) return n;
+            const nextProps = { ...n.props };
+            delete nextProps[fieldName];
+            return { ...n, props: nextProps };
+          }),
+        );
+        await Promise.all(
+          savedValues.map((s) => client().updateNode(ws.id, s.id, { props: { [fieldName]: "" } })),
+        );
+      }
+
+      if (pushHistory && (blockChanged || reciprocalChange !== null || savedValues.length > 0)) {
+        const wsId = ws.id;
+        pushHistory({
+          label: `Delete property "${fieldName}"`,
+          undo: async () => {
+            if (blockChanged) {
+              await commitBlock(prevBlockSnapshot, false);
+            }
+            if (reciprocalChange) {
+              await commitBlock(reciprocalChange.prev, false);
+            }
+            if (savedValues.length > 0) {
+              const valueById = new Map(savedValues.map((s) => [s.id, s.value]));
+              setNodes(
+                (prev) => prev.map((n) => {
+                  const val = valueById.get(n.id);
+                  if (val === undefined) return n;
+                  return { ...n, props: { ...n.props, [fieldName]: val } };
+                }),
+              );
+              await Promise.all(
+                savedValues.map((s) =>
+                  client().updateNode(wsId, s.id, { props: { [fieldName]: s.value } }),
+                ),
+              );
+            }
+          },
+          redo: async () => {
+            if (blockChanged) {
+              await commitBlock(updatedBlock, false);
+            }
+            if (reciprocalChange) {
+              await commitBlock(reciprocalChange.next, false);
+            }
+            if (savedValues.length > 0) {
+              const affectedIds = new Set(savedValues.map((s) => s.id));
+              setNodes(
+                (prev) => prev.map((n) => {
+                  if (!affectedIds.has(n.id)) return n;
+                  const nextProps = { ...n.props };
+                  delete nextProps[fieldName];
+                  return { ...n, props: nextProps };
+                }),
+              );
+              await Promise.all(
+                savedValues.map((s) =>
+                  client().updateNode(wsId, s.id, { props: { [fieldName]: "" } }),
+                ),
+              );
+            }
+          },
+        });
+      }
+
+      const detachedOutcome = prevSourceId
+        ? await reconcileDetachedBackingList(
+            prevSourceId,
+            updatedBlock,
+            `Deleted property "${fieldName}"`,
+          )
+        : "none";
+      return { detachedOutcome, count: savedValues.length };
+    };
+
+    const { detachedOutcome, count } = runHistoryGroup
+      ? await runHistoryGroup(`Delete property "${fieldName}"`, executeDelete)
+      : await executeDelete();
+
     if (detachedOutcome === "none") {
-      showToast(`Deleted property "${fieldName}"`);
+      const rowSuffix = count > 0 ? ` (${count} ${count === 1 ? "row" : "rows"})` : "";
+      showToast(`Deleted property "${fieldName}"${rowSuffix}`, Boolean(pushHistory));
     }
   }
 

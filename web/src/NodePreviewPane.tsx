@@ -1,3 +1,4 @@
+import "./styles/04-hover-preview.css";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { isInternalPropKey, type TrackrNode } from "./api";
 import { isNodeBodyOmitted, resolveNodeBody } from "./app/nodeBodyStore";

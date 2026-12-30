@@ -1,0 +1,7 @@
+#raw
+#target(kernel: darwin)
+// macOS allocator tuning stub (Darwin libmalloc manages magazines automatically).
+
+pub fn init_heap_tuning() {}
+
+pub fn trim_process_heap() {}

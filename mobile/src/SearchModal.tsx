@@ -11,7 +11,7 @@ import {
 } from "react-native";
 import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
-import { resolveEffectiveNodeBody } from "./nodeBodyStore";
+import { getNodeBodyStoreVersion, resolveEffectiveNodeBody } from "./nodeBodyStore";
 import {
   IconCheckSquare,
   IconChevronDown,
@@ -136,7 +136,28 @@ export interface SearchResultGroup {
   semanticExcerpt?: string;
 }
 
-function tokenizeSearchInput(raw: string): string[] {
+/** Converts raw JS RegExp SyntaxError messages into clean plain-English feedback. */
+export function formatFriendlyRegexError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  if (/unterminated character class|missing \]|missing terminating \]|character class/i.test(raw)) {
+    return "Unclosed bracket '[' in regex pattern.";
+  }
+  if (/unterminated group|missing \)|missing terminating \)|unmatched '\)'/i.test(raw)) {
+    return "Unmatched parentheses in regex pattern.";
+  }
+  if (/nothing to repeat|invalid quantifier|lone quantifier/i.test(raw)) {
+    return "Invalid quantifier (*, +, or ?) in regex pattern.";
+  }
+  if (/\\ at end of pattern|trailing \\/i.test(raw)) {
+    return "Incomplete escape '\\' at end of regex pattern.";
+  }
+  if (/range out of order/i.test(raw)) {
+    return "Character range is out of order in regex pattern.";
+  }
+  return "Invalid regex pattern — check special characters or turn off Regex mode.";
+}
+
+function tokenizeSearchInput(raw: string, allowRegexLiterals: boolean): string[] {
   const tokens: string[] = [];
   let i = 0;
   const len = raw.length;
@@ -146,8 +167,8 @@ function tokenizeSearchInput(raw: string): string[] {
     if (i >= len) break;
 
     let tok = "";
-    // Regex literal: /pattern/flags or -/pattern/flags
-    if (raw[i] === "/" || (raw[i] === "-" && raw[i + 1] === "/")) {
+    // Regex literal: /pattern/flags or -/pattern/flags (only when Regex parsing is enabled)
+    if (allowRegexLiterals && (raw[i] === "/" || (raw[i] === "-" && raw[i + 1] === "/"))) {
       const start = i;
       if (raw[i] === "-") i += 1;
       i += 1; // opening /
@@ -207,7 +228,19 @@ function unquote(s: string): string {
   return t;
 }
 
-export function parseSearchQuery(rawInput: string): ParsedSearchQuery {
+export interface ParseSearchQueryOptions {
+  /** When false, slashes are matched as plain literal text and never parsed as regex. */
+  regexEnabled?: boolean;
+  /** When true (with regexEnabled), plain terms without /.../ are also compiled as regex patterns. */
+  rawPatternAsRegex?: boolean;
+}
+
+export function parseSearchQuery(
+  rawInput: string,
+  options?: ParseSearchQueryOptions,
+): ParsedSearchQuery {
+  const regexEnabled = options?.regexEnabled ?? true;
+  const rawPatternAsRegex = Boolean(regexEnabled && options?.rawPatternAsRegex);
   const raw = rawInput.trim();
   const empty: ParsedSearchQuery = {
     modelFilters: [],
@@ -239,27 +272,29 @@ export function parseSearchQuery(rawInput: string): ParsedSearchQuery {
   const negatedTerms: string[] = [];
   let hasOperators = false;
 
-  const tokens = tokenizeSearchInput(raw);
+  const tokens = tokenizeSearchInput(raw, regexEnabled);
   for (const rawTok of tokens) {
     if (!rawTok) continue;
     const negated = rawTok.startsWith("-") && rawTok.length > 1;
     const tok = negated ? rawTok.slice(1) : rawTok;
     const lower = tok.toLowerCase();
 
-    // Regex literal: /pattern/flags
-    const regexMatch = /^\/(.+)\/([gimsuy]*)$/.exec(tok);
-    if (regexMatch) {
-      hasOperators = true;
-      const source = regexMatch[1];
-      const flags = regexMatch[2] || "i";
-      try {
-        // Validate regex compilation up-front
-        new RegExp(source, flags.replace(/g/g, ""));
-        regexFilters.push({ source, flags: flags.replace(/g/g, ""), negated });
-      } catch (err) {
-        regexError = err instanceof Error ? err.message : "Invalid regex";
+    // Regex literal: /pattern/flags (only when regexEnabled)
+    if (regexEnabled) {
+      const regexMatch = /^\/(.+)\/([gimsuy]*)$/.exec(tok);
+      if (regexMatch) {
+        hasOperators = true;
+        const source = regexMatch[1];
+        const flags = regexMatch[2] || "i";
+        try {
+          // Validate regex compilation up-front
+          new RegExp(source, flags.replace(/g/g, ""));
+          regexFilters.push({ source, flags: flags.replace(/g/g, ""), negated });
+        } catch (err) {
+          regexError = formatFriendlyRegexError(err);
+        }
+        continue;
       }
-      continue;
     }
 
     // model:Name
@@ -320,6 +355,16 @@ export function parseSearchQuery(rawInput: string): ParsedSearchQuery {
 
     const cleaned = unquote(tok);
     if (!cleaned) continue;
+    if (rawPatternAsRegex) {
+      hasOperators = true;
+      try {
+        new RegExp(cleaned, "i");
+        regexFilters.push({ source: cleaned, flags: "i", negated });
+      } catch (err) {
+        regexError = formatFriendlyRegexError(err);
+      }
+      continue;
+    }
     if (negated) {
       hasOperators = true;
       negatedTerms.push(cleaned.toLowerCase());
@@ -418,11 +463,470 @@ function trimLineAroundMatch(
   };
 }
 
-function nodeHasTag(node: TrackrNode, tagLower: string): boolean {
-  const bodyLow = resolveEffectiveNodeBody(node).toLowerCase();
-  if (bodyLow.includes(`#${tagLower}`)) return true;
-  const tagsProp = String(node.props?.tags ?? node.props?.Tags ?? "").toLowerCase();
-  return tagsProp.includes(tagLower);
+export const MOBILE_BODY_LOW_CACHE_MAX_CHARS = 4_000_000;
+export const MOBILE_BODY_LOW_CACHE_MAX_ENTRIES = 2_000;
+const MOBILE_BODY_LOW_SINGLE_MAX_CHARS = 256 * 1024;
+const mobileBodyLowCache = new Map<string, string>();
+let mobileBodyLowCacheChars = 0;
+
+/** Clears cached lowercased page bodies (called on server/vault/workspace switch and in tests). */
+export function clearMobileBodyLowCache(): void {
+  mobileBodyLowCache.clear();
+  mobileBodyLowCacheChars = 0;
+}
+
+/** Returns current bounded bodyLow LRU cache stats (entry count and cached char budget). */
+export function getMobileBodyLowCacheStats(): { entries: number; chars: number } {
+  return { entries: mobileBodyLowCache.size, chars: mobileBodyLowCacheChars };
+}
+
+/**
+ * Lazily lowercases a node body string into a bounded char-budget LRU cache
+ * (matching web's bodyLowCache pattern) so 10k-node local vaults never retain
+ * unbounded per-node lowercased body copies on `nodeSearchEntryCache`.
+ */
+export function getMobileBodyLow(body: string, populateCache = true): string {
+  if (!body) return "";
+  const hit = mobileBodyLowCache.get(body);
+  if (hit !== undefined) {
+    // True LRU recency refresh
+    mobileBodyLowCache.delete(body);
+    mobileBodyLowCache.set(body, hit);
+    return hit;
+  }
+  const low = body.toLowerCase();
+  if (!populateCache || low.length > MOBILE_BODY_LOW_SINGLE_MAX_CHARS) {
+    return low;
+  }
+  while (
+    mobileBodyLowCache.size > 0 &&
+    (mobileBodyLowCache.size >= MOBILE_BODY_LOW_CACHE_MAX_ENTRIES ||
+      mobileBodyLowCacheChars + low.length > MOBILE_BODY_LOW_CACHE_MAX_CHARS)
+  ) {
+    const oldest = mobileBodyLowCache.entries().next().value as [string, string] | undefined;
+    if (!oldest) break;
+    mobileBodyLowCache.delete(oldest[0]);
+    mobileBodyLowCacheChars = Math.max(0, mobileBodyLowCacheChars - oldest[1].length);
+  }
+  if (low.length <= MOBILE_BODY_LOW_CACHE_MAX_CHARS) {
+    mobileBodyLowCache.set(body, low);
+    mobileBodyLowCacheChars += low.length;
+  }
+  return low;
+}
+
+const MAX_BODY_HASH_TOKENS_CHARS = 512;
+
+function detachString(s: string): string {
+  const len = s.length;
+  if (len === 0) return "";
+  if (len <= 64) {
+    const codes = new Array<number>(len);
+    for (let i = 0; i < len; i += 1) codes[i] = s.charCodeAt(i);
+    return String.fromCharCode.apply(null, codes);
+  }
+  const parts: string[] = [];
+  for (let offset = 0; offset < len; offset += 4096) {
+    const end = Math.min(len, offset + 4096);
+    const codes = new Array<number>(end - offset);
+    for (let i = offset; i < end; i += 1) codes[i - offset] = s.charCodeAt(i);
+    parts.push(String.fromCharCode.apply(null, codes));
+  }
+  return parts.join("");
+}
+
+function isWhitespaceCode(c: number): boolean {
+  return (
+    c === 32 ||
+    c === 9 ||
+    c === 10 ||
+    c === 13 ||
+    c === 12 ||
+    c === 11 ||
+    c === 160 ||
+    c === 0xfeff
+  );
+}
+
+/**
+ * Extracts compact, detached lowercased `#...` non-whitespace runs from a body so `#tag`
+ * filters stay fast without materializing `body.toLowerCase()` across all nodes.
+ * Returns `null` when hash runs exceed `MAX_BODY_HASH_TOKENS_CHARS` (falls back to `getMobileBodyLow`).
+ */
+function extractBodyHashTokensLow(body: string): string | null {
+  if (!body || body.indexOf("#") === -1) return "";
+  const seen = new Set<string>();
+  let totalChars = 0;
+  const len = body.length;
+  let pos = 0;
+  while (pos < len) {
+    const hashIdx = body.indexOf("#", pos);
+    if (hashIdx === -1) break;
+    let end = hashIdx + 1;
+    while (end < len) {
+      const c = body.charCodeAt(end);
+      if (isWhitespaceCode(c) || (c > 127 && /\s/.test(body[end]))) break;
+      end += 1;
+    }
+    if (end > hashIdx + 1) {
+      const tok = body.slice(hashIdx, end).toLowerCase();
+      if (!seen.has(tok)) {
+        totalChars += tok.length + (seen.size > 0 ? 1 : 0);
+        if (totalChars > MAX_BODY_HASH_TOKENS_CHARS) {
+          return null;
+        }
+        seen.add(detachString(tok));
+      }
+    }
+    pos = end;
+  }
+  if (seen.size === 0) return "";
+  if (seen.size === 1) {
+    for (const only of seen) return only;
+  }
+  return Array.from(seen).join(" ");
+}
+
+interface CachedSearchEntry {
+  title: string;
+  titleLow: string;
+  body: string;
+  models: TrackrNode["models"];
+  modelsLow: string[];
+  props: TrackrNode["props"];
+  tagsPropLow: string;
+  bodyHashTokensLow: string | null;
+  aliasesJoin: string;
+  aliasesLow: string;
+  propsJoin: string;
+  propsLow: string;
+  tokens: string[] | null;
+}
+
+const nodeSearchEntryCache = new WeakMap<TrackrNode, CachedSearchEntry>();
+
+function getCachedSearchEntry(node: TrackrNode): CachedSearchEntry {
+  const title = node.title || "";
+  const body = resolveEffectiveNodeBody(node);
+  const hit = nodeSearchEntryCache.get(node);
+  if (
+    hit &&
+    hit.title === title &&
+    hit.body === body &&
+    hit.props === node.props &&
+    hit.models === node.models
+  ) {
+    return hit;
+  }
+
+  const modelsLow = (node.models ?? []).map((m) => m.toLowerCase());
+  const tagsPropLow = String(node.props?.tags ?? node.props?.Tags ?? "").toLowerCase();
+  const aliases = parseNodeAliases(node);
+  const aliasesJoin = aliases.length > 0 ? aliases.join(" ") : "";
+  const propValues: string[] = [];
+  if (node.props) {
+    for (const [k, v] of Object.entries(node.props)) {
+      if (isInternalPropKey(k) || v === undefined || v === null) continue;
+      propValues.push(String(v));
+    }
+  }
+  const propsJoin = propValues.length > 0 ? propValues.join(" ") : "";
+
+  const entry: CachedSearchEntry = {
+    title,
+    titleLow: title.toLowerCase(),
+    body,
+    models: node.models,
+    modelsLow,
+    props: node.props,
+    tagsPropLow,
+    bodyHashTokensLow: extractBodyHashTokensLow(body),
+    aliasesJoin,
+    aliasesLow: aliasesJoin.toLowerCase(),
+    propsJoin,
+    propsLow: propsJoin.toLowerCase(),
+    tokens: null,
+  };
+  nodeSearchEntryCache.set(node, entry);
+  return entry;
+}
+
+function entryContainsTermLow(
+  entry: CachedSearchEntry,
+  termLow: string,
+  populateBodyCache = true,
+): boolean {
+  if (!termLow) return true;
+  if (entry.titleLow.includes(termLow)) return true;
+  if (entry.aliasesLow && entry.aliasesLow.includes(termLow)) return true;
+  if (entry.propsLow && entry.propsLow.includes(termLow)) return true;
+  if (entry.body && getMobileBodyLow(entry.body, populateBodyCache).includes(termLow)) return true;
+  return false;
+}
+
+function internSearchToken(rawTok: string, intern?: Map<string, string>): string {
+  if (intern) {
+    const existing = intern.get(rawTok);
+    if (existing !== undefined) return existing;
+    const detached = detachString(rawTok);
+    intern.set(detached, detached);
+    return detached;
+  }
+  return detachString(rawTok);
+}
+
+function isSearchWordCode(c: number): boolean {
+  return (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95;
+}
+
+function isRawSearchWordCode(c: number): boolean {
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95;
+}
+
+function collectSearchWordTokens(
+  textLow: string,
+  out: Set<string>,
+  intern?: Map<string, string>,
+): void {
+  const len = textLow.length;
+  let i = 0;
+  while (i < len) {
+    while (i < len && !isSearchWordCode(textLow.charCodeAt(i))) i += 1;
+    const start = i;
+    while (i < len && isSearchWordCode(textLow.charCodeAt(i))) i += 1;
+    if (i - start >= 3) {
+      out.add(internSearchToken(textLow.slice(start, i), intern));
+    }
+  }
+}
+
+function collectSearchWordTokensFromRaw(
+  raw: string,
+  out: Set<string>,
+  intern?: Map<string, string>,
+): void {
+  const len = raw.length;
+  let i = 0;
+  while (i < len) {
+    let c = raw.charCodeAt(i);
+    while (i < len && !isRawSearchWordCode(c)) {
+      // Only U+0130 (İ) and U+212A (K) lowercase into ASCII [a-z0-9_]; fall back for exact parity.
+      if (c === 0x0130 || c === 0x212a) {
+        collectSearchWordTokens(raw.toLowerCase(), out, intern);
+        return;
+      }
+      i += 1;
+      if (i < len) c = raw.charCodeAt(i);
+    }
+    const start = i;
+    let hasUpper = false;
+    while (i < len) {
+      c = raw.charCodeAt(i);
+      if (c >= 65 && c <= 90) {
+        hasUpper = true;
+        i += 1;
+      } else if (isSearchWordCode(c)) {
+        i += 1;
+      } else {
+        if (c === 0x0130 || c === 0x212a) {
+          collectSearchWordTokens(raw.toLowerCase(), out, intern);
+          return;
+        }
+        break;
+      }
+    }
+    if (i - start >= 3) {
+      const slice = raw.slice(start, i);
+      const tokLow = hasUpper ? slice.toLowerCase() : slice;
+      out.add(internSearchToken(tokLow, intern));
+    }
+  }
+}
+
+function getEntryWordTokens(entry: CachedSearchEntry, intern?: Map<string, string>): string[] {
+  if (entry.tokens !== null) return entry.tokens;
+  const set = new Set<string>();
+  if (entry.titleLow) collectSearchWordTokens(entry.titleLow, set, intern);
+  if (entry.aliasesLow) collectSearchWordTokens(entry.aliasesLow, set, intern);
+  if (entry.propsLow) collectSearchWordTokens(entry.propsLow, set, intern);
+  if (entry.body) collectSearchWordTokensFromRaw(entry.body, set, intern);
+  entry.tokens = Array.from(set);
+  return entry.tokens;
+}
+
+interface MobileSearchPostingIndex {
+  vocabJoined: string;
+  vocabOffsets: Int32Array;
+  vocabPostings: number[][];
+}
+
+const MOBILE_SEARCH_POSTING_THRESHOLD = 500;
+const vaultSearchPostingCache = new WeakMap<
+  TrackrNode[],
+  { bodyRev: number; index: MobileSearchPostingIndex }
+>();
+
+function getOrBuildMobilePostingIndex(nodes: TrackrNode[]): MobileSearchPostingIndex {
+  const bodyRev = getNodeBodyStoreVersion();
+  const cached = vaultSearchPostingCache.get(nodes);
+  if (cached && cached.bodyRev === bodyRev) return cached.index;
+
+  const postings = new Map<string, number[]>();
+  const tokenIntern = new Map<string, string>();
+  for (let i = 0; i < nodes.length; i += 1) {
+    const n = nodes[i];
+    if (isTrashedNode(n) || isBackingList(n)) continue;
+    const entry = getCachedSearchEntry(n);
+    const tokens = getEntryWordTokens(entry, tokenIntern);
+    for (let t = 0; t < tokens.length; t += 1) {
+      const tok = tokens[t];
+      let list = postings.get(tok);
+      if (!list) {
+        list = [];
+        postings.set(tok, list);
+      }
+      list.push(i);
+    }
+  }
+
+  const vocabSize = postings.size;
+  const vocabParts: string[] = new Array(vocabSize);
+  const vocabOffsets = new Int32Array(vocabSize);
+  const vocabPostings: number[][] = new Array(vocabSize);
+  let idx = 0;
+  let cursor = 1;
+  for (const [tok, list] of postings) {
+    vocabParts[idx] = tok;
+    vocabOffsets[idx] = cursor;
+    vocabPostings[idx] = list;
+    cursor += tok.length + 1;
+    idx += 1;
+  }
+
+  const built: MobileSearchPostingIndex = {
+    vocabJoined: vocabSize > 0 ? `\0${vocabParts.join("\0")}\0` : "",
+    vocabOffsets,
+    vocabPostings,
+  };
+  vaultSearchPostingCache.set(nodes, { bodyRev, index: built });
+  return built;
+}
+
+function extractMobileNarrowingTokens(termsLow: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (let t = 0; t < termsLow.length; t += 1) {
+    const term = termsLow[t];
+    const len = term.length;
+    let i = 0;
+    while (i < len) {
+      while (i < len && !isSearchWordCode(term.charCodeAt(i))) i += 1;
+      const start = i;
+      while (i < len && isSearchWordCode(term.charCodeAt(i))) i += 1;
+      if (i - start >= 3) {
+        const sub = term.slice(start, i);
+        if (!seen.has(sub)) {
+          seen.add(sub);
+          out.push(sub);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function findMobileVocabIndex(offsets: Int32Array, pos: number): number {
+  let lo = 0;
+  let hi = offsets.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid] <= pos) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return hi;
+}
+
+function queryMobilePostingCandidates(
+  pIdx: MobileSearchPostingIndex,
+  tokens: readonly string[],
+  totalNodes: number,
+): number[] | null {
+  if (tokens.length === 0 || !pIdx.vocabJoined) return null;
+  const { vocabJoined, vocabOffsets, vocabPostings } = pIdx;
+  const joinedLen = vocabJoined.length;
+  const vocabCount = vocabOffsets.length;
+
+  const perTokenLists: Array<{ lists: number[][]; estCount: number }> = [];
+  for (let t = 0; t < tokens.length; t += 1) {
+    const tok = tokens[t];
+    const lists: number[][] = [];
+    let estCount = 0;
+    let pos = vocabJoined.indexOf(tok, 1);
+    while (pos !== -1) {
+      const wIdx = findMobileVocabIndex(vocabOffsets, pos);
+      const plist = vocabPostings[wIdx];
+      lists.push(plist);
+      estCount += plist.length;
+      const nextWordOffset = wIdx + 1 < vocabCount ? vocabOffsets[wIdx + 1] : joinedLen;
+      pos = nextWordOffset < joinedLen ? vocabJoined.indexOf(tok, nextWordOffset) : -1;
+    }
+    if (lists.length === 0) return [];
+    perTokenLists.push({ lists, estCount });
+  }
+
+  perTokenLists.sort((a, b) => a.estCount - b.estCount);
+
+  const first = perTokenLists[0];
+  let current: number[];
+  if (first.lists.length === 1) {
+    current = first.lists[0];
+  } else {
+    const seen = new Uint8Array(totalNodes);
+    const merged: number[] = [];
+    for (let li = 0; li < first.lists.length; li += 1) {
+      const list = first.lists[li];
+      for (let j = 0; j < list.length; j += 1) {
+        const docIdx = list[j];
+        if (!seen[docIdx]) {
+          seen[docIdx] = 1;
+          merged.push(docIdx);
+        }
+      }
+    }
+    merged.sort((a, b) => a - b);
+    current = merged;
+  }
+
+  if (perTokenLists.length > 1) {
+    const marks = new Uint32Array(totalNodes);
+    for (let k = 1; k < perTokenLists.length && current.length > 0; k += 1) {
+      const stamp = k;
+      const lists = perTokenLists[k].lists;
+      for (let li = 0; li < lists.length; li += 1) {
+        const list = lists[li];
+        for (let j = 0; j < list.length; j += 1) {
+          marks[list[j]] = stamp;
+        }
+      }
+      const next: number[] = [];
+      for (let i = 0; i < current.length; i += 1) {
+        const docIdx = current[i];
+        if (marks[docIdx] === stamp) next.push(docIdx);
+      }
+      current = next;
+    }
+  }
+
+  return current;
+}
+
+function entryHasTag(entry: CachedSearchEntry, tagLower: string): boolean {
+  if (entry.tagsPropLow.includes(tagLower)) return true;
+  if (!entry.body) return false;
+  if (entry.bodyHashTokensLow !== null && !/\s/.test(tagLower)) {
+    return entry.bodyHashTokensLow.includes(`#${tagLower}`);
+  }
+  return getMobileBodyLow(entry.body).includes(`#${tagLower}`);
 }
 
 /** Evaluates a node against a parsed search query, returning highlighted line matches if it matches or null otherwise. */
@@ -431,8 +935,10 @@ export function evaluateNodeSearch(
   parsed: ParsedSearchQuery,
   nodePath: string,
   compiledRegexes?: CompiledSearchRegexes,
+  positiveTermsLow?: readonly string[],
 ): SearchResultGroup | null {
-  const lowerModels = (node.models ?? []).map((m) => m.toLowerCase());
+  const entry = getCachedSearchEntry(node);
+  const lowerModels = entry.modelsLow;
   for (const mf of parsed.modelFilters) {
     if (!lowerModels.some((m) => m.includes(mf))) return null;
   }
@@ -441,10 +947,10 @@ export function evaluateNodeSearch(
   }
 
   for (const tf of parsed.tagFilters) {
-    if (!nodeHasTag(node, tf)) return null;
+    if (!entryHasTag(entry, tf)) return null;
   }
   for (const ntf of parsed.negatedTagFilters) {
-    if (nodeHasTag(node, ntf)) return null;
+    if (entryHasTag(entry, ntf)) return null;
   }
 
   if (parsed.pathFilters.length > 0 || parsed.negatedPathFilters.length > 0) {
@@ -457,19 +963,8 @@ export function evaluateNodeSearch(
     }
   }
 
-  const title = node.title || "";
-  const body = resolveEffectiveNodeBody(node);
-  const aliases = parseNodeAliases(node);
-  const propValues: string[] = [];
-  for (const [k, v] of Object.entries(node.props ?? {})) {
-    if (isInternalPropKey(k) || v === undefined || v === null) continue;
-    propValues.push(String(v));
-  }
-  const haystack = `${title}\n${aliases.join(" ")}\n${body}\n${propValues.join(" ")}`;
-  const haystackLow = haystack.toLowerCase();
-
   for (const nt of parsed.negatedTerms) {
-    if (haystackLow.includes(nt)) return null;
+    if (entryContainsTermLow(entry, nt)) return null;
   }
 
   const regexes =
@@ -477,11 +972,22 @@ export function evaluateNodeSearch(
     (parsed.regexFilters.length > 0
       ? compileSearchRegexFilters(parsed.regexFilters)
       : { positive: [], negated: [] });
+  const positiveRegexes = regexes.positive;
+  let haystack: string | null = null;
+  const getHaystack = () => {
+    if (haystack === null) {
+      haystack = `${entry.title}\n${entry.aliasesJoin}\n${entry.body}\n${entry.propsJoin}`;
+    }
+    return haystack;
+  };
   for (const re of regexes.negated) {
     re.lastIndex = 0;
-    if (re.test(haystack)) return null;
+    if (re.test(getHaystack())) return null;
   }
-  const positiveRegexes = regexes.positive;
+
+  const title = entry.title;
+  const body = entry.body;
+  const posTermsLow = positiveTermsLow ?? parsed.positiveTerms.map((t) => t.toLowerCase());
 
   // Task operator mode
   if (parsed.taskFilter) {
@@ -490,7 +996,7 @@ export function evaluateNodeSearch(
     let inFence = false;
     const termsForTask = [
       ...(parsed.taskFilter.term ? [parsed.taskFilter.term] : []),
-      ...parsed.positiveTerms.map((t) => t.toLowerCase()),
+      ...posTermsLow,
     ];
 
     for (let li = 0; li < lines.length; li += 1) {
@@ -530,12 +1036,12 @@ export function evaluateNodeSearch(
   }
 
   // Positive terms & positive regexes must all match somewhere in the note
-  for (const pt of parsed.positiveTerms) {
-    if (!haystackLow.includes(pt.toLowerCase())) return null;
+  for (let i = 0; i < posTermsLow.length; i += 1) {
+    if (!entryContainsTermLow(entry, posTermsLow[i])) return null;
   }
   for (const re of positiveRegexes) {
     re.lastIndex = 0;
-    if (!re.test(haystack)) return null;
+    if (!re.test(getHaystack())) return null;
   }
 
   // Collect highlighted line matches in body
@@ -659,11 +1165,23 @@ export function runVaultSearch({
     return { results: out, capped };
   }
 
-  for (const n of nodes) {
+  const positiveTermsLow = parsed.positiveTerms.map((t) => t.toLowerCase());
+  let candidateIndices: number[] | null = null;
+  if (nodes.length > MOBILE_SEARCH_POSTING_THRESHOLD && positiveTermsLow.length > 0) {
+    const narrowingTokens = extractMobileNarrowingTokens(positiveTermsLow);
+    if (narrowingTokens.length > 0) {
+      const pIdx = getOrBuildMobilePostingIndex(nodes);
+      candidateIndices = queryMobilePostingCandidates(pIdx, narrowingTokens, nodes.length);
+    }
+  }
+
+  const scanCount = candidateIndices !== null ? candidateIndices.length : nodes.length;
+  for (let i = 0; i < scanCount; i += 1) {
+    const n = candidateIndices !== null ? nodes[candidateIndices[i]] : nodes[i];
     if (isTrashedNode(n) || isBackingList(n)) continue;
     if (!matchTab(n)) continue;
     const pathStr = needsPath ? buildNodePath(n, nodesById) : "";
-    const res = evaluateNodeSearch(n, parsed, pathStr, compiledRegexes);
+    const res = evaluateNodeSearch(n, parsed, pathStr, compiledRegexes, positiveTermsLow);
     if (res) {
       if (out.length >= maxResults) {
         capped = true;
@@ -779,6 +1297,7 @@ export function SearchModal({
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [tab, setTab] = useState<FilterTab>("all");
   const [searchMode, setSearchMode] = useState<SearchMode>("hybrid");
+  const [regexMode, setRegexMode] = useState(false);
   const [remoteResults, setRemoteResults] = useState<TrackrNode[]>([]);
   const [searching, setSearching] = useState(false);
   const [allCollapsed, setAllCollapsed] = useState(false);
@@ -789,6 +1308,7 @@ export function SearchModal({
       setQuery("");
       setDebouncedQuery("");
       setTab("all");
+      setRegexMode(false);
       setRemoteResults([]);
       setAllCollapsed(false);
       setGroupCollapsedOverrides({});
@@ -821,11 +1341,26 @@ export function SearchModal({
   useEffect(() => {
     setTab("all");
     setRemoteResults([]);
+    clearMobileBodyLowCache();
   }, [server?.id, server?.activeVault, workspaceId]);
 
-  // Parse search operators: model:<name>, #tag, and free text terms
-  const parsedSearch = useMemo(() => parseSearchQuery(debouncedQuery), [debouncedQuery]);
-  const liveServerQuery = useMemo(() => parseSearchQuery(query).remoteQuery, [query]);
+  // Parse search operators: model:<name>, #tag, and literal text (regex only when Regex mode is ON)
+  const parsedSearch = useMemo(
+    () =>
+      parseSearchQuery(debouncedQuery, {
+        regexEnabled: regexMode,
+        rawPatternAsRegex: regexMode,
+      }),
+    [debouncedQuery, regexMode],
+  );
+  const liveServerQuery = useMemo(
+    () =>
+      parseSearchQuery(query, {
+        regexEnabled: regexMode,
+        rawPatternAsRegex: regexMode,
+      }).remoteQuery,
+    [query, regexMode],
+  );
 
   const canUseServerSearch = Boolean(
     connected && server && server.activeUrl !== "local://device" && workspaceId > 0,
@@ -913,7 +1448,7 @@ export function SearchModal({
             <IconSearch size={15} color={theme.textMuted} />
             <TextInput
               style={[styles.input, { color: theme.text }]}
-              placeholder="Search, #tag, path:, task:, /regex/, -not"
+              placeholder={regexMode ? "Search using regular expression..." : "Search pages and tasks..."}
               placeholderTextColor={theme.textMuted}
               keyboardAppearance={theme.mode}
               accessibilityLabel="Search vault pages and content"
@@ -922,7 +1457,13 @@ export function SearchModal({
               autoFocus
               returnKeyType="search"
               onSubmitEditing={() => {
-                const activeParsed = query === debouncedQuery ? parsedSearch : parseSearchQuery(query);
+                const activeParsed =
+                  query === debouncedQuery
+                    ? parsedSearch
+                    : parseSearchQuery(query, {
+                        regexEnabled: regexMode,
+                        rawPatternAsRegex: regexMode,
+                      });
                 const topHit =
                   query === debouncedQuery
                     ? combinedResults[0]?.node
@@ -1030,6 +1571,36 @@ export function SearchModal({
             })}
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Toggle regular expression search"
+              accessibilityState={{ selected: regexMode }}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setRegexMode((prev) => !prev);
+              }}
+              style={({ pressed }) => [
+                styles.tabChip,
+                {
+                  borderColor: regexMode ? theme.accentBorder : theme.border,
+                  backgroundColor: regexMode
+                    ? theme.accentBg
+                    : pressed
+                      ? theme.surfaceHover
+                      : theme.bgInput,
+                  opacity: pressed ? 0.72 : 1,
+                },
+              ]}
+            >
+              <Text
+                style={[
+                  styles.tabChipTxt,
+                  { color: regexMode ? theme.accent : theme.textSoft },
+                ]}
+              >
+                Regex
+              </Text>
+            </Pressable>
             {canUseServerSearch ? (
               <Pressable
                 accessibilityRole="button"
@@ -1089,8 +1660,8 @@ export function SearchModal({
         {/* Regex Error or Summary Strip */}
         {parsedSearch.regexError ? (
           <View style={[styles.statusBar, { backgroundColor: theme.errBg, borderBottomColor: theme.border }]}>
-            <Text style={{ fontSize: 11.5, color: theme.err }} numberOfLines={1}>
-              Invalid regex: {parsedSearch.regexError}
+            <Text style={{ fontSize: 12, color: theme.err }} numberOfLines={2}>
+              {parsedSearch.regexError}
             </Text>
           </View>
         ) : debouncedQuery.trim() ? (

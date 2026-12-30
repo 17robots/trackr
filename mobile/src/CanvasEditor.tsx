@@ -1695,6 +1695,7 @@ export function CanvasEditor({
   const { theme } = useTheme();
   const { height: winHeight } = useWindowDimensions();
   const [expandedStage, setExpandedStage] = useState(false);
+  const [moreToolsOpen, setMoreToolsOpen] = useState(false);
   const stageHeight = expandedStage
     ? Math.max(540, Math.round(winHeight * 0.78))
     : Math.max(460, Math.round(winHeight * 0.58));
@@ -3240,80 +3241,49 @@ export function CanvasEditor({
 
   return (
     <View style={styles.container}>
-      {/* Top Toolbar */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={[
+      {/* Mobile-First Top Toolbar: 4 primary tools + More overflow tray */}
+      <View
+        style={[
           styles.toolbar,
           { backgroundColor: theme.bgCard, borderColor: theme.border },
         ]}
       >
-        {!effectiveReadOnly && (
+        {!effectiveReadOnly ? (
           <>
             <Pressable
-              onPress={handleUndo}
-              disabled={undoStack.length === 0}
+              accessibilityRole="button"
+              accessibilityLabel="Select and pan tool"
+              accessibilityState={{ selected: !connectMode }}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setConnectMode(false);
+                setConnectFromId(null);
+              }}
               style={[
-                styles.toolBtn,
+                styles.primaryToolBtn,
                 {
-                  backgroundColor: theme.pillBg,
-                  borderColor: theme.border,
-                  opacity: undoStack.length === 0 ? 0.4 : 1,
+                  backgroundColor: !connectMode ? theme.accentBg : theme.pillBg,
+                  borderColor: !connectMode ? theme.accentBorder : theme.border,
                 },
               ]}
             >
-              <Text style={[styles.toolBtnText, { color: theme.text }]}>↶</Text>
+              <Text style={[styles.toolBtnText, { color: !connectMode ? theme.accent : theme.text }]}>
+                Select
+              </Text>
             </Pressable>
             <Pressable
-              onPress={handleRedo}
-              disabled={redoStack.length === 0}
-              style={[
-                styles.toolBtn,
-                {
-                  backgroundColor: theme.pillBg,
-                  borderColor: theme.border,
-                  opacity: redoStack.length === 0 ? 0.4 : 1,
-                },
-              ]}
-            >
-              <Text style={[styles.toolBtnText, { color: theme.text }]}>↷</Text>
-            </Pressable>
-            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Add note card"
               onPress={addTextCard}
-              style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+              style={[styles.primaryToolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
             >
-              <IconPlus size={13} color={theme.text} />
-              <Text style={[styles.toolBtnText, { color: theme.text }]}>Text</Text>
+              <IconPlus size={14} color={theme.text} />
+              <Text style={[styles.toolBtnText, { color: theme.text }]}>Note</Text>
             </Pressable>
             <Pressable
-              onPress={addLabelCard}
-              style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
-            >
-              <Text style={[styles.toolBtnText, { color: theme.text }]}>T Label</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setPagePickerOpen(true)}
-              style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
-            >
-              <IconFile size={13} color={theme.text} />
-              <Text style={[styles.toolBtnText, { color: theme.text }]}>Pages</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => setAddLinkOpen(true)}
-              style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
-            >
-              <IconLink size={13} color={theme.text} />
-              <Text style={[styles.toolBtnText, { color: theme.text }]}>Link</Text>
-            </Pressable>
-            <Pressable
-              onPress={addGroupCard}
-              style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
-            >
-              <IconFolder size={13} color={theme.text} />
-              <Text style={[styles.toolBtnText, { color: theme.text }]}>Group</Text>
-            </Pressable>
-            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Connect cards"
+              accessibilityState={{ selected: connectMode }}
               onPress={() => {
                 void Haptics.selectionAsync();
                 if (connectMode) {
@@ -3325,158 +3295,314 @@ export function CanvasEditor({
                 }
               }}
               style={[
-                styles.toolBtn,
+                styles.primaryToolBtn,
                 {
                   backgroundColor: connectMode ? theme.accentBg : theme.pillBg,
                   borderColor: connectMode ? theme.accentBorder : theme.border,
                 },
               ]}
             >
-              <IconCanvas size={13} color={connectMode ? theme.accent : theme.text} />
+              <IconCanvas size={14} color={connectMode ? theme.accent : theme.text} />
               <Text style={[styles.toolBtnText, { color: connectMode ? theme.accent : theme.text }]}>
                 Connect
               </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Undo last change"
+              onPress={handleUndo}
+              disabled={undoStack.length === 0}
+              style={[
+                styles.primaryToolBtn,
+                {
+                  backgroundColor: theme.pillBg,
+                  borderColor: theme.border,
+                  opacity: undoStack.length === 0 ? 0.4 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.toolBtnText, { color: theme.text }]}>↶ Undo</Text>
+            </Pressable>
+          </>
+        ) : (
+          <>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open canvas notes"
+              onPress={() => {
+                setNoteSheetTab("notes");
+                setShowNotes(true);
+              }}
+              style={[
+                styles.primaryToolBtn,
+                {
+                  backgroundColor: showNotes ? theme.accentBg : theme.pillBg,
+                  borderColor: showNotes ? theme.accentBorder : theme.border,
+                },
+              ]}
+            >
+              <IconFileText size={14} color={showNotes ? theme.accent : theme.textSoft} />
+              <Text style={[styles.toolBtnText, { color: showNotes ? theme.accent : theme.textSoft }]}>
+                Notes
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Fit canvas to view"
+              onPress={() => fitToView()}
+              style={[styles.primaryToolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+            >
+              <Text style={[styles.toolBtnText, { color: theme.textSoft }]}>Fit</Text>
             </Pressable>
           </>
         )}
 
         <Pressable
-          onPress={() => setEdgesSheetOpen(true)}
-          style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+          accessibilityRole="button"
+          accessibilityLabel="More canvas tools"
+          accessibilityState={{ expanded: moreToolsOpen }}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setMoreToolsOpen((v) => !v);
+          }}
+          style={[
+            styles.primaryToolBtn,
+            {
+              backgroundColor: moreToolsOpen ? theme.accentBg : theme.pillBg,
+              borderColor: moreToolsOpen ? theme.accentBorder : theme.border,
+            },
+          ]}
         >
-          <Text style={[styles.toolBtnText, { color: theme.textSoft }]}>
-            Edges ({doc.edges.length})
+          <Text style={[styles.toolBtnText, { color: moreToolsOpen ? theme.accent : theme.textSoft }]}>
+            {moreToolsOpen ? "More ▴" : "More ▾"}
           </Text>
         </Pressable>
+      </View>
 
-        {!effectiveReadOnly && doc.nodes.length >= 2 ? (
+      {/* Overflow Tools Tray */}
+      {moreToolsOpen ? (
+        <View
+          style={[
+            styles.moreToolsTray,
+            { backgroundColor: theme.bgCard, borderColor: theme.border },
+          ]}
+        >
+          {!effectiveReadOnly && (
+            <>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Redo"
+                onPress={handleRedo}
+                disabled={redoStack.length === 0}
+                style={[
+                  styles.toolBtn,
+                  {
+                    backgroundColor: theme.pillBg,
+                    borderColor: theme.border,
+                    opacity: redoStack.length === 0 ? 0.4 : 1,
+                  },
+                ]}
+              >
+                <Text style={[styles.toolBtnText, { color: theme.text }]}>↷ Redo</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  addLabelCard();
+                  setMoreToolsOpen(false);
+                }}
+                style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+              >
+                <Text style={[styles.toolBtnText, { color: theme.text }]}>T Label</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setMoreToolsOpen(false);
+                  setPagePickerOpen(true);
+                }}
+                style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+              >
+                <IconFile size={14} color={theme.text} />
+                <Text style={[styles.toolBtnText, { color: theme.text }]}>Pages</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  setMoreToolsOpen(false);
+                  setAddLinkOpen(true);
+                }}
+                style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+              >
+                <IconLink size={14} color={theme.text} />
+                <Text style={[styles.toolBtnText, { color: theme.text }]}>Link</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => {
+                  addGroupCard();
+                  setMoreToolsOpen(false);
+                }}
+                style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+              >
+                <IconFolder size={14} color={theme.text} />
+                <Text style={[styles.toolBtnText, { color: theme.text }]}>Group</Text>
+              </Pressable>
+            </>
+          )}
+
           <Pressable
-            onPress={() => setTidySheetOpen(true)}
+            onPress={() => {
+              setMoreToolsOpen(false);
+              setEdgesSheetOpen(true);
+            }}
             style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
           >
-            <Text style={[styles.toolBtnText, { color: theme.textSoft }]}>⊞ Tidy</Text>
+            <Text style={[styles.toolBtnText, { color: theme.textSoft }]}>
+              Edges ({doc.edges.length})
+            </Text>
           </Pressable>
-        ) : null}
 
-        {!effectiveReadOnly &&
-        selectedNode &&
-        (selectedNode.type === "file" || selectedNode.type === "text") ? (
+          {!effectiveReadOnly && doc.nodes.length >= 2 ? (
+            <Pressable
+              onPress={() => {
+                setMoreToolsOpen(false);
+                setTidySheetOpen(true);
+              }}
+              style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+            >
+              <Text style={[styles.toolBtnText, { color: theme.textSoft }]}>⊞ Tidy</Text>
+            </Pressable>
+          ) : null}
+
+          {!effectiveReadOnly &&
+          selectedNode &&
+          (selectedNode.type === "file" || selectedNode.type === "text") ? (
+            <Pressable
+              disabled={pullBusy}
+              onPress={() => {
+                setMoreToolsOpen(false);
+                void handlePullLinkedNotes(selectedNode);
+              }}
+              style={[
+                styles.toolBtn,
+                {
+                  backgroundColor: theme.accentBg,
+                  borderColor: theme.accentBorder,
+                  opacity: pullBusy ? 0.6 : 1,
+                },
+              ]}
+            >
+              <Text style={[styles.toolBtnText, { color: theme.accent }]}>
+                {pullBusy ? "✦ Pulling…" : "✦ Pull Links"}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          {!effectiveReadOnly && doc.nodes.length > 0 ? (
+            <Pressable
+              disabled={aiBusy}
+              onPress={() => {
+                setMoreToolsOpen(false);
+                void handleAiBrief();
+              }}
+              style={[
+                styles.toolBtn,
+                {
+                  backgroundColor: theme.accentBg,
+                  borderColor: theme.accentBorder,
+                  opacity: aiBusy ? 0.6 : 1,
+                },
+              ]}
+            >
+              {aiBusy ? <ActivityIndicator size={12} color={theme.accent} /> : null}
+              <Text style={[styles.toolBtnText, { color: theme.accent }]}>
+                {aiBusy ? "✧ Thinking…" : "✧ AI Brief"}
+              </Text>
+            </Pressable>
+          ) : null}
+
           <Pressable
-            disabled={pullBusy}
-            onPress={() => void handlePullLinkedNotes(selectedNode)}
+            disabled={readOnly}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setLocalLocked((prev) => {
+                const next = !prev;
+                if (next) {
+                  setConnectMode(false);
+                  setConnectFromId(null);
+                  setEditNodeId(null);
+                }
+                return next;
+              });
+            }}
             style={[
               styles.toolBtn,
               {
-                backgroundColor: theme.accentBg,
-                borderColor: theme.accentBorder,
-                opacity: pullBusy ? 0.6 : 1,
+                backgroundColor: effectiveReadOnly ? theme.warnBg : theme.pillBg,
+                borderColor: effectiveReadOnly ? theme.warn : theme.border,
               },
             ]}
           >
-            <Text style={[styles.toolBtnText, { color: theme.accent }]}>
-              {pullBusy ? "✦ Pulling…" : "✦ Pull Links"}
+            <Text
+              style={[
+                styles.toolBtnText,
+                { color: effectiveReadOnly ? theme.warn : theme.textSoft },
+              ]}
+            >
+              {effectiveReadOnly ? "🔒 Read-only" : "🔓 Lock"}
             </Text>
           </Pressable>
-        ) : null}
 
-        {!effectiveReadOnly && doc.nodes.length > 0 ? (
+          {!effectiveReadOnly && (
+            <Pressable
+              onPress={() => {
+                setMoreToolsOpen(false);
+                setNoteSheetTab("notes");
+                setShowNotes(true);
+              }}
+              style={[
+                styles.toolBtn,
+                {
+                  backgroundColor: showNotes ? theme.accentBg : theme.pillBg,
+                  borderColor: showNotes ? theme.accentBorder : theme.border,
+                },
+              ]}
+            >
+              <IconFileText size={14} color={showNotes ? theme.accent : theme.textSoft} />
+              <Text style={[styles.toolBtnText, { color: showNotes ? theme.accent : theme.textSoft }]}>
+                Notes
+              </Text>
+            </Pressable>
+          )}
+
+          {!effectiveReadOnly && (
+            <Pressable
+              onPress={() => {
+                fitToView();
+                setMoreToolsOpen(false);
+              }}
+              style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
+            >
+              <Text style={[styles.toolBtnText, { color: theme.textSoft }]}>Fit</Text>
+            </Pressable>
+          )}
+
           <Pressable
-            disabled={aiBusy}
-            onPress={() => void handleAiBrief()}
+            onPress={() => {
+              void Haptics.selectionAsync();
+              setExpandedStage((v) => !v);
+            }}
             style={[
               styles.toolBtn,
               {
-                backgroundColor: theme.accentBg,
-                borderColor: theme.accentBorder,
-                opacity: aiBusy ? 0.6 : 1,
+                backgroundColor: expandedStage ? theme.accentBg : theme.pillBg,
+                borderColor: expandedStage ? theme.accentBorder : theme.border,
               },
             ]}
           >
-            {aiBusy ? (
-              <ActivityIndicator size={11} color={theme.accent} />
-            ) : null}
-            <Text style={[styles.toolBtnText, { color: theme.accent }]}>
-              {aiBusy ? "✧ Thinking…" : "✧ AI Brief"}
+            <Text style={[styles.toolBtnText, { color: expandedStage ? theme.accent : theme.textSoft }]}>
+              {expandedStage ? "⤡ Compact" : "⤢ Tall"}
             </Text>
           </Pressable>
-        ) : null}
-
-        <Pressable
-          disabled={readOnly}
-          onPress={() => {
-            void Haptics.selectionAsync();
-            setLocalLocked((prev) => {
-              const next = !prev;
-              if (next) {
-                setConnectMode(false);
-                setConnectFromId(null);
-                setEditNodeId(null);
-              }
-              return next;
-            });
-          }}
-          style={[
-            styles.toolBtn,
-            {
-              backgroundColor: effectiveReadOnly ? theme.warnBg : theme.pillBg,
-              borderColor: effectiveReadOnly ? theme.warn : theme.border,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.toolBtnText,
-              { color: effectiveReadOnly ? theme.warn : theme.textSoft },
-            ]}
-          >
-            {effectiveReadOnly ? "🔒 Read-only" : "🔓 Lock"}
-          </Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => {
-            setNoteSheetTab("notes");
-            setShowNotes(true);
-          }}
-          style={[
-            styles.toolBtn,
-            {
-              backgroundColor: showNotes ? theme.accentBg : theme.pillBg,
-              borderColor: showNotes ? theme.accentBorder : theme.border,
-            },
-          ]}
-        >
-          <IconFileText size={13} color={showNotes ? theme.accent : theme.textSoft} />
-          <Text style={[styles.toolBtnText, { color: showNotes ? theme.accent : theme.textSoft }]}>
-            Notes
-          </Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => fitToView()}
-          style={[styles.toolBtn, { backgroundColor: theme.pillBg, borderColor: theme.border }]}
-        >
-          <Text style={[styles.toolBtnText, { color: theme.textSoft }]}>Fit</Text>
-        </Pressable>
-
-        <Pressable
-          onPress={() => {
-            void Haptics.selectionAsync();
-            setExpandedStage((v) => !v);
-          }}
-          style={[
-            styles.toolBtn,
-            {
-              backgroundColor: expandedStage ? theme.accentBg : theme.pillBg,
-              borderColor: expandedStage ? theme.accentBorder : theme.border,
-            },
-          ]}
-        >
-          <Text style={[styles.toolBtnText, { color: expandedStage ? theme.accent : theme.textSoft }]}>
-            {expandedStage ? "⤡ Compact" : "⤢ Tall"}
-          </Text>
-        </Pressable>
-      </ScrollView>
+        </View>
+      ) : null}
 
       {/* Parse error warning banner — editing is blocked to prevent overwriting corrupted JSON */}
       {hasParseError ? (
@@ -4728,18 +4854,44 @@ const styles = StyleSheet.create({
   toolbar: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "space-between",
     gap: 6,
     paddingHorizontal: 8,
     paddingVertical: 7,
     borderRadius: 11,
     borderWidth: 1,
   },
+  primaryToolBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    minHeight: 40,
+    minWidth: 44,
+    paddingHorizontal: 6,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  moreToolsTray: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: 6,
+    padding: 8,
+    borderRadius: 11,
+    borderWidth: 1,
+  },
   toolBtn: {
     flexDirection: "row",
     alignItems: "center",
+    justifyContent: "center",
     gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
+    minHeight: 40,
+    minWidth: 44,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
     borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
@@ -4818,11 +4970,11 @@ const styles = StyleSheet.create({
   },
   cornerResizeHandle: {
     position: "absolute",
-    right: -8,
-    bottom: -8,
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    right: -10,
+    bottom: -10,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     borderWidth: 2,
     zIndex: 10,
   },
@@ -4832,13 +4984,17 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   edgeChip: {
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 7,
+    minHeight: 40,
+    minWidth: 44,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
   },
   edgeChipText: {
-    fontSize: 11.5,
+    fontSize: 12.5,
     fontWeight: "600",
   },
   groupCard: {
@@ -4941,28 +5097,29 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   zoomBtn: {
-    width: 26,
-    height: 26,
+    minWidth: 40,
+    minHeight: 40,
     alignItems: "center",
     justifyContent: "center",
   },
   zoomBtnText: {
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: "700",
   },
   zoomPctBtn: {
-    paddingHorizontal: 6,
-    height: 26,
+    paddingHorizontal: 8,
+    minHeight: 40,
+    minWidth: 40,
     alignItems: "center",
     justifyContent: "center",
   },
   zoomPctText: {
-    fontSize: 11.5,
+    fontSize: 12.5,
     fontWeight: "600",
   },
   zoomSep: {
     width: StyleSheet.hairlineWidth,
-    height: 16,
+    height: 20,
     marginHorizontal: 2,
   },
   inspector: {
@@ -4978,7 +5135,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   inspectorTitle: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "700",
     letterSpacing: 0.4,
     flex: 1,
@@ -4986,14 +5143,17 @@ const styles = StyleSheet.create({
   inspBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 7,
+    justifyContent: "center",
+    gap: 5,
+    minHeight: 40,
+    minWidth: 40,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
   },
   inspBtnTxt: {
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: "600",
   },
   inspectorControlsRow: {
@@ -5006,28 +5166,28 @@ const styles = StyleSheet.create({
   colorRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 8,
   },
   colorDot: {
-    width: 22,
-    height: 22,
-    borderRadius: 11,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
   },
   resizeRow: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 6,
   },
   resizeLabel: {
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "700",
   },
   resizeBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 6,
+    minWidth: 40,
+    minHeight: 40,
+    borderRadius: 8,
     borderWidth: StyleSheet.hairlineWidth,
     alignItems: "center",
     justifyContent: "center",

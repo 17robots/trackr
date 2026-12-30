@@ -412,19 +412,73 @@ export function collectVaultPropertyUsage(
     .sort((a, b) => b.pageCount - a.pageCount || a.key.localeCompare(b.key));
 }
 
+export type PropertyRenameCollisionPolicy = "skip" | "overwrite";
+
 export interface VaultPropertyRenameEdit {
   node: TrackrNode;
   patch: Record<string, PropValue>;
 }
 
+export interface VaultPropertyRenamePreview {
+  /** Total non-trashed/non-template pages that currently have a non-empty `oldKey` value. */
+  affectedCount: number;
+  /** Pages that already have a non-empty `newKey` value (would collide). */
+  collisionCount: number;
+  /** Pages that can be renamed cleanly without overwriting an existing `newKey` value. */
+  nonCollidingCount: number;
+  /** IDs of colliding pages. */
+  collidingNodeIds: number[];
+}
+
+/**
+ * Inspects a vault-wide rename of `oldKey` → `newKey` before mutating any pages,
+ * reporting total affected pages and how many already have a non-empty `newKey` value.
+ */
+export function previewVaultPropertyRename(
+  nodes: readonly TrackrNode[],
+  oldKey: string,
+  newKey: string,
+): VaultPropertyRenamePreview {
+  const fromKey = oldKey.trim();
+  const toKey = newKey.trim();
+  if (!fromKey || !toKey || fromKey === toKey) {
+    return { affectedCount: 0, collisionCount: 0, nonCollidingCount: 0, collidingNodeIds: [] };
+  }
+  let affectedCount = 0;
+  const collidingNodeIds: number[] = [];
+  for (const node of nodes) {
+    if (isTrashedNode(node) || isTemplateNode(node)) continue;
+    const props = node.props ?? {};
+    if (!(fromKey in props)) continue;
+    const val = props[fromKey];
+    if (val === undefined || val === null || val === "") continue;
+    affectedCount += 1;
+    const existingTarget = props[toKey];
+    const hasExisting =
+      existingTarget !== undefined && existingTarget !== null && existingTarget !== "";
+    if (hasExisting) {
+      collidingNodeIds.push(node.id);
+    }
+  }
+  return {
+    affectedCount,
+    collisionCount: collidingNodeIds.length,
+    nonCollidingCount: affectedCount - collidingNodeIds.length,
+    collidingNodeIds,
+  };
+}
+
 /**
  * Plans a safe vault-wide rename or merge of property key `oldKey` → `newKey`.
- * Clears `oldKey` (`""`) and copies its value to `newKey` (preserving an existing non-empty `newKey` value).
+ * - `onCollision = "skip"` (default): skips colliding pages that already have a non-empty
+ *   `newKey` so neither `oldKey` nor `newKey` data is ever silently dropped.
+ * - `onCollision = "overwrite"`: overwrites `newKey` with `oldKey`'s value and clears `oldKey`.
  */
 export function planVaultPropertyRename(
   nodes: readonly TrackrNode[],
   oldKey: string,
   newKey: string,
+  onCollision: PropertyRenameCollisionPolicy = "skip",
 ): VaultPropertyRenameEdit[] {
   const fromKey = oldKey.trim();
   const toKey = newKey.trim();
@@ -439,12 +493,14 @@ export function planVaultPropertyRename(
     const existingTarget = props[toKey];
     const hasExisting =
       existingTarget !== undefined && existingTarget !== null && existingTarget !== "";
+    if (hasExisting && onCollision === "skip") {
+      // Preserve both keys on collision instead of silently dropping `fromKey`.
+      continue;
+    }
     const patch: Record<string, PropValue> = {
       [fromKey]: "",
+      [toKey]: val,
     };
-    if (!hasExisting) {
-      patch[toKey] = val;
-    }
     edits.push({ node, patch });
   }
   return edits;

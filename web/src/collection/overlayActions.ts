@@ -154,7 +154,7 @@ export function createOverlayActions(deps: CollectionState) {
     if (
       refs.root &&
       !refs.root.contains(e.target as Node) &&
-      (!target || !target.closest(".collection-toolbar-portal"))
+      (!target || !target.closest(".collection-toolbar-portal, .view-customize-drawer"))
     ) {
       setOpenMenu(null);
     }

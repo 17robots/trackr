@@ -9,6 +9,8 @@
 // This computer with ⇅, where they came from and their sync state; a vault
 // that has a copy here opens the copy.
 
+import "../styles/02-vault-switcher.css";
+import "../styles/02-login-screen.css";
 import { For, Show, createSignal, onCleanup, onSettled, type Accessor } from "solid-js";
 import type { VaultConnection, Workspace } from "../api";
 import { setVaultAccess } from "../app/access";
@@ -18,9 +20,11 @@ import {
   listMobileOfflineVaults,
   loadLocalDeviceVaults,
   removeLocalDeviceVault,
+  selectFallbackVaultAfterLocalRemoval,
   setMobileOfflineMeta,
   subscribeLocalDeviceVaults,
   subscribeMobileOffline,
+  type LocalDeviceVault,
 } from "../app/localVaults";
 import {
   clearAllOfflineEdits,
@@ -693,9 +697,14 @@ function ServerGroup(props: ServerGroupProps) {
             onSubmit={(e) => void submitRenameVault(v, e)}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
+                e.preventDefault();
                 e.stopPropagation();
-                setRenaming(null);
-                setArchiving(null);
+                if (archiving() === v.name) {
+                  setArchiving(null);
+                } else {
+                  setRenaming(null);
+                  setArchiving(null);
+                }
               }
             }}
           >
@@ -983,15 +992,26 @@ function ServerGroup(props: ServerGroupProps) {
         </div>
       </Show>
 
-      <ServerAuthForms
-        origin={props.origin}
-        prefix="vault"
-        mode={activeAuthMode()}
-        registrationMode={registrationMode()}
-        authProviders={meta()?.auth_providers}
-        onAuthenticated={onAuthenticated}
-        onError={setError}
-      />
+      <div
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && authMode() !== "none") {
+            e.preventDefault();
+            e.stopPropagation();
+            setAuthMode("none");
+            setError("");
+          }
+        }}
+      >
+        <ServerAuthForms
+          origin={props.origin}
+          prefix="vault"
+          mode={activeAuthMode()}
+          registrationMode={registrationMode()}
+          authProviders={meta()?.auth_providers}
+          onAuthenticated={onAuthenticated}
+          onError={setError}
+        />
+      </div>
 
       <Show when={state() === "ready" && !needsSignIn() && !needsSetup()}>
         <div class="vault-server-vaults">
@@ -1066,6 +1086,7 @@ function ServerGroup(props: ServerGroupProps) {
             onSubmit={createVault}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
+                e.preventDefault();
                 e.stopPropagation();
                 setCreating(false);
                 setNewName("");
@@ -1096,6 +1117,13 @@ function ServerGroup(props: ServerGroupProps) {
             onSubmit={(e) => {
               e.preventDefault();
               void openExternalPath(openPath());
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpeningFile(false);
+              }
             }}
           >
             <input
@@ -1273,6 +1301,37 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
     props.onConnectTo(created.url);
   }
 
+  async function handleRemoveLocalVault(lv: LocalDeviceVault) {
+    const isActive = normalizeVaultUrl(props.activeUrl) === normalizeVaultUrl(lv.url);
+    if (props.askConfirm) {
+      const ok = await props.askConfirm({
+        title: `Delete local vault "${lv.title}"?`,
+        message: `Permanently delete local vault '${lv.title}' from this browser? This cannot be undone.`,
+        confirmLabel: "Delete vault",
+        danger: true,
+      });
+      if (!ok) return;
+    } else if (
+      typeof window !== "undefined" &&
+      typeof window.confirm === "function" &&
+      !window.confirm(`Permanently delete local vault '${lv.title}' from this browser? This cannot be undone.`)
+    ) {
+      return;
+    }
+    const remainingLocal = loadLocalDeviceVaults().filter((v) => v.id !== lv.id);
+    removeLocalDeviceVault(lv.id);
+    if (isActive) {
+      const fallbackUrl = selectFallbackVaultAfterLocalRemoval({
+        removedUrl: lv.url,
+        remainingLocalVaults: remainingLocal,
+        savedVaults: props.vaults,
+        hostOrigin: hostOrigin(),
+      });
+      props.onClose();
+      props.onConnectTo(fallbackUrl);
+    }
+  }
+
   return (
     <div class="vault-popover">
       <div class="vault-popover-header">
@@ -1322,8 +1381,8 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
                           <button
                             type="button"
                             class="vault-chip danger-hover"
-                            title="Delete local vault from this device"
-                            onClick={() => removeLocalDeviceVault(lv.id)}
+                            title="Delete local vault from this browser"
+                            onClick={() => void handleRemoveLocalVault(lv)}
                           >
                             Remove
                           </button>
@@ -1340,6 +1399,7 @@ export function VaultSwitcherPopover(props: VaultSwitcherPopoverProps) {
                 onSubmit={submitNewLocalVault}
                 onKeyDown={(e) => {
                   if (e.key === "Escape") {
+                    e.preventDefault();
                     e.stopPropagation();
                     setCreatingLocal(false);
                     setNewLocalTitle("");

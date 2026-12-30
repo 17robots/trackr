@@ -32,6 +32,9 @@ export interface PaneContentCtx {
   connecting: Accessor<boolean>;
   connected: Accessor<boolean>;
   createFirstPage: () => Promise<void>;
+  onCreateLocalVault: () => void;
+  onOpenServerConnect: () => void;
+  onRetryConnection: () => void;
   nodes: Accessor<TrackrNode[]>;
   nodesById: Accessor<Map<number, TrackrNode>>;
   nonTemplateNodes: Accessor<TrackrNode[]>;
@@ -182,18 +185,50 @@ export function PaneContent(props: PaneContentProps) {
 
       <Match when={!page()}>
         <Show when={!ctx.connecting()} fallback={loadingState("Opening vault...")}>
-          <div class="empty-state">
-            <div>
-              {ctx.connected()
-                ? "Create your first page to get started."
-                : "Not connected to a Trackr server yet — start `trackr serve` or pick a vault in the bottom-left switcher."}
-            </div>
-            <Show when={ctx.connected()}>
+          <Show
+            when={ctx.connected()}
+            fallback={
+              <div class="empty-state empty-state-disconnected">
+                <div class="empty-state-title">Not connected to a vault</div>
+                <div class="empty-state-desc">
+                  Start writing offline in a local browser vault, or connect to a Trackr server.
+                </div>
+                <div class="empty-state-actions">
+                  <button
+                    type="button"
+                    class="btn primary"
+                    onClick={() => ctx.onCreateLocalVault()}
+                  >
+                    Create Local Vault
+                  </button>
+                  <button
+                    type="button"
+                    class="btn"
+                    onClick={() => ctx.onOpenServerConnect()}
+                  >
+                    Connect to Server
+                  </button>
+                  <button
+                    type="button"
+                    class="btn"
+                    onClick={() => ctx.onRetryConnection()}
+                  >
+                    Retry Connection
+                  </button>
+                </div>
+                <div class="empty-state-cli-hint muted">
+                  Running locally? Start <code>trackr serve</code> in a terminal, then click Retry Connection.
+                </div>
+              </div>
+            }
+          >
+            <div class="empty-state">
+              <div>Create your first page to get started.</div>
               <button class="btn primary edit-only" onClick={() => void ctx.createFirstPage()}>
                 + New page
               </button>
-            </Show>
-          </div>
+            </div>
+          </Show>
         </Show>
       </Match>
 

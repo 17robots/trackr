@@ -53,27 +53,6 @@
   }
 }
 
-.page-peek-preview-box.editable-tap {
-  cursor: text;
-}
-
-.page-peek-empty-edit {
-  display: block;
-  width: 100%;
-  text-align: left;
-  padding: 10px 2px;
-  border: none;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 14px;
-  cursor: text;
-}
-
-.page-peek-empty-edit:hover {
-  color: var(--text-soft);
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -88,12 +67,6 @@
  * ============================================================================ */
 
 @media (hover: none) and (pointer: coarse) {
-  /* Reveal hover-only controls on touch screens so nothing is unreachable */
-  .base-header-right.base-tools-quiet > .ghost-tool:not(.active),
-  .base-header-right.base-tools-quiet > .popover-anchor > .ghost-tool:not(.active) {
-    opacity: 0.78;
-  }
-
   .page-desc-input {
     opacity: 0.55;
   }
@@ -236,8 +209,7 @@
   /* Constant generous bottom scroll buffer on mobile editors so opening/closing
      the software keyboard causes ZERO padding jumps or frame-by-frame reflows,
      plus top scroll-padding so content never parks clipped behind the top toolbar. */
-  .node-page-scroll,
-  .page-peek {
+  .node-page-scroll {
     padding-bottom: max(42dvh, 320px);
     scroll-padding-top: calc(56px + env(safe-area-inset-top, 0px));
     scroll-padding-bottom: 96px;
@@ -521,17 +493,6 @@
     font-size: 12.5px;
   }
 
-  .new-item-loc-popover {
-    position: static;
-    margin-top: 6px;
-    box-shadow: none;
-    border-radius: 8px;
-  }
-
-  .new-item-loc-list {
-    max-height: 200px;
-  }
-
   /* Lift every bottom-sheet popover & modal cleanly ABOVE the iOS virtual keyboard,
      anchored directly to the visual viewport so the top close bar NEVER scrolls off-screen. */
   html.mobile-kb-open .base-popover:not(.wikilink-suggest-popover):not(.embed-menu-popover):not(.note-mode-popover):not(.page-view-popover):not(.new-tab-popover):not(.split-picker-popover):not(.trackr-select-popover):not(.new-item-loc-popover),
@@ -586,25 +547,6 @@
     display: none !important;
   }
 
-  /* Comfortable touch targets in select/option/property pickers and New ▾ split button */
-  .opt-picker-row {
-    min-height: 44px;
-    padding: 2px 4px;
-    gap: 6px;
-  }
-
-  .opt-picker-select-btn {
-    min-height: 40px;
-    padding: 6px 8px;
-  }
-
-  .opt-picker-row .icon-btn {
-    opacity: 0.78 !important;
-    min-width: 36px;
-    min-height: 36px;
-    font-size: 16px;
-  }
-
   .popover-prop-row,
   .popover-check-row {
     min-height: 42px;
@@ -615,48 +557,6 @@
     min-height: 42px;
     font-size: 15px;
     padding: 8px 10px;
-  }
-
-  .base-add-split {
-    align-items: center;
-    border-radius: 6px;
-  }
-
-  .base-add-btn,
-  .base-add-split .base-add-btn {
-    min-height: 30px;
-    height: 30px;
-    padding: 4px 6px;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--text);
-    background: transparent;
-    border: 1px solid transparent;
-    border-radius: 6px;
-  }
-
-  .base-add-split .base-add-btn:not(:only-child) {
-    border-radius: 6px 0 0 6px;
-    padding-right: 4px;
-  }
-
-  .base-add-caret,
-  .base-add-split .base-add-caret,
-  .base-add-split:hover .base-add-caret,
-  .base-add-split:focus-within .base-add-caret {
-    min-height: 30px;
-    height: 30px;
-    width: auto;
-    min-width: 18px;
-    padding: 0 4px;
-    opacity: 0.72;
-    overflow: visible;
-    font-size: 11px;
-    color: var(--muted);
-    background: transparent;
-    border: 1px solid transparent;
-    border-left: none;
-    border-radius: 0 6px 6px 0;
   }
 
   .add-prop-popover .prop-type-grid {
@@ -1048,10 +948,6 @@
     margin-bottom: 0;
   }
 
-  .health-view-inner {
-    padding: 12px 14px 36px;
-  }
-
   /* Touch-native mobile bottom navigation bar */
   .mobile-nav-wrap {
     display: flex;
@@ -1231,7 +1127,7 @@
     justify-content: center !important;
     padding: 0 !important;
     cursor: pointer;
-    animation: mobileBackdropFadeIn 160ms ease-out;
+    animation: mobileBackdropFadeIn 160ms ease-out !important;
   }
 
   .modal,
@@ -1254,24 +1150,7 @@
     overflow-y: auto !important;
     overscroll-behavior: contain;
     -webkit-overflow-scrolling: touch;
-    animation: mobileSheetSlideUp 240ms cubic-bezier(0.32, 0.72, 0, 1);
-  }
-
-  /* Keep modal headers & close buttons sticky and easy to tap on phones */
-  .modal-head {
-    position: sticky;
-    top: -18px;
-    z-index: 4;
-    background: var(--popover);
-    padding-top: 8px;
-    padding-bottom: 6px;
-  }
-
-  .modal-head .icon-btn {
-    min-width: 36px !important;
-    min-height: 36px !important;
-    font-size: 20px !important;
-    flex-shrink: 0;
+    animation: mobileSheetSlideUp 240ms cubic-bezier(0.32, 0.72, 0, 1) !important;
   }
 
   .page-menu-popover,
@@ -1338,21 +1217,6 @@
     padding: 8px 10px;
     font-size: 12.5px;
     border-radius: 8px;
-  }
-
-  .vault-popover {
-    position: fixed !important;
-    left: 8px !important;
-    right: 8px !important;
-    bottom: calc(64px + env(safe-area-inset-bottom, 0px)) !important;
-    top: auto !important;
-    width: auto !important;
-    max-width: none !important;
-    max-height: 76dvh !important;
-    border-radius: 16px !important;
-    z-index: 98 !important;
-    overscroll-behavior: contain;
-    animation: mobilePopoverRise 200ms cubic-bezier(0.32, 0.72, 0, 1);
   }
 
   .toast-pill {
@@ -1485,23 +1349,6 @@
     flex-shrink: 0;
   }
 
-  .base-header-right.base-tools-quiet > .ghost-tool:not(.active),
-  .base-header-right.base-tools-quiet > .popover-anchor > .ghost-tool:not(.active) {
-    opacity: 0.88;
-  }
-
-  .bulk-action-bar {
-    gap: 6px;
-    padding: 8px;
-  }
-
-  .bulk-prop-col-select,
-  .bulk-prop-val-input {
-    max-width: none;
-    width: auto;
-    flex: 1 1 120px;
-  }
-
   /* 1. Table View: mobile sticky title column + crisp horizontal scroll */
   .table-wrap {
     overflow-x: auto;
@@ -1576,14 +1423,6 @@
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;
-  }
-
-  .table-name-th-inner,
-  .table-name-cell-inner {
-    max-width: calc(46vw - 14px);
-    width: 100%;
-    overflow: hidden;
-    gap: 4px;
   }
 
   /* Single-column tables (Name + optional + button only): fill the full page width */
@@ -1772,107 +1611,6 @@
     min-height: 40px;
   }
 
-  .chrono-year-group {
-    grid-template-columns: 1fr !important;
-    gap: 6px;
-  }
-
-  /* Knowledge Graph touch canvas + compact swipeable legend */
-  .graph-canvas {
-    touch-action: none;
-  }
-
-  .graph-header {
-    padding: 8px 10px;
-    gap: 6px;
-  }
-
-  .graph-header input.input {
-    width: 100% !important;
-    flex: 1 1 160px;
-  }
-
-  .graph-legend {
-    flex-wrap: nowrap !important;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    padding: 6px 10px;
-  }
-
-  .graph-legend::-webkit-scrollbar {
-    display: none;
-  }
-
-  .graph-legend-pill {
-    flex-shrink: 0;
-  }
-
-  /* App Settings, Admin Portal, Server Accounts, Trash & Import Modals mobile fit */
-  .admin-stats-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .accounts-table,
-  .accounts-table tbody,
-  .accounts-table tr,
-  .accounts-table td {
-    display: block;
-    width: 100%;
-    max-width: none !important;
-    white-space: normal !important;
-  }
-
-  .accounts-table thead {
-    display: none;
-  }
-
-  .accounts-table tr {
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 8px 10px;
-    margin-bottom: 8px;
-    background: color-mix(in srgb, var(--text) 2.5%, transparent);
-  }
-
-  .accounts-table td {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 4px 0 !important;
-    border: none !important;
-    text-align: right;
-  }
-
-  .accounts-table td[data-label]::before {
-    content: attr(data-label);
-    font-size: 12px;
-    color: var(--muted);
-    font-weight: 500;
-    text-align: left;
-  }
-
-  .accounts-table td.accounts-name {
-    font-size: 14.5px;
-    font-weight: 600;
-    padding-bottom: 6px !important;
-    border-bottom: 1px solid var(--border) !important;
-    margin-bottom: 4px;
-  }
-
-  .accounts-table td.accounts-actions {
-    justify-content: flex-end;
-    padding-top: 6px !important;
-    border-top: 1px solid var(--border) !important;
-    margin-top: 4px;
-  }
-
-  .modal-head {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
   .settings-server-row,
   .vault-server-row {
     flex-wrap: wrap;
@@ -1885,32 +1623,6 @@
     text-overflow: ellipsis;
   }
 
-  .theme-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-  }
-
-  /* Peek Card on phones: hide desktop side/center toggle & show crisp full-page edit button */
-  .peek-mode-btn {
-    display: none !important;
-  }
-
-  .peek-expand-btn::after {
-    content: " Open";
-    font-size: 12px;
-    font-weight: 500;
-  }
-
-  .peek-mobile-open-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    margin-top: 10px;
-    min-height: 40px;
-    font-size: 14px;
-    font-weight: 500;
-  }
-
   /* Bigger tappable Undo toast above mobile nav bar */
   .toast-pill {
     padding: 9px 14px;
@@ -1920,22 +1632,6 @@
   .toast-pill .btn {
     min-height: 32px;
     padding: 4px 10px;
-  }
-
-  /* Accounts / Admin / Teams / Enterprise modal polish on phones */
-  .accounts-tabs {
-    flex-wrap: nowrap !important;
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-    padding-bottom: 4px;
-  }
-
-  .accounts-tabs > .btn {
-    flex-shrink: 0;
-  }
-
-  .admin-stats-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
 
   /* Comfortable reading & editing type size on phones */

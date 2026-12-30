@@ -1,9 +1,10 @@
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import type { TrackrClient, TrackrNode } from "./api";
+import { computeAnchoredPopoverStyle } from "./anchoredPopover";
 import { isDragLeavingElement } from "./dragTransfer";
 import { hotkeyHint } from "./hotkeys";
-import { IconChevronsUpDown, IconPlus, IconSearch, IconSidebar } from "./Icons";
+import { IconChevronsUpDown, IconPlus, IconSearch, IconSidebar, IconX } from "./Icons";
 import { NotificationsBell } from "./NotificationsPopover";
 import { TabPickerPopover, type TabPickerCandidate } from "./modals/TabPickerPopover";
 import { pageIcon } from "./pageView";
@@ -21,6 +22,9 @@ export interface TabBarProps<C extends TabPickerCandidate> {
   breadcrumbs: TrackrNode[];
   containerTab: ContainerTab;
   saveStatus?: SaveStatus;
+  saveError?: string;
+  onRetrySave?: () => Promise<void> | void;
+  onCopyPageContent?: () => Promise<void> | void;
   onRetryConnect?: () => void;
   /** A synced device's sync state; absent on home and unsynced vaults. */
   canReopenClosedTab?: boolean;
@@ -66,6 +70,9 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
   const [dragTabId, setDragTabId] = createSignal<string | null>(null);
   const [dropTargetTabId, setDropTargetTabId] = createSignal<string | null>(null);
   const [tabSheetOpen, setTabSheetOpen] = createSignal(false);
+  const [saveErrorOpen, setSaveErrorOpen] = createSignal(false);
+  const [retryingSave, setRetryingSave] = createSignal(false);
+  let saveErrorBtnEl: HTMLButtonElement | undefined;
   const [closingTabIds, setClosingTabIds] = createSignal<Set<string>>(new Set());
   const [openingTabIds, setOpeningTabIds] = createSignal<Set<string>>(new Set());
   const [lockedTabWidth, setLockedTabWidth] = createSignal<number | null>(null);
@@ -174,19 +181,31 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
     openTimers.clear();
   });
 
+  createEffect(
+    () => props.saveStatus,
+    (st) => {
+      if (st !== "error") {
+        setSaveErrorOpen(false);
+        setRetryingSave(false);
+      }
+    },
+  );
+
   onSettled(() => {
     const closeMenu = () => {
       setCtxMenu(null);
       setCrumbMenu(null);
+      setSaveErrorOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && (ctxMenu() || crumbMenu() || tabSheetOpen())) {
+      if (e.key === "Escape" && (ctxMenu() || crumbMenu() || tabSheetOpen() || saveErrorOpen())) {
         e.preventDefault();
         e.stopPropagation();
         e.stopImmediatePropagation();
         setCtxMenu(null);
         setCrumbMenu(null);
         setTabSheetOpen(false);
+        setSaveErrorOpen(false);
       }
     };
     window.addEventListener("click", closeMenu);
@@ -200,6 +219,7 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
   onCleanup(() => {
     setCtxMenu(null);
     setCrumbMenu(null);
+    setSaveErrorOpen(false);
   });
 
   return (
@@ -594,26 +614,108 @@ export function TabBar<C extends TabPickerCandidate>(props: TabBarProps<C>) {
           <Show
             when={props.saveStatus === "offline" && props.onRetryConnect}
             fallback={
-              <span
-                class={`save-status-pill status-${props.saveStatus}`}
-                title={
-                  props.saveStatus === "saving"
-                    ? "Saving changes to local SQLite…"
-                    : props.saveStatus === "saved"
-                      ? "All changes saved locally"
-                      : props.saveStatus === "offline"
-                        ? "Disconnected from Trackr server"
-                        : "Save failed — check connection"
+              <Show
+                when={props.saveStatus === "error"}
+                fallback={
+                  <span
+                    class={`save-status-pill status-${props.saveStatus}`}
+                    title={
+                      props.saveStatus === "saving"
+                        ? "Saving changes to local SQLite…"
+                        : props.saveStatus === "saved"
+                          ? "All changes saved locally"
+                          : "Disconnected from Trackr server"
+                    }
+                  >
+                    {props.saveStatus === "saving"
+                      ? "◌ Saving…"
+                      : props.saveStatus === "saved"
+                        ? "✓ Saved"
+                        : "○ Offline"}
+                  </span>
                 }
               >
-                {props.saveStatus === "saving"
-                  ? "◌ Saving…"
-                  : props.saveStatus === "saved"
-                    ? "✓ Saved"
-                    : props.saveStatus === "offline"
-                      ? "○ Offline"
-                      : "! Save failed"}
-              </span>
+                <div class="popover-anchor">
+                  <button
+                    ref={(el) => {
+                      saveErrorBtnEl = el;
+                    }}
+                    type="button"
+                    class="save-status-pill status-error is-action"
+                    aria-haspopup="dialog"
+                    aria-expanded={saveErrorOpen() ? "true" : "false"}
+                    title="Save failed — click for error details and retry"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSaveErrorOpen(!saveErrorOpen());
+                    }}
+                  >
+                    ! Save failed
+                  </button>
+                  <Show when={saveErrorOpen()}>
+                    <Portal>
+                      <div
+                        class="base-popover save-error-popover"
+                        role="dialog"
+                        aria-label="Save error details"
+                        style={computeAnchoredPopoverStyle(saveErrorBtnEl, {
+                          minWidth: 270,
+                          maxHeight: 260,
+                          align: "right",
+                        })}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div class="row" style="justify-content: space-between; align-items: center; gap: 8px; padding: 4px 6px">
+                          <strong style="font-size: 12.5px; color: var(--danger, #e5484d)">Save failed</strong>
+                          <button
+                            type="button"
+                            class="icon-btn"
+                            aria-label="Close save error details"
+                            onClick={() => setSaveErrorOpen(false)}
+                          >
+                            <IconX size={13} />
+                          </button>
+                        </div>
+                        <div
+                          class="save-error-detail"
+                          style="padding: 6px 8px; margin: 2px 6px 8px; border-radius: 6px; background: var(--subtle-bg); font-size: 12px; line-height: 1.4; word-break: break-word"
+                        >
+                          {props.saveError || "Could not save your latest changes. Check your connection and try again."}
+                        </div>
+                        <div class="row" style="gap: 6px; padding: 0 6px 4px; flex-wrap: wrap">
+                          <button
+                            type="button"
+                            class="btn compact primary"
+                            disabled={retryingSave() || !props.onRetrySave}
+                            onClick={async () => {
+                              if (!props.onRetrySave || retryingSave()) return;
+                              setRetryingSave(true);
+                              try {
+                                await props.onRetrySave();
+                              } finally {
+                                setRetryingSave(false);
+                              }
+                            }}
+                          >
+                            {retryingSave() ? "Retrying…" : "Retry save"}
+                          </button>
+                          <Show when={props.onCopyPageContent}>
+                            <button
+                              type="button"
+                              class="btn compact"
+                              onClick={() => {
+                                void props.onCopyPageContent?.();
+                              }}
+                            >
+                              Copy page content
+                            </button>
+                          </Show>
+                        </div>
+                      </div>
+                    </Portal>
+                  </Show>
+                </div>
+              </Show>
             }
           >
             <button

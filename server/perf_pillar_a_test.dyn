@@ -412,5 +412,81 @@ fn test_server_pass3_delta_block_deleted_reader_try_checkout_and_wal_snapshots()
     bk_ok := core.ensure_daily_backup_snapshot(core.db_path(app.engine), core.backups_dir(app.engine), BackupsKept)
     testing.expect(bk_ok, "ensure_daily_backup_snapshot works while db_gate is held")
     sq.checkin(&app.db_gate)
+
+    // 3. Semantic search lazily populates the packed embedding cache on reader, and
+    //    evict_idle_reader_pool evicts it cleanly to keep idle server RSS bounded.
+    testing.expect(!core.embedding_cache_has(disk_eng.boot_nonce, dws.id), "embedding cache is cold before semantic search")
+    {
+      rl := acquire_reader(&app)
+      defer release_reader(rl)
+      _ = core.hybrid_search_nodes(rl.engine, dws.id, "Hello Page", 10, "semantic") catch {}
+    }
+    testing.expect(core.embedding_cache_has(disk_eng.boot_nonce, dws.id), "semantic search populated packed embedding cache")
+    evict_idle_reader_pool(&app)
+    testing.expect(!core.embedding_cache_has(disk_eng.boot_nonce, dws.id), "evict_idle_reader_pool evicted workspace embedding cache")
+  }
+}
+
+fn test_server_concurrency_burst_readers_fast_meta_and_async_slots() {
+  region {
+    dir := strings.format("/tmp/trackr-srv-conc-{}", core.random_token() catch "c64")
+    fs.make_directory_all(dir) catch {}
+    defer fs.remove_tree_in(dir) catch {}
+    db_file := strings.format("{}/vault.trackr", dir)
+    disk_eng := core.open_sqlite(db_file) catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer core.close_engine(disk_eng)
+    dws := core.ensure_workspace(disk_eng, "default", "ConcVault") catch .{}
+    _ = core.create_node(disk_eng, .{ workspace_id: dws.id, title: "Alpha", body_md: "Fast path isolation" }) catch {}
+
+    set_desktop_mode(false)
+    app := ServerApp{ engine: disk_eng }
+    init_reader_pool(&app)
+    defer close_reader_pool(&app)
+
+    // 1. Cold boot opens ONLY InitialReadEngines (2) readers to preserve minimal RSS.
+    testing.expect_equal(reader_pool_count(&app), InitialReadEngines, "boot opens only InitialReadEngines readers")
+
+    // 2. Holding both initial readers busy triggers lazy burst expansion (slot 2) without blocking,
+    //    AND dedicated meta_reader still answers fast_data_version() with zero contention.
+    sq.checkout(&app.readers[0].gate)
+    sq.checkout(&app.readers[1].gate)
+    dv0 := fast_data_version(&app)
+    testing.expect(dv0.ok && dv0.dv > 0, "fast_data_version works while all initial reader slots are busy")
+    burst := acquire_reader(&app)
+    testing.expect(
+      burst.engine != nil && burst.gate != &app.readers[0].gate && burst.gate != &app.readers[1].gate && burst.gate != &app.db_gate,
+      "acquire_reader lazily opened burst reader slot when initial slots were busy",
+    )
+    testing.expect_equal(reader_pool_count(&app), InitialReadEngines + 1, "reader_pool_count expanded to 3 under burst")
+    release_reader(burst)
+    sq.checkin(&app.readers[1].gate)
+    sq.checkin(&app.readers[0].gate)
+
+    // 3. Writes bump fast_data_version() so bootstrap fast-path never serves stale data.
+    _ = core.create_node(disk_eng, .{ workspace_id: dws.id, title: "Beta", body_md: "Write invalidation" }) catch {}
+    dv1 := fast_data_version(&app)
+    testing.expect(dv1.ok && dv1.dv > dv0.dv, "fast_data_version advances after write")
+
+    // 4. shrink_burst_readers cleanly closes burst readers back down to InitialReadEngines.
+    shrink_burst_readers(&app)
+    testing.expect_equal(reader_pool_count(&app), InitialReadEngines, "shrink_burst_readers dropped pool back to InitialReadEngines")
+
+    // 5. AsyncResultPool round-trips both inline (<=32 KiB) and transient heap (>32 KiB) bodies cleanly.
+    small_slot := publish_async_result(200, #cast([]const u8, "{\"ok\":true}"), false, "\"etag-1\"")
+    testing.expect(small_slot != NoAsyncResultSlot, "published inline async result")
+    taken_small := take_and_release_async_result(small_slot)
+    testing.expect(taken_small.ok && taken_small.status == 200 && taken_small.etag == "\"etag-1\"", "took inline async result")
+    testing.expect(#cast(str, taken_small.body) == "{\"ok\":true}", "inline async body intact")
+
+    big_buf := #alloc_many(u8, AsyncInlineBufBytes + 4096)
+    for i in 0..big_buf.len { big_buf[i] = #cast(u8, 'A' + (i % 26)) }
+    big_slot := publish_async_result(200, big_buf, true, "\"etag-big\"")
+    testing.expect(big_slot != NoAsyncResultSlot, "published transient heap async result")
+    taken_big := take_and_release_async_result(big_slot)
+    testing.expect(taken_big.ok && taken_big.is_gzip && taken_big.body.len == big_buf.len, "took transient heap async result")
+    testing.expect(taken_big.body[0] == 'A' && taken_big.body[big_buf.len - 1] == big_buf[big_buf.len - 1], "transient heap body intact")
   }
 }

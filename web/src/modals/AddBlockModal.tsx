@@ -36,6 +36,12 @@ export function AddBlockModal(props: {
   /** The built-in collection templates a new collection can start from. */
   starters: BuiltinTemplate[];
   onClose: () => void;
+  askConfirm?: (opts: {
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    danger?: boolean;
+  }) => Promise<boolean>;
   onAdd: (block: {
     kind: string;
     title: string;
@@ -49,7 +55,6 @@ export function AddBlockModal(props: {
 }) {
   const kind = () => props.initialKind;
   let dialogRef: HTMLFormElement | undefined;
-  useDialogA11y(() => dialogRef);
   const BLOCK_KIND_META: Record<
     AddBlockKind,
     { icon: string; heading: string; subtitle: string; submitLabel: string }
@@ -112,6 +117,41 @@ export function AddBlockModal(props: {
     props.reports?.[0] ? String(props.reports[0].id) : "",
   );
   const [existingPageId, setExistingPageId] = createSignal("");
+
+  const isDirty = () =>
+    title().trim().length > 0 ||
+    starterId() !== "" ||
+    scope() !== (props.initialScope ?? "local") ||
+    selectedModels().length > 0 ||
+    sourceContainers().length > 0 ||
+    sourceCollections().length > 0 ||
+    extraFields().trim().length > 0 ||
+    existingPageId() !== "" ||
+    (kind() === "button" && (label() !== "+ New Page" || buttonAction() !== "create")) ||
+    (kind() === "collection" && colDisplay() !== "inline") ||
+    (kind() === "collection" && collectionMode() === "linked" && linkedSearch().trim().length > 0);
+
+  let closingPrompt = false;
+  async function requestClose() {
+    if (closingPrompt) return;
+    if (isDirty() && props.askConfirm) {
+      closingPrompt = true;
+      try {
+        const ok = await props.askConfirm({
+          title: "Discard block draft?",
+          message: "You have unsaved settings for this block. Discard them and close?",
+          confirmLabel: "Discard",
+          danger: true,
+        });
+        if (!ok) return;
+      } finally {
+        closingPrompt = false;
+      }
+    }
+    props.onClose();
+  }
+
+  useDialogA11y(() => dialogRef, { onEscape: () => void requestClose() });
 
   function toggleModel(name: string) {
     const cur = selectedModels();
@@ -244,7 +284,7 @@ export function AddBlockModal(props: {
   }
 
   return (
-    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
+    <div class="modal-backdrop" {...backdropCloser(() => void requestClose())}>
       <form
         ref={dialogRef}
         class="modal"
@@ -266,7 +306,7 @@ export function AddBlockModal(props: {
               {BLOCK_KIND_META[kind()].subtitle}
             </div>
           </div>
-          <button type="button" class="icon-btn" onClick={props.onClose}><IconX size={14} /></button>
+          <button type="button" class="icon-btn" onClick={() => void requestClose()}><IconX size={14} /></button>
         </div>
 
         <Show when={kind() === "collection" && props.allCollections.length > 0}>
@@ -278,7 +318,7 @@ export function AddBlockModal(props: {
                 class={collectionMode() === "new" ? "active" : ""}
                 onClick={() => setCollectionMode("new")}
               >
-                ⊞ New database
+                ⊞ New collection
               </button>
               <button
                 type="button"
@@ -286,7 +326,7 @@ export function AddBlockModal(props: {
                 class={collectionMode() === "linked" ? "active" : ""}
                 onClick={() => setCollectionMode("linked")}
               >
-                ↗ Linked view of database
+                ↗ Linked collection view
               </button>
             </div>
           </div>
@@ -295,7 +335,7 @@ export function AddBlockModal(props: {
         <Show when={kind() === "collection" && collectionMode() === "linked"}>
           <div class="field">
             <label>
-              <span>Select source database</span>
+              <span>Select source collection</span>
               <span>independent filters, sorts &amp; views</span>
             </label>
             <input
@@ -303,7 +343,7 @@ export function AddBlockModal(props: {
               ref={(el) => focusInput(el)}
               value={linkedSearch()}
               onInput={(e) => setLinkedSearch(e.currentTarget.value)}
-              placeholder="Filter databases by name…"
+              placeholder="Filter collections by name…"
             />
             <div class="popover-list" style="max-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 4px; margin-top: 4px">
               <For each={filteredCollections()}>
@@ -331,7 +371,7 @@ export function AddBlockModal(props: {
               </For>
               <Show when={filteredCollections().length === 0}>
                 <div class="muted" style="padding: 8px; font-size: 12px">
-                  No matching databases
+                  No matching collections
                 </div>
               </Show>
             </div>
@@ -406,10 +446,10 @@ export function AddBlockModal(props: {
         <Show when={kind() === "collection" && collectionMode() === "new"}>
           <div class="field">
             <label>
-              <span>Open entries in</span>
+              <span>Open items in</span>
               <span>
                 {openIn() === "full"
-                  ? "Full document"
+                  ? "Full page"
                   : openIn() === "side"
                     ? "Side drawer"
                     : "Centered card"}
@@ -575,7 +615,7 @@ export function AddBlockModal(props: {
           <div class="sources-box">
             <Show when={props.allCollections.length > 0}>
               <div class="field">
-                <label><span>Tie in Existing Collections</span><span>union rows</span></label>
+                <label><span>Tie in Existing Collections</span><span>combine items</span></label>
                 <div class="source-chip-list">
                   <For each={props.allCollections}>
                     {(col) => (
@@ -675,7 +715,7 @@ export function AddBlockModal(props: {
         </Show>
 
         <div class="modal-footer">
-          <button type="button" class="btn" onClick={props.onClose}>Cancel</button>
+          <button type="button" class="btn" onClick={() => void requestClose()}>Cancel</button>
           <button
             type="submit"
             class="btn primary"

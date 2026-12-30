@@ -16,6 +16,7 @@ import {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSheet, useSheetMounted } from "./BottomSheet";
 import {
+  IconBell,
   IconCalendar,
   IconCheckSquare,
   IconChevronDown,
@@ -27,6 +28,7 @@ import {
   IconFileText,
   IconFolderPlus,
   IconMapPin,
+  IconMoreHorizontal,
   IconPlus,
   IconSearch,
   IconSettings,
@@ -132,6 +134,9 @@ export interface SidebarDrawerProps {
   onTrashPage: (node: TrackrNode) => void;
   onOpenTrash: () => void;
   onOpenVaultSwitcher: () => void;
+  onOpenSettings?: () => void;
+  onOpenNotifications?: () => void;
+  unreadNotifications?: number;
   isViewer?: boolean;
 }
 
@@ -149,12 +154,14 @@ interface SidebarRowThemeStyles {
   textDimColor: string;
 }
 
+const MAX_VISUAL_INDENT_DEPTH = 5;
 const DEPTH_PAD_CACHE = new Map<number, { paddingLeft: number }>();
 function depthPaddingStyle(depth: number): { paddingLeft: number } {
-  let hit = DEPTH_PAD_CACHE.get(depth);
+  const clamped = Math.min(Math.max(0, depth), MAX_VISUAL_INDENT_DEPTH);
+  let hit = DEPTH_PAD_CACHE.get(clamped);
   if (!hit) {
-    hit = { paddingLeft: 6 + depth * 14 };
-    DEPTH_PAD_CACHE.set(depth, hit);
+    hit = { paddingLeft: 6 + clamped * 14 };
+    DEPTH_PAD_CACHE.set(clamped, hit);
   }
   return hit;
 }
@@ -240,6 +247,15 @@ const SidebarTreeRow = memo(function SidebarTreeRow({
           {title}
         </Text>
       </Pressable>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Actions for ${title}`}
+        style={({ pressed }) => [styles.rowMenuBtn, pressed && { opacity: 0.55 }]}
+        onPress={() => onLongPressNode(node)}
+      >
+        <IconMoreHorizontal size={15} color={themeStyles.iconMutedColor} />
+      </Pressable>
     </View>
   );
 });
@@ -275,6 +291,9 @@ export const SidebarDrawer = memo(function SidebarDrawer({
   onTrashPage,
   onOpenTrash,
   onOpenVaultSwitcher,
+  onOpenSettings,
+  onOpenNotifications,
+  unreadNotifications = 0,
   isViewer = false,
 }: SidebarDrawerProps) {
   const { theme, scaleFactor, sidebarSort, setSidebarSort } = useTheme();
@@ -468,10 +487,10 @@ export const SidebarDrawer = memo(function SidebarDrawer({
             key: `tree-${n.id}`,
             node: n,
             depth,
-            hasChildren: kids.length > 0 && depth < 6,
+            hasChildren: kids.length > 0,
             expanded: isExp,
           });
-          if (kids.length > 0 && isExp && depth < 6) {
+          if (kids.length > 0 && isExp && depth < 32) {
             walk(n.id, depth + 1);
           }
         }
@@ -741,58 +760,85 @@ export const SidebarDrawer = memo(function SidebarDrawer({
                 );
               };
               const hasExpanded = Object.values(expandedIds).some(Boolean);
+              const showExpand = Boolean(onExpandAll && hasParentFolders && hasCollapsedFolders);
+              const showCollapse = !showExpand && Boolean(onCollapseAll && hasExpanded);
               return (
                 <View style={styles.sectionHead}>
-                  <Text style={[styles.sectionHeadTxt, rowThemeStyles.sectionHeadTxt]}>Pages</Text>
+                  <Text style={[styles.sectionHeadTxt, rowThemeStyles.sectionHeadTxt]} numberOfLines={1}>
+                    Pages
+                  </Text>
                   <View style={styles.headActions}>
                     <Pressable
                       accessibilityRole="button"
                       accessibilityLabel={`Sort pages: ${sortLabel}`}
-                      hitSlop={6}
                       onPress={cycleSort}
-                      style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
+                      style={({ pressed }) => [styles.headSortBtn, pressed && { opacity: 0.65 }]}
                     >
-                      {sidebarSort === "manual" ? (
-                        <IconChevronsUpDown size={13} color={rowThemeStyles.textDimColor} />
-                      ) : (
-                        <Text style={[styles.headSortTxt, { color: rowThemeStyles.accentColor }]}>
-                          {sidebarSort === "alpha" ? "Az" : "◷"}
+                      <View
+                        style={[
+                          styles.headSortPill,
+                          {
+                            backgroundColor:
+                              sidebarSort === "manual" ? theme.bgInput : theme.accentBg,
+                            borderColor:
+                              sidebarSort === "manual" ? theme.border : theme.accentBorder,
+                          },
+                        ]}
+                      >
+                        <IconChevronsUpDown
+                          size={11}
+                          color={
+                            sidebarSort === "manual"
+                              ? rowThemeStyles.iconMutedColor
+                              : rowThemeStyles.accentColor
+                          }
+                        />
+                        <Text
+                          style={[
+                            styles.headSortTxt,
+                            {
+                              color:
+                                sidebarSort === "manual"
+                                  ? theme.textSoft
+                                  : rowThemeStyles.accentColor,
+                            },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {sortLabel}
                         </Text>
-                      )}
+                      </View>
                     </Pressable>
-                    {onExpandAll && hasParentFolders && hasCollapsedFolders && (
+                    {showExpand && (
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel="Expand all folders"
-                        hitSlop={6}
                         onPress={() => {
                           void Haptics.selectionAsync();
-                          onExpandAll();
+                          onExpandAll?.();
                         }}
                         style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                       >
-                        <IconChevronDown size={13} color={rowThemeStyles.textDimColor} />
+                        <IconChevronDown size={15} color={rowThemeStyles.iconMutedColor} />
                       </Pressable>
                     )}
-                    {onCollapseAll && hasExpanded && (
+                    {showCollapse && (
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel="Collapse all folders"
-                        hitSlop={6}
                         onPress={() => {
                           void Haptics.selectionAsync();
-                          onCollapseAll();
+                          onCollapseAll?.();
                         }}
                         style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                       >
-                        <IconChevronRight size={13} color={rowThemeStyles.textDimColor} />
+                        <IconChevronRight size={15} color={rowThemeStyles.iconMutedColor} />
                       </Pressable>
                     )}
                     {onRevealActivePage && currentPageId !== null && (
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel="Reveal active page"
-                        hitSlop={6}
                         onPress={() => {
                           void Haptics.selectionAsync();
                           pendingRevealRef.current = true;
@@ -821,14 +867,13 @@ export const SidebarDrawer = memo(function SidebarDrawer({
                         }}
                         style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                       >
-                        <IconMapPin size={12.5} color={rowThemeStyles.textDimColor} />
+                        <IconMapPin size={14} color={rowThemeStyles.iconMutedColor} />
                       </Pressable>
                     )}
                     {!isViewer && (
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel="New page"
-                        hitSlop={8}
                         style={({ pressed }) => [styles.headIconBtn, pressed && { opacity: 0.6 }]}
                         onPress={() => {
                           void Haptics.selectionAsync();
@@ -836,7 +881,7 @@ export const SidebarDrawer = memo(function SidebarDrawer({
                           onNewPage(null);
                         }}
                       >
-                        <IconPlus size={14} color={rowThemeStyles.iconMutedColor} />
+                        <IconPlus size={16} color={rowThemeStyles.iconMutedColor} />
                       </Pressable>
                     )}
                   </View>
@@ -888,41 +933,15 @@ export const SidebarDrawer = memo(function SidebarDrawer({
           }}
         />
 
-        {/* Single-Row Sidebar Footer (Vault switcher + Bookmarks & Trash icons) */}
-        <View style={[styles.vaultFooter, { borderTopColor: theme.border }]}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Switch vault (${vaultDisplayName})`}
-            style={({ pressed }) => [
-              styles.vaultTrigger,
-              pressed && { backgroundColor: theme.surfaceHover },
-            ]}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              onClose();
-              onOpenVaultSwitcher();
-            }}
-          >
-            <View
-              style={[
-                styles.statusDot,
-                { backgroundColor: connected ? theme.ok : theme.err },
-              ]}
-            />
-            <Text style={[styles.vaultName, { color: theme.text }]} numberOfLines={1}>
-              {vaultDisplayName}
-            </Text>
-            <IconChevronsUpDown size={13} color={theme.textDim} />
-          </Pressable>
-
-          <View style={styles.footerActions}>
+        {/* Sidebar Footer: Quick Utility Strip + Vault Switcher & Direct Settings */}
+        <View style={[styles.footerContainer, { borderTopColor: theme.border }]}>
+          <View style={[styles.footerUtilityRow, { borderBottomColor: theme.border }]}>
             {onOpenTasks && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Open Tasks Inbox"
-                hitSlop={6}
                 style={({ pressed }) => [
-                  styles.footerIconBtn,
+                  styles.footerUtilBtn,
                   pressed && { backgroundColor: theme.surfaceHover },
                 ]}
                 onPress={() => {
@@ -931,7 +950,36 @@ export const SidebarDrawer = memo(function SidebarDrawer({
                   onOpenTasks();
                 }}
               >
-                <IconCheckSquare size={15} color={theme.ok} />
+                <IconCheckSquare size={16} color={theme.ok} />
+              </Pressable>
+            )}
+            {onOpenNotifications && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  unreadNotifications > 0
+                    ? `Notifications (${unreadNotifications} unread)`
+                    : "Notifications inbox"
+                }
+                style={({ pressed }) => [
+                  styles.footerUtilBtn,
+                  pressed && { backgroundColor: theme.surfaceHover },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onClose();
+                  onOpenNotifications();
+                }}
+              >
+                <IconBell
+                  size={16}
+                  color={unreadNotifications > 0 ? theme.accent : theme.textMuted}
+                />
+                {unreadNotifications > 0 && (
+                  <Text style={[styles.footerCountTxt, { color: theme.accent }]}>
+                    {unreadNotifications > 99 ? "99+" : unreadNotifications}
+                  </Text>
+                )}
               </Pressable>
             )}
             {onOpenBookmarks && (
@@ -940,9 +988,8 @@ export const SidebarDrawer = memo(function SidebarDrawer({
                 accessibilityLabel={
                   bookmarksCount > 0 ? `Bookmarks (${bookmarksCount})` : "Bookmarks"
                 }
-                hitSlop={6}
                 style={({ pressed }) => [
-                  styles.footerIconBtn,
+                  styles.footerUtilBtn,
                   pressed && { backgroundColor: theme.surfaceHover },
                 ]}
                 onPress={() => {
@@ -951,7 +998,7 @@ export const SidebarDrawer = memo(function SidebarDrawer({
                   onOpenBookmarks();
                 }}
               >
-                <IconStar size={15} color={bookmarksCount > 0 ? theme.accent : theme.textMuted} />
+                <IconStar size={16} color={bookmarksCount > 0 ? theme.accent : theme.textMuted} />
                 {bookmarksCount > 0 && (
                   <Text style={[styles.footerCountTxt, { color: theme.textMuted }]}>
                     {bookmarksCount}
@@ -962,9 +1009,8 @@ export const SidebarDrawer = memo(function SidebarDrawer({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={trashCount > 0 ? `Trash (${trashCount})` : "Trash"}
-              hitSlop={6}
               style={({ pressed }) => [
-                styles.footerIconBtn,
+                styles.footerUtilBtn,
                 pressed && { backgroundColor: theme.surfaceHover },
               ]}
               onPress={() => {
@@ -973,13 +1019,58 @@ export const SidebarDrawer = memo(function SidebarDrawer({
                 onOpenTrash();
               }}
             >
-              <IconTrash size={15} color={theme.textMuted} />
+              <IconTrash size={16} color={theme.textMuted} />
               {trashCount > 0 && (
                 <Text style={[styles.footerCountTxt, { color: theme.textMuted }]}>
                   {trashCount}
                 </Text>
               )}
             </Pressable>
+          </View>
+
+          <View style={styles.vaultFooter}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Switch vault (${vaultDisplayName})`}
+              style={({ pressed }) => [
+                styles.vaultTrigger,
+                pressed && { backgroundColor: theme.surfaceHover },
+              ]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                onClose();
+                onOpenVaultSwitcher();
+              }}
+            >
+              <View
+                style={[
+                  styles.statusDot,
+                  { backgroundColor: connected ? theme.ok : theme.err },
+                ]}
+              />
+              <Text style={[styles.vaultName, { color: theme.text }]} numberOfLines={1}>
+                {vaultDisplayName}
+              </Text>
+              <IconChevronsUpDown size={13} color={theme.textDim} />
+            </Pressable>
+
+            {onOpenSettings && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="App Settings"
+                style={({ pressed }) => [
+                  styles.footerSettingsBtn,
+                  pressed && { backgroundColor: theme.surfaceHover },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onClose();
+                  onOpenSettings();
+                }}
+              >
+                <IconSettings size={17} color={theme.textSoft} />
+              </Pressable>
+            )}
           </View>
         </View>
       </Animated.View>
@@ -1080,7 +1171,18 @@ export const SidebarDrawer = memo(function SidebarDrawer({
                   onPress={() => {
                     const target = menuNode;
                     deferAfterMenuClose(() => {
-                      onTrashPage(target);
+                      Alert.alert(
+                        "Move to Trash?",
+                        `Move "${target.title || "Untitled"}" to Trash? You can restore it from Trash later.`,
+                        [
+                          { text: "Cancel", style: "cancel" },
+                          {
+                            text: "Move to Trash",
+                            style: "destructive",
+                            onPress: () => onTrashPage(target),
+                          },
+                        ],
+                      );
                     });
                   }}
                 >
@@ -1193,9 +1295,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     height: SIDEBAR_SECTION_HEAD_HEIGHT,
-    paddingHorizontal: 12,
-    paddingTop: 12,
-    paddingBottom: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 0,
   },
   sectionHeadLeft: {
     flexDirection: "row",
@@ -1206,22 +1307,38 @@ const styles = StyleSheet.create({
     fontSize: 11.5,
     fontWeight: "600",
     letterSpacing: 0.3,
+    flexShrink: 1,
   },
   headActions: {
     flexDirection: "row",
     alignItems: "center",
     gap: 2,
   },
+  headSortBtn: {
+    minHeight: 40,
+    justifyContent: "center",
+    alignItems: "center",
+    paddingHorizontal: 2,
+  },
+  headSortPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
   headIconBtn: {
-    width: 26,
-    height: 26,
-    borderRadius: 6,
+    width: 40,
+    height: 40,
+    borderRadius: 8,
     alignItems: "center",
     justifyContent: "center",
   },
   headSortTxt: {
-    fontSize: 11,
-    fontWeight: "700",
+    fontSize: 11.5,
+    fontWeight: "600",
   },
   emptyHint: {
     fontSize: 12.5,
@@ -1263,23 +1380,59 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 14,
   },
+  rowMenuBtn: {
+    width: 36,
+    height: 40,
+    borderRadius: 7,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  footerContainer: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  footerUtilityRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingHorizontal: 6,
+    paddingVertical: 3,
+    gap: 2,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  footerUtilBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    minHeight: 40,
+    borderRadius: 8,
+  },
   vaultFooter: {
     flexDirection: "row",
     alignItems: "center",
     gap: 4,
     paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 5,
   },
   vaultTrigger: {
     flex: 1,
     minWidth: 0,
+    minHeight: 40,
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     paddingHorizontal: 8,
     paddingVertical: 7,
     borderRadius: 8,
+  },
+  footerSettingsBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
   },
   statusDot: {
     width: 7,

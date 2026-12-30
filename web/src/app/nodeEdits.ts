@@ -27,7 +27,7 @@ import {
 } from "../api";
 import { splitCanvasBody } from "../canvasBody";
 import { isCanvasPageNode } from "../pageView";
-import { rewriteWikilinksInMarkdown, wikilinkUnsafeTitleChars } from "../markdownHelpers";
+import { wikilinkUnsafeTitleChars } from "../markdownLeaf";
 import { isCollectionPage, isRow, VIEW_NAMES, viewSwitchBlocked, type PageView } from "../pageView";
 import type { WorkspaceTab } from "../workspacePrefs";
 import type { BodySaveQueue } from "./bodySaveQueue";
@@ -767,6 +767,7 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       candidateIds = [...candidateSet];
     }
 
+    const { rewriteWikilinksInMarkdown } = await import("../markdownHelpers");
     const ids: number[] = [];
     let links = 0;
     let skipped = 0;

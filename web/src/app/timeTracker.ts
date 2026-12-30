@@ -138,6 +138,17 @@ export function discardPageTimer(): void {
   ensureTicker();
 }
 
+export function restorePageTimer(timer: ActivePageTimer, now = Date.now()): void {
+  const next: ActivePageTimer = {
+    ...timer,
+    startedAt: timer.paused ? timer.startedAt : now,
+  };
+  setActiveTimerSignal(next);
+  setTimerTick(now);
+  persistTimer(next);
+  ensureTicker();
+}
+
 /**
  * Computes the property update to log `elapsedMs` onto `node`:
  * reuses an existing Hours / Duration / Time Spent numeric property if present,

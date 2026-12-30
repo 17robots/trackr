@@ -1,3 +1,4 @@
+import "./styles/03-collections-controls.css";
 import "./styles/03-collections.css";
 import {
   createEffect,
@@ -233,6 +234,9 @@ export function CollectionViews(rawProps: CollectionProps) {
     setQuickAddText,
     quickAddCol,
     setQuickAddCol,
+    searchQuery,
+    setSearchQuery,
+    hasActiveFilter,
     selectedIdSet,
     dragRowId,
     setDragRowId,
@@ -412,7 +416,21 @@ export function CollectionViews(rawProps: CollectionProps) {
             selectedIdSet={selectedIdSet()}
             onToggleSelect={toggleSelectRow}
             previewCols={listPreviewCols()}
-            hasFilters={activeView().filters.length > 0}
+            hasFilters={
+              hasActiveFilter() ||
+              activeView().filters.length > 0 ||
+              searchQuery().trim().length > 0
+            }
+            onClearFilters={
+              !activeView().locked || searchQuery().trim().length > 0
+                ? () => {
+                    setSearchQuery("");
+                    if (!activeView().locked) {
+                      patchActiveView({ filters: [], filterScript: undefined });
+                    }
+                  }
+                : undefined
+            }
             addLabel={props.addLabel}
             canQuickCreate={Boolean(props.onQuickCreate)}
             quickAddExpanded={state.quickAddExpanded()}
@@ -466,6 +484,21 @@ export function CollectionViews(rawProps: CollectionProps) {
                 selectedIdSet={selectedIdSet()}
                 onToggleSelect={toggleSelectRow}
                 previewCols={cardPreviewCols()}
+                hasFilters={
+                  hasActiveFilter() ||
+                  activeView().filters.length > 0 ||
+                  searchQuery().trim().length > 0
+                }
+                onClearFilters={
+                  !activeView().locked || searchQuery().trim().length > 0
+                    ? () => {
+                        setSearchQuery("");
+                        if (!activeView().locked) {
+                          patchActiveView({ filters: [], filterScript: undefined });
+                        }
+                      }
+                    : undefined
+                }
                 cardSize={
                   ev().cardSize === "lg" ? "lg" : ev().cardSize === "sm" ? "sm" : "md"
                 }

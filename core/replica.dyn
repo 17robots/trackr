@@ -1645,6 +1645,7 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
   }
   try repair_foreign_keys(&eng.db)
   try orm.commit(&tx)
+  invalidate_embedding_cache(eng.boot_nonce, 0)
   mark_events_dirty(eng)
   if touched_blobs { eng.blobs_dirty = true }
   if touched_models { invalidate_model_form_cache(eng) }
@@ -1854,6 +1855,7 @@ pub fn quarantine_first_pending_row(eng: *Engine, status: i64, err_msg: str) boo
   defer orm.rollback_if_open(&tx)
   try quarantine_row_in_tx(eng, &cache, rows[0].tbl, rows[0].pk, status, err_msg)
   try orm.commit(&tx)
+  invalidate_embedding_cache(eng.boot_nonce, 0)
   return true
 }
 
@@ -1936,6 +1938,7 @@ pub fn apply_home_rows_opts(
     )
   }
   try orm.commit(&tx)
+  if changed > 0 { invalidate_embedding_cache(eng.boot_nonce, 0) }
   if touched_blobs { eng.blobs_dirty = true }
   if touched_models { invalidate_model_form_cache(eng) }
 }

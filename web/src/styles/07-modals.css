@@ -9,26 +9,6 @@
   border-top: 1px solid var(--border);
 }
 
-.field-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-  gap: 10px;
-}
-
-.field {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.field label {
-  font-size: var(--fs-xs);
-  color: var(--muted);
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-}
-
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -77,47 +57,6 @@
   flex-direction: column;
   gap: 10px;
   min-height: 0;
-}
-
-.error-banner {
-  color: var(--danger);
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
-  border-radius: 8px;
-  padding: 8px 11px;
-  font-size: 12.5px;
-}
-
-.error-text {
-  color: var(--danger);
-  font-size: var(--fs-xs);
-}
-
-.field-label {
-  font-size: var(--fs-xs);
-  color: var(--muted);
-  font-weight: 500;
-}
-
-.muted {
-  color: var(--muted);
-  font-size: var(--fs-sm);
-}
-
-.empty-state {
-  border: 1px dashed var(--border-strong);
-  border-radius: 12px;
-  padding: 32px 22px;
-  text-align: center;
-  color: var(--muted);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-}
-
-.url-prop-chip {
-  padding-right: 5px;
 }
 
 /* --- Command Palette (⌘K) --- */
@@ -460,40 +399,6 @@
   border-color: var(--accent-border);
 }
 
-/* Curated Icon Picker Popover */
-.icon-picker-popover {
-  left: 0;
-  top: calc(100% + 6px);
-  width: 244px;
-  padding: 8px;
-}
-
-.icon-picker-grid {
-  display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 4px;
-  margin-top: 6px;
-}
-
-.icon-pick-cell {
-  height: 34px;
-  border-radius: 7px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text);
-  font-size: 17px;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: background 90ms ease, transform 90ms ease;
-}
-
-.icon-pick-cell:hover {
-  background: var(--surface-hover);
-  transform: scale(1.08);
-}
-
 /* --- New Item Modal (Ctrl/⌘+N: Name + Location) --- */
 
 .new-item-backdrop {
@@ -691,38 +596,6 @@
   flex-shrink: 0;
 }
 
-.new-tab-row {
-  position: relative;
-}
-
-.new-tab-split-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 11px;
-  cursor: pointer;
-  flex-shrink: 0;
-  opacity: 0;
-  transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
-}
-
-.new-tab-row:hover .new-tab-split-btn,
-.new-tab-row.active .new-tab-split-btn {
-  opacity: 1;
-}
-
-.new-tab-split-btn:hover {
-  background: var(--surface-hover);
-  border-color: var(--border);
-  color: var(--text);
-}
-
 .cmd-item-main {
   flex: 1;
   min-width: 0;
@@ -744,20 +617,6 @@
 
 .cmd-palette.cmd-minimal {
   max-width: 540px;
-}
-
-/* --- Model Deletion & Rich Output Generator / Preview --- */
-
-.danger-outline-btn {
-  color: var(--danger);
-  border-color: transparent;
-  background: transparent;
-}
-
-.danger-outline-btn:hover {
-  background: color-mix(in srgb, var(--danger) 13%, transparent);
-  border-color: transparent;
-  color: var(--danger);
 }
 
 /* ============================================================================
@@ -1166,170 +1025,6 @@
   color: var(--text-soft);
 }
 
-/* World-Year / Numeric Chronology Timeline */
-.chrono-view {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.chrono-filter-pill {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  color: var(--text-soft);
-  border-radius: 999px;
-  padding: 2px 9px;
-  font-size: 11.5px;
-  cursor: pointer;
-}
-
-.chrono-filter-pill.active {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-  color: var(--text);
-}
-
-.chrono-ruler {
-  padding: 10px 14px 6px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--bg);
-}
-
-.chrono-ruler-track {
-  position: relative;
-  height: 18px;
-  display: flex;
-  align-items: center;
-}
-
-.chrono-ruler-track::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 2px;
-  background: var(--border);
-  transform: translateY(-50%);
-}
-
-.chrono-ruler-dot {
-  position: absolute;
-  top: 50%;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  border: 1.5px solid var(--surface);
-  transform: translate(-50%, -50%);
-  cursor: pointer;
-  padding: 0;
-  transition: transform 120ms ease;
-}
-
-.chrono-ruler-dot:hover {
-  transform: translate(-50%, -50%) scale(1.45);
-  z-index: 3;
-}
-
-.chrono-ruler-labels {
-  display: flex;
-  justify-content: space-between;
-  font-size: 10.5px;
-  color: var(--muted);
-  margin-top: 4px;
-}
-
-.chrono-stream {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 460px;
-  overflow-y: auto;
-  padding-right: 4px;
-}
-
-.chrono-year-group {
-  display: grid;
-  grid-template-columns: 78px 1fr;
-  gap: 10px;
-  align-items: start;
-}
-
-.chrono-year-marker {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding-top: 5px;
-}
-
-.chrono-year-badge {
-  font-family: var(--font-mono, monospace);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  padding: 2px 6px;
-  white-space: nowrap;
-}
-
-.chrono-year-line {
-  flex: 1;
-  height: 1px;
-  background: var(--border);
-}
-
-.chrono-year-cards {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.chrono-card {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  text-align: left;
-  padding: 6px 10px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-  transition: border-color 110ms ease, background 110ms ease;
-}
-
-.chrono-card:hover,
-.chrono-card.row-focused {
-  border-color: var(--accent-border);
-  background: var(--surface-hover);
-}
-
-.chrono-card-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.chrono-card-title {
-  font-weight: 500;
-}
-
-.chrono-card-extra {
-  font-size: 11px;
-  margin-left: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 240px;
-}
-
 /* ============================================================================
  * Full-Pane Vault Health View
  * ============================================================================ */
@@ -1619,25 +1314,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.offline-pending-banner {
-  margin-bottom: 10px;
-  padding: 9px 13px;
-  border-radius: 10px;
-  border: 1px solid var(--border-strong);
-  background: color-mix(in srgb, var(--surface-raised) 92%, var(--accent) 8%);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 12.5px;
-  box-shadow: 0 2px 10px -4px var(--shadow);
-}
-
-.offline-pending-banner.is-conflict {
-  border-color: color-mix(in srgb, #f59e0b 55%, var(--border));
-  background: color-mix(in srgb, #f59e0b 12%, var(--surface));
-}
-
 /* Template Interactive Prompts & Formula Live Preview */
 .tpl-prompts-box {
   padding: 10px 12px;
@@ -1702,17 +1378,68 @@
   font-family: var(--font-mono);
 }
 
-/* PagePeek Spatial Thumbnail */
-.page-peek-canvas-minimap {
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--bg) 82%, var(--surface));
-  padding: 6px;
-  margin-bottom: 10px;
-}
+/* --- Responsive Overrides for Modals, Graph & Vault Health (kept here so lazy CSS preserves cascade) --- */
+@media (max-width: 780px) {
+  .new-item-loc-popover {
+    position: static;
+    margin-top: 6px;
+    box-shadow: none;
+    border-radius: 8px;
+  }
 
-.page-peek-canvas-svg {
-  width: 100%;
-  height: 118px;
-  display: block;
+  .new-item-loc-list {
+    max-height: 200px;
+  }
+
+  .health-view-inner {
+    padding: 12px 14px 36px;
+  }
+
+  .modal-head {
+    position: sticky;
+    top: -18px;
+    z-index: 4;
+    background: var(--popover);
+    padding-top: 8px;
+    padding-bottom: 6px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .modal-head .icon-btn {
+    min-width: 36px !important;
+    min-height: 36px !important;
+    font-size: 20px !important;
+    flex-shrink: 0;
+  }
+
+  .graph-canvas {
+    touch-action: none;
+  }
+
+  .graph-header {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .graph-header input.input {
+    width: 100% !important;
+    flex: 1 1 160px;
+  }
+
+  .graph-legend {
+    flex-wrap: nowrap !important;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding: 6px 10px;
+  }
+
+  .graph-legend::-webkit-scrollbar {
+    display: none;
+  }
+
+  .graph-legend-pill {
+    flex-shrink: 0;
+  }
 }

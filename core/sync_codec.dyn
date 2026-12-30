@@ -713,14 +713,89 @@ fn prune_stale_mirror_entries(
   }
 }
 
-fn write_mirror_manifest(
+nocopy struct MirrorManifestFull {
+  loaded: bool,
+  export_seq: i64,
+  file_order: [..]str,
+  file_hashes: map[str]str,
+  dir_order: [..]str,
+  node_path_order: [..]i64,
+  node_paths: map[i64]str,
+}
+
+fn clear_mirror_manifest_full(m: *MirrorManifestFull) {
+  #clear(&m.file_hashes)
+  #clear(&m.node_paths)
+}
+
+fn load_mirror_manifest_export_seq(root_dir: str) i64 in region {
+  if root_dir.len == 0 || is_symlink_path(root_dir) { return 0 }
+  raw := read_text_in_root(.{ path: root_dir }, ".trackr/mirror_manifest.json", 16 * (1024 * 1024)) catch { return 0 }
+  doc := json.parse_borrowed(raw) catch &json.Nil
+  return json.get<i64>(doc, "export_seq") catch 0
+}
+
+fn load_mirror_manifest_full(root_dir: str) MirrorManifestFull in region dst {
+  out := MirrorManifestFull{}
+  if root_dir.len == 0 || is_symlink_path(root_dir) { return #take(&out) }
+  raw := read_text_in_root(.{ path: root_dir }, ".trackr/mirror_manifest.json", 16 * (1024 * 1024)) catch { return #take(&out) }
+  doc := json.parse_borrowed(raw) catch &json.Nil
+  out.export_seq = json.get<i64>(doc, "export_seq") catch 0
+  files := json.object_get(doc, "files")
+  if json.kind(files) != .Object { return #take(&out) }
+  m := files.first
+  for m != nil {
+    h := json.as<str>(m) catch ""
+    if m.key.len > 0 && h.len > 0 {
+      in dst {
+        k := mem.clone(m.key)
+        #push(&out.file_order, k)
+        #set(&out.file_hashes, k, mem.clone(h))
+      }
+    }
+    m = m.next
+  }
+  dirs := json.object_get(doc, "dirs")
+  if json.kind(dirs) == .Array {
+    d := dirs.first
+    for d != nil {
+      dv := json.as<str>(d) catch ""
+      if dv.len > 0 {
+        in dst { #push(&out.dir_order, mem.clone(dv)) }
+      }
+      d = d.next
+    }
+  }
+  npaths := json.object_get(doc, "node_paths")
+  if json.kind(npaths) == .Object {
+    np := npaths.first
+    for np != nil {
+      nid := parse.value<i64>(np.key) catch 0
+      rel := json.as<str>(np) catch ""
+      if nid > 0 && rel.len > 0 {
+        in dst {
+          #push(&out.node_path_order, nid)
+          #set(&out.node_paths, nid, mem.clone(rel))
+        }
+      }
+      np = np.next
+    }
+  }
+  out.loaded = true
+  return #take(&out)
+}
+
+fn write_mirror_manifest_with_nodes(
   root_dir: str,
+  export_seq: i64,
   file_order: []const str,
   file_hashes: *const map[str]str,
   dir_order: []const str,
+  node_path_order: []const i64,
+  node_paths: *const map[i64]str,
 ) !io.IoErr in region {
-  b := strings.make_builder(512 + file_order.len * 96 + dir_order.len * 40)
-  strings.push(&b, "{\"files\":{")
+  b := strings.make_builder(512 + file_order.len * 96 + dir_order.len * 40 + node_path_order.len * 48)
+  strings.push_format(&b, "{{\"export_seq\":{},\"files\":{{", export_seq)
   wrote_f: usize = 0
   for rel in file_order {
     hp := #get(file_hashes, rel) catch nil
@@ -735,9 +810,29 @@ fn write_mirror_manifest(
     if i > 0 { strings.push(&b, ",") }
     strings.push(&b, json.write_string(dir_order[i]))
   }
-  strings.push(&b, "]}\n")
+  strings.push(&b, "],\"node_paths\":{")
+  wrote_n: usize = 0
+  if node_paths != nil {
+    for nid in node_path_order {
+      rp := #get(node_paths, nid) catch nil
+      if rp == nil || rp.*.len == 0 { continue }
+      if wrote_n > 0 { strings.push(&b, ",") }
+      wrote_n += 1
+      strings.push_format(&b, "\"{}\":{}", nid, json.write_string(rp.*))
+    }
+  }
+  strings.push(&b, "}}\n")
   mpath := strings.format("{}/.trackr/mirror_manifest.json", root_dir)
   _ = try safe_write_text_under(root_dir, mpath, strings.text(&b))
+}
+
+fn write_mirror_manifest(
+  root_dir: str,
+  file_order: []const str,
+  file_hashes: *const map[str]str,
+  dir_order: []const str,
+) !io.IoErr in region {
+  try write_mirror_manifest_with_nodes(root_dir, 0, file_order, file_hashes, dir_order, [], nil)
 }
 
 struct CanvasBodyParts {

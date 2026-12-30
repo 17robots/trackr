@@ -1,4 +1,4 @@
-import { bodyRows, isBlockMarkerLine, replaceBlockWithText } from "./docEmbeds";
+import { bodyRows, replaceBlockWithText } from "./docEmbeds";
 
 /* ============================================================================
  * Callouts (> [!note]- Custom Title)
@@ -296,54 +296,30 @@ export function parseTableAlignments(sepLine: string, colCount?: number): TableA
  * Headings, Slugs, Outline & Wikilink #Heading Refs
  * ============================================================================ */
 
-interface HeadingItem {
-  level: number;
-  text: string;
-  lineIdx: number; // 0-based
-  slug: string;
-}
-
-export function slugifyHeading(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, t, a) => (a || t).trim())
-    .replace(/[*_~`]/g, "")
-    .replace(/[^\p{L}\p{M}\p{N}\s-]/gu, "")
-    .trim()
-    .replace(/\s+/g, "-");
-}
-
-/** Slugs for headings in document order, with `-1`, `-2`… on repeats so each is unique. */
-export function createHeadingSlugger(): (text: string) => string {
-  const seen = new Map<string, number>();
-  return (text) => {
-    const base = slugifyHeading(text);
-    let slug = base;
-    let n = seen.get(base) ?? 0;
-    while (seen.has(slug)) {
-      n += 1;
-      slug = `${base}-${n}`;
-    }
-    seen.set(base, n);
-    seen.set(slug, 0);
-    return slug;
-  };
-}
-
-export function parseWikilinkRef(rawTarget: string): {
-  page: string;
-  heading: string;
-  blockId?: string;
-} {
-  const hashIdx = rawTarget.indexOf("#");
-  if (hashIdx < 0) return { page: rawTarget.trim(), heading: "" };
-  const page = rawTarget.slice(0, hashIdx).trim();
-  const frag = rawTarget.slice(hashIdx + 1).trim();
-  if (frag.startsWith("^") && frag.length > 1) {
-    return { page, heading: frag, blockId: frag.slice(1).trim() };
-  }
-  return { page, heading: frag };
-}
+import {
+  createHeadingSlugger,
+  extractDocumentHeadings,
+  extractDocumentHeadingsFromLines,
+  isPlainPillLabel,
+  parseWikilinkRef,
+  slugifyHeading,
+  stripInlineColorMarkup,
+  swapUploadPlaceholder,
+  wikilinkUnsafeTitleChars,
+  type HeadingItem,
+} from "./markdownLeaf";
+export {
+  createHeadingSlugger,
+  extractDocumentHeadings,
+  extractDocumentHeadingsFromLines,
+  isPlainPillLabel,
+  parseWikilinkRef,
+  slugifyHeading,
+  stripInlineColorMarkup,
+  swapUploadPlaceholder,
+  wikilinkUnsafeTitleChars,
+  type HeadingItem,
+};
 
 export const BLOCK_ID_TAIL_RE = /(?:^|\s)\^([A-Za-z0-9][A-Za-z0-9_-]{1,31})\s*$/;
 
@@ -441,12 +417,6 @@ export function isTextColorName(v: string): v is TextColorName {
   return (TEXT_COLOR_NAMES as readonly string[]).includes(v);
 }
 
-export function stripInlineColorMarkup(text: string): string {
-  return text
-    .replace(/\{c:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}([\s\S]*?)\{\/c\}/g, "$1")
-    .replace(/\{bg:(?:gray|brown|orange|yellow|green|blue|purple|pink|red)\}([\s\S]*?)\{\/bg\}/g, "$1");
-}
-
 /**
  * Follow a wikilink click. A same-page ref (`[[#Heading]]`, `![[#Heading]]`) jumps to the
  * heading; anything else opens the target page.
@@ -460,55 +430,6 @@ export function followWikilink(
   const ref = parseWikilinkRef(target);
   if (!ref.page && ref.heading) jump?.(ref.heading);
   else open?.(target, inNewTab);
-}
-
-export function extractDocumentHeadingsFromLines(lines: Iterable<string>): HeadingItem[] {
-  const out: HeadingItem[] = [];
-  const slugOf = createHeadingSlugger();
-  let inCode = false;
-  let inComment = false;
-  let i = 0;
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (trimmed.startsWith("```")) {
-      inCode = !inCode;
-      i++;
-      continue;
-    }
-    if (inCode) {
-      i++;
-      continue;
-    }
-    if (trimmed === "%%") {
-      inComment = !inComment;
-      i++;
-      continue;
-    }
-    if (inComment) {
-      i++;
-      continue;
-    }
-    if (isBlockMarkerLine(trimmed)) {
-      i++;
-      continue;
-    }
-    const m = trimmed.match(/^(#{1,6})\s+(.+)$/);
-    if (m) {
-      const text = m[2].trim();
-      out.push({
-        level: m[1].length,
-        text,
-        lineIdx: i,
-        slug: slugOf(text),
-      });
-    }
-    i++;
-  }
-  return out;
-}
-
-export function extractDocumentHeadings(md: string): HeadingItem[] {
-  return extractDocumentHeadingsFromLines(md.split(/\r?\n/));
 }
 
 /** Extract the markdown slice under a matching heading (used for `![[Page#Heading]]`). */
@@ -1318,11 +1239,6 @@ export function replaceEmbedMarkerWithText(body: string, blockId: number, text: 
   return replaceBlockWithText(body, blockId, text);
 }
 
-/** Characters that end or split a `[[wikilink]]` target, so a page title can't use them. */
-export function wikilinkUnsafeTitleChars(title: string): string[] {
-  return [...new Set(title.match(/[|#[\]]/g) ?? [])];
-}
-
 /**
  * Rewrites `[[OldTitle]]`, `[[OldTitle#Heading]]`, `[[OldTitle|Alias]]`,
  * `[[OldTitle#Heading|Alias]]`, and `![[OldTitle...]]` transclusions to `newTitle`,
@@ -1407,11 +1323,6 @@ export function findAllMatchesInText(
 }
 
 /** Puts a finished upload's link where its placeholder was, or at the end when the placeholder is gone. */
-export function swapUploadPlaceholder(body: string, placeholder: string, replacement: string): string {
-  if (body.includes(placeholder)) return body.replace(placeholder, () => replacement);
-  return replacement ? `${body.trimEnd()}\n\n${replacement}\n` : body;
-}
-
 /* ============================================================================
  * Checklist Quick Actions (Sort open first, Clear completed)
  * ============================================================================ */
@@ -1567,73 +1478,8 @@ export function extractPlainMarkdownExcerpt(md: string | undefined, maxChars = 1
   return `${cleaned.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
 }
 
-/** Fast O(1) predicate for plain select-pill labels that contain no `[[wikilink]]` syntax. */
-export function isPlainPillLabel(value: string): boolean {
-  return !value || !value.includes("[[");
-}
-
-const CHECKLIST_STATS_CACHE_MAX_ENTRIES = 128;
-const CHECKLIST_STATS_CACHE_MAX_CHARS = 512 * 1024;
-const CHECKLIST_STATS_MAX_CACHED_DOC_CHARS = 64 * 1024;
-const checklistStatsCache = new Map<string, { done: number; total: number }>();
-let checklistStatsCacheChars = 0;
-let lastLargeChecklistText: string | null = null;
-let lastLargeChecklistStats: { done: number; total: number } | null = null;
-
-/** Internal/test inspection helper for the byte-capped checklist stats cache. */
-export function getChecklistStatsCacheUsage(): { entries: number; chars: number } {
-  return { entries: checklistStatsCache.size, chars: checklistStatsCacheChars };
-}
-
-/** Clears cached checklist stats (e.g., on workspace switch or tests). */
-export function clearChecklistStatsCache(): void {
-  checklistStatsCache.clear();
-  checklistStatsCacheChars = 0;
-  lastLargeChecklistText = null;
-  lastLargeChecklistStats = null;
-}
-
-/** Counts completed and total markdown checklist items, memoized in a byte-capped LRU. */
-export function checklistStatsOf(md: string): { done: number; total: number } {
-  if (!md) return { done: 0, total: 0 };
-  if (md.length > CHECKLIST_STATS_MAX_CACHED_DOC_CHARS) {
-    if (md === lastLargeChecklistText && lastLargeChecklistStats) {
-      return lastLargeChecklistStats;
-    }
-  } else {
-    const cached = checklistStatsCache.get(md);
-    if (cached) {
-      // Refresh LRU recency.
-      checklistStatsCache.delete(md);
-      checklistStatsCache.set(md, cached);
-      return cached;
-    }
-  }
-  let done = 0;
-  let total = 0;
-  for (const line of md.split(/\r?\n/)) {
-    const m = line.match(/^\s*[-*]\s+\[([ xX])\]\s*/);
-    if (m) {
-      total += 1;
-      if (m[1].toLowerCase() === "x") done += 1;
-    }
-  }
-  const result = { done, total };
-  if (md.length > CHECKLIST_STATS_MAX_CACHED_DOC_CHARS) {
-    lastLargeChecklistText = md;
-    lastLargeChecklistStats = result;
-    return result;
-  }
-  while (
-    checklistStatsCache.size >= CHECKLIST_STATS_CACHE_MAX_ENTRIES ||
-    checklistStatsCacheChars + md.length > CHECKLIST_STATS_CACHE_MAX_CHARS
-  ) {
-    const oldest = checklistStatsCache.keys().next().value;
-    if (oldest === undefined) break;
-    checklistStatsCache.delete(oldest);
-    checklistStatsCacheChars -= oldest.length;
-  }
-  checklistStatsCache.set(md, result);
-  checklistStatsCacheChars += md.length;
-  return result;
-}
+export {
+  checklistStatsOf,
+  clearChecklistStatsCache,
+  getChecklistStatsCacheUsage,
+} from "./checklistStatsCache";

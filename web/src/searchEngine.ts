@@ -132,6 +132,199 @@ export interface WorkspaceSearchIndex {
   entries: IndexedNodeEntry[];
   byId: Map<number, IndexedNodeEntry>;
   topTags: string[];
+  /** Lazily built inverted word-token posting index for large (>1k node) vaults. */
+  postingIndex?: SearchPostingIndex | null;
+}
+
+interface SearchPostingIndex {
+  vocabJoined: string;
+  vocabOffsets: Int32Array;
+  vocabPostings: number[][];
+}
+
+const entryTokensCache = new WeakMap<IndexedNodeEntry, string[]>();
+
+function isAsciiWordCode(c: number): boolean {
+  return (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 95;
+}
+
+function collectWordTokensInto(textLow: string, out: Set<string>): void {
+  const len = textLow.length;
+  let i = 0;
+  while (i < len) {
+    while (i < len && !isAsciiWordCode(textLow.charCodeAt(i))) i++;
+    const start = i;
+    while (i < len && isAsciiWordCode(textLow.charCodeAt(i))) i++;
+    if (i - start >= 3) {
+      out.add(textLow.slice(start, i));
+    }
+  }
+}
+
+function getEntryWordTokens(entry: IndexedNodeEntry): string[] {
+  const cached = entryTokensCache.get(entry);
+  if (cached) return cached;
+  const set = new Set<string>();
+  if (entry.titleLow) collectWordTokensInto(entry.titleLow, set);
+  if (entry.propsFlatLow) collectWordTokensInto(entry.propsFlatLow, set);
+  if (entry.breadcrumbLow) collectWordTokensInto(entry.breadcrumbLow, set);
+  for (let i = 0; i < entry.modelsLow.length; i++) {
+    collectWordTokensInto(entry.modelsLow[i], set);
+  }
+  const rawBody = searchableBodyOf(entry.node);
+  if (rawBody) {
+    collectWordTokensInto(rawBody.toLowerCase(), set);
+  }
+  const tokens = Array.from(set);
+  entryTokensCache.set(entry, tokens);
+  return tokens;
+}
+
+function getOrBuildPostingIndex(index: WorkspaceSearchIndex): SearchPostingIndex {
+  if (index.postingIndex) return index.postingIndex;
+  const postings = new Map<string, number[]>();
+  const entries = index.entries;
+  for (let i = 0; i < entries.length; i++) {
+    const tokens = getEntryWordTokens(entries[i]);
+    for (let t = 0; t < tokens.length; t++) {
+      const tok = tokens[t];
+      let list = postings.get(tok);
+      if (!list) {
+        list = [];
+        postings.set(tok, list);
+      }
+      list.push(i);
+    }
+  }
+  const vocabSize = postings.size;
+  const vocabParts: string[] = new Array(vocabSize);
+  const vocabOffsets = new Int32Array(vocabSize);
+  const vocabPostings: number[][] = new Array(vocabSize);
+  let idx = 0;
+  let cursor = 1; // leading "\0"
+  for (const [tok, list] of postings) {
+    vocabParts[idx] = tok;
+    vocabOffsets[idx] = cursor;
+    vocabPostings[idx] = list;
+    cursor += tok.length + 1;
+    idx++;
+  }
+  const built: SearchPostingIndex = {
+    vocabJoined: vocabSize > 0 ? `\0${vocabParts.join("\0")}\0` : "",
+    vocabOffsets,
+    vocabPostings,
+  };
+  index.postingIndex = built;
+  return built;
+}
+
+function extractNarrowingTokens(termsLow: readonly string[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (let t = 0; t < termsLow.length; t++) {
+    const term = termsLow[t];
+    const len = term.length;
+    let i = 0;
+    while (i < len) {
+      while (i < len && !isAsciiWordCode(term.charCodeAt(i))) i++;
+      const start = i;
+      while (i < len && isAsciiWordCode(term.charCodeAt(i))) i++;
+      if (i - start >= 3) {
+        const sub = term.slice(start, i);
+        if (!seen.has(sub)) {
+          seen.add(sub);
+          out.push(sub);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function findVocabWordIndex(offsets: Int32Array, pos: number): number {
+  let lo = 0;
+  let hi = offsets.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (offsets[mid] <= pos) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return hi;
+}
+
+function queryPostingIndexCandidates(
+  pIdx: SearchPostingIndex,
+  tokens: readonly string[],
+  totalEntries: number,
+): number[] | null {
+  if (tokens.length === 0 || !pIdx.vocabJoined) return null;
+  const { vocabJoined, vocabOffsets, vocabPostings } = pIdx;
+  const joinedLen = vocabJoined.length;
+  const vocabCount = vocabOffsets.length;
+
+  const perTokenLists: Array<{ lists: number[][]; estCount: number }> = [];
+  for (let t = 0; t < tokens.length; t++) {
+    const tok = tokens[t];
+    const lists: number[][] = [];
+    let estCount = 0;
+    let pos = vocabJoined.indexOf(tok, 1);
+    while (pos !== -1) {
+      const wIdx = findVocabWordIndex(vocabOffsets, pos);
+      const plist = vocabPostings[wIdx];
+      lists.push(plist);
+      estCount += plist.length;
+      const nextWordOffset = wIdx + 1 < vocabCount ? vocabOffsets[wIdx + 1] : joinedLen;
+      pos = nextWordOffset < joinedLen ? vocabJoined.indexOf(tok, nextWordOffset) : -1;
+    }
+    if (lists.length === 0) return [];
+    perTokenLists.push({ lists, estCount });
+  }
+
+  perTokenLists.sort((a, b) => a.estCount - b.estCount);
+
+  // Materialize smallest token's candidate indices
+  const first = perTokenLists[0];
+  let current: number[];
+  if (first.lists.length === 1) {
+    current = first.lists[0];
+  } else {
+    const seen = new Uint8Array(totalEntries);
+    const merged: number[] = [];
+    for (let li = 0; li < first.lists.length; li++) {
+      const list = first.lists[li];
+      for (let j = 0; j < list.length; j++) {
+        const docIdx = list[j];
+        if (!seen[docIdx]) {
+          seen[docIdx] = 1;
+          merged.push(docIdx);
+        }
+      }
+    }
+    current = merged;
+  }
+
+  // Intersect with remaining tokens
+  if (perTokenLists.length > 1) {
+    const marks = new Uint32Array(totalEntries);
+    for (let k = 1; k < perTokenLists.length && current.length > 0; k++) {
+      const stamp = k;
+      const lists = perTokenLists[k].lists;
+      for (let li = 0; li < lists.length; li++) {
+        const list = lists[li];
+        for (let j = 0; j < list.length; j++) {
+          marks[list[j]] = stamp;
+        }
+      }
+      const next: number[] = [];
+      for (let i = 0; i < current.length; i++) {
+        const docIdx = current[i];
+        if (marks[docIdx] === stamp) next.push(docIdx);
+      }
+      current = next;
+    }
+  }
+
+  return current;
 }
 
 const INLINE_TAG_RE = /(?:^|[\s(])#([a-zA-Z0-9][a-zA-Z0-9_/-]{0,47})/g;
@@ -881,28 +1074,94 @@ export function searchWorkspaceMatches(
   const index = getSearchIndex(nodes);
 
   // Pass 1: ultra-fast pre-filter & score without splitting lines.
-  // When the vault exceeds the LRU cache capacity, avoid evicting hot entries during full Pass 1 scans.
-  const populateCacheInScan = index.entries.length <= BODY_LOW_CACHE_MAX;
+  // For large vaults (>1k nodes) with multi-char alphanumeric text terms, narrow candidates
+  // via the lazy inverted word-token posting index (guaranteed 100% substring recall).
+  let candidateIndices: number[] | null = null;
+  if (index.entries.length > BODY_LOW_CACHE_MAX && termsLow.length > 0) {
+    const narrowingTokens = extractNarrowingTokens(termsLow);
+    if (narrowingTokens.length > 0) {
+      const pIdx = getOrBuildPostingIndex(index);
+      candidateIndices = queryPostingIndexCandidates(pIdx, narrowingTokens, index.entries.length);
+    }
+  }
+
+  const scanCount = candidateIndices !== null ? candidateIndices.length : index.entries.length;
+  // When the scan subset fits in the LRU cache capacity, allow populating bodyLowCache
+  // so subsequent keystrokes hit warm lowercased bodies without thrashing.
+  const populateCacheInScan = scanCount <= BODY_LOW_CACHE_MAX;
   const candidates: Array<{ entry: IndexedNodeEntry; score: number }> = [];
-  for (let i = 0; i < index.entries.length; i++) {
-    const entry = index.entries[i];
+  for (let i = 0; i < scanCount; i++) {
+    const entry = candidateIndices !== null ? index.entries[candidateIndices[i]] : index.entries[i];
     if (viewFilter !== "all" && entry.view !== viewFilter) continue;
     if (optModelFilter && !entry.modelsLow.some((m) => m === optModelFilter)) continue;
     if (!entryMatchesStructuredFilters(entry, parsed, caseSensitive)) continue;
 
     // Fast-reject (enforcing exact case during Pass 1 when `caseSensitive` is enabled
     // so case-sensitive hits are never crowded out past the Pass 2 candidate cap).
+    // Cache body lookup locally per candidate so Pass 1 + scoring never lowercase twice.
+    let cachedBodyLow: string | null = null;
+    let cachedRawBody: string | null = null;
+    let anyTermInBody = false;
     let allFound = true;
     if (caseSensitive) {
       for (let t = 0; t < parsed.terms.length; t++) {
-        if (!entryContainsTermCaseSensitive(entry, parsed.terms[t])) {
+        const term = parsed.terms[t];
+        if (!term) continue;
+        let hit = entry.node.title.includes(term) || entry.breadcrumb.includes(term);
+        if (!hit) {
+          for (let p = 0; p < entry.propEntries.length; p++) {
+            const pe = entry.propEntries[p];
+            if (pe.val.includes(term) || pe.key.includes(term)) {
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (!hit) {
+          const models = entry.node.models ?? [];
+          for (let m = 0; m < models.length; m++) {
+            if (models[m].includes(term)) {
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (!hit) {
+          if (cachedRawBody === null) cachedRawBody = searchableBodyOf(entry.node);
+          if (cachedRawBody.includes(term)) {
+            hit = true;
+            anyTermInBody = true;
+          }
+        }
+        if (!hit) {
           allFound = false;
           break;
         }
       }
     } else {
       for (let t = 0; t < termsLow.length; t++) {
-        if (!entryContainsTerm(entry, termsLow[t], populateCacheInScan)) {
+        const termLow = termsLow[t];
+        if (!termLow) continue;
+        let hit =
+          entry.titleLow.includes(termLow) ||
+          entry.propsFlatLow.includes(termLow) ||
+          entry.breadcrumbLow.includes(termLow);
+        if (!hit) {
+          for (let m = 0; m < entry.modelsLow.length; m++) {
+            if (entry.modelsLow[m].includes(termLow)) {
+              hit = true;
+              break;
+            }
+          }
+        }
+        if (!hit) {
+          if (cachedBodyLow === null) cachedBodyLow = getBodyLow(entry.node, populateCacheInScan);
+          if (cachedBodyLow.includes(termLow)) {
+            hit = true;
+            anyTermInBody = true;
+          }
+        }
+        if (!hit) {
           allFound = false;
           break;
         }
@@ -926,12 +1185,14 @@ export function searchWorkspaceMatches(
       ) {
         score += 110;
       }
-      if (
-        caseSensitive
-          ? activeTerms.some((t) => searchableBodyOf(entry.node).includes(t))
-          : termsLow.some((t) => getBodyLow(entry.node, populateCacheInScan).includes(t))
-      ) {
+      if (anyTermInBody) {
         score += 70;
+      } else if (caseSensitive) {
+        if (cachedRawBody === null) cachedRawBody = searchableBodyOf(entry.node);
+        if (activeTerms.some((t) => cachedRawBody!.includes(t))) score += 70;
+      } else {
+        if (cachedBodyLow === null) cachedBodyLow = getBodyLow(entry.node, populateCacheInScan);
+        if (termsLow.some((t) => cachedBodyLow!.includes(t))) score += 70;
       }
     } else if (parsed.regexes.length > 0) {
       if (parsed.regexes.some((rx) => { rx.regex.lastIndex = 0; return rx.regex.test(entry.node.title); })) {

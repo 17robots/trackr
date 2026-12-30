@@ -1,6 +1,6 @@
 import * as Haptics from "expo-haptics";
 import React, { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BottomSheet } from "./BottomSheet";
 import {
@@ -26,6 +26,7 @@ export interface TabBarProps {
   activeTitle: string;
   breadcrumbs: TrackrNode[];
   saveStatus: SaveStatus;
+  saveError?: string | null;
   isPageOpen?: boolean;
   titleScrolledPast?: boolean;
   headerRightControls?: React.ReactNode;
@@ -39,6 +40,7 @@ export interface TabBarProps {
   onCloseOtherTabs?: (keepTabId: string) => void;
   onNewTab: () => void;
   onRetryConnect?: () => void;
+  onPressSaveError?: () => void;
   onScrollToTop?: () => void;
 }
 
@@ -48,6 +50,7 @@ export function TabBar({
   activeTitle,
   breadcrumbs,
   saveStatus,
+  saveError,
   isPageOpen = false,
   titleScrolledPast = false,
   headerRightControls,
@@ -61,6 +64,7 @@ export function TabBar({
   onCloseOtherTabs,
   onNewTab,
   onRetryConnect,
+  onPressSaveError,
   onScrollToTop,
 }: TabBarProps) {
   const { theme } = useTheme();
@@ -99,10 +103,9 @@ export function TabBar({
             void Haptics.selectionAsync();
             onToggleSidebar();
           }}
-          hitSlop={4}
           style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
         >
-          <IconSidebar size={17} color={theme.textSoft} />
+          <IconSidebar size={19} color={theme.textSoft} />
         </Pressable>
 
         {/* Center: Sticky page title when scrolled past title, quiet parent breadcrumb otherwise */}
@@ -151,64 +154,88 @@ export function TabBar({
           )}
         </Pressable>
 
-        {/* Right: Save Status Pill + Page Controls (Edit, Inspector, ⋯) */}
+        {/* Right: Save Status Pill + Page Controls (Edit/Done or Inspector, ⋯) */}
         <View style={styles.rightGroup}>
-          {saveStatus !== "idle" && (
-            <Pressable
-              accessibilityRole={saveStatus === "offline" && onRetryConnect ? "button" : "text"}
-              accessibilityLabel={`Save status: ${saveStatus}`}
-              disabled={saveStatus !== "offline" || !onRetryConnect}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                onRetryConnect?.();
-              }}
-              style={[
-                styles.savePill,
-                {
-                  backgroundColor:
-                    saveStatus === "offline"
-                      ? theme.warnBg
-                      : saveStatus === "error"
-                        ? theme.errBg
-                        : saveStatus === "saved"
-                          ? theme.okBg
-                          : theme.pillBg,
-                  borderColor:
-                    saveStatus === "offline"
-                      ? theme.warn
-                      : saveStatus === "error"
-                        ? theme.err
-                        : "transparent",
-                },
-              ]}
-            >
-              {saveStatus === "saved" && <IconCheck size={11} color={theme.ok} />}
-              <Text
-                style={[
-                  styles.savePillTxt,
+          {saveStatus !== "idle" && (() => {
+            const isErrorTappable = saveStatus === "error";
+            const isOfflineTappable = saveStatus === "offline" && Boolean(onRetryConnect);
+            const pillInteractive = isErrorTappable || isOfflineTappable;
+            return (
+              <Pressable
+                accessibilityRole={pillInteractive ? "button" : "text"}
+                accessibilityLabel={
+                  isErrorTappable
+                    ? "Save failed — tap for error details and retry"
+                    : isOfflineTappable
+                      ? "Offline — tap to retry connection"
+                      : `Save status: ${saveStatus}`
+                }
+                disabled={!pillInteractive}
+                hitSlop={8}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  if (isErrorTappable) {
+                    if (onPressSaveError) {
+                      onPressSaveError();
+                    } else {
+                      Alert.alert(
+                        "Save Failed",
+                        saveError || "Your latest changes could not be saved.",
+                      );
+                    }
+                    return;
+                  }
+                  onRetryConnect?.();
+                }}
+                style={({ pressed }) => [
+                  styles.savePill,
                   {
-                    color:
-                      saveStatus === "saving"
-                        ? theme.textSoft
-                        : saveStatus === "saved"
-                          ? theme.ok
-                          : saveStatus === "offline"
-                            ? theme.warn
-                            : theme.err,
+                    backgroundColor:
+                      saveStatus === "offline"
+                        ? theme.warnBg
+                        : saveStatus === "error"
+                          ? theme.errBg
+                          : saveStatus === "saved"
+                            ? theme.okBg
+                            : theme.pillBg,
+                    borderColor:
+                      saveStatus === "offline"
+                        ? theme.warn
+                        : saveStatus === "error"
+                          ? theme.err
+                          : "transparent",
                   },
+                  pillInteractive && pressed && { opacity: 0.72 },
                 ]}
-                numberOfLines={1}
               >
-                {saveStatus === "saving"
-                  ? "Saving…"
-                  : saveStatus === "saved"
-                    ? "Saved"
-                    : saveStatus === "offline"
-                      ? "Offline"
-                      : "Failed"}
-              </Text>
-            </Pressable>
-          )}
+                {saveStatus === "saved" && <IconCheck size={11} color={theme.ok} />}
+                <Text
+                  style={[
+                    styles.savePillTxt,
+                    {
+                      color:
+                        saveStatus === "saving"
+                          ? theme.textSoft
+                          : saveStatus === "saved"
+                            ? theme.ok
+                            : saveStatus === "offline"
+                              ? theme.warn
+                              : theme.err,
+                    },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {saveStatus === "saving"
+                    ? "Saving…"
+                    : saveStatus === "saved"
+                      ? "Saved"
+                      : saveStatus === "offline"
+                        ? "Offline"
+                        : "Failed"}
+                </Text>
+              </Pressable>
+            );
+          })()}
 
           {headerRightControls}
         </View>
@@ -222,22 +249,6 @@ export function TabBar({
         maxHeightFraction={0.78}
         headerRight={
           <View style={styles.sheetHeaderActions}>
-            {tabs.length > 1 && onCloseOtherTabs && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Close other tabs"
-                style={({ pressed }) => [
-                  styles.doneBtn,
-                  { backgroundColor: pressed ? theme.surfaceHover : "transparent" },
-                ]}
-                onPress={() => {
-                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                  onCloseOtherTabs(activeTabId);
-                }}
-              >
-                <Text style={[styles.doneTxt, { color: theme.textMuted }]}>Close others</Text>
-              </Pressable>
-            )}
             <Pressable
               accessibilityRole="button"
               accessibilityLabel="Open new tab"
@@ -316,6 +327,49 @@ export function TabBar({
             );
           })}
         </ScrollView>
+        {tabs.length > 1 && onCloseOtherTabs && (
+          <View style={[styles.sheetFooter, { borderTopColor: theme.border }]}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Close ${tabs.length - 1} other ${tabs.length - 1 === 1 ? "tab" : "tabs"}`}
+              style={({ pressed }) => [
+                styles.closeOthersBtn,
+                {
+                  backgroundColor: pressed ? theme.errBg : "transparent",
+                  borderColor: theme.border,
+                },
+              ]}
+              onPress={() => {
+                const otherCount = tabs.length - 1;
+                if (otherCount >= 2) {
+                  Alert.alert(
+                    "Close other tabs?",
+                    `This will close ${otherCount} other open tabs. Only the current tab will remain open.`,
+                    [
+                      { text: "Cancel", style: "cancel" },
+                      {
+                        text: `Close ${otherCount} tabs`,
+                        style: "destructive",
+                        onPress: () => {
+                          void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                          onCloseOtherTabs(activeTabId);
+                        },
+                      },
+                    ],
+                  );
+                } else {
+                  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                  onCloseOtherTabs(activeTabId);
+                }
+              }}
+            >
+              <IconX size={14} color={theme.err} />
+              <Text style={[styles.closeOthersTxt, { color: theme.err }]}>
+                Close other {tabs.length - 1 === 1 ? "tab" : `tabs (${tabs.length - 1})`}
+              </Text>
+            </Pressable>
+          </View>
+        )}
       </BottomSheet>
 
       {/* Breadcrumbs Bottom Sheet */}
@@ -357,22 +411,22 @@ export function TabBar({
 
 const styles = StyleSheet.create({
   bar: {
-    minHeight: 44,
-    paddingVertical: 4,
+    minHeight: 48,
+    paddingVertical: 2,
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     gap: 4,
   },
   rightGroup: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 2,
+    gap: 4,
   },
   iconBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
+    width: 44,
+    height: 44,
+    borderRadius: 10,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -401,20 +455,21 @@ const styles = StyleSheet.create({
   savePill: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 3,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
+    gap: 4,
+    minHeight: 30,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
   },
   savePillTxt: {
-    fontSize: 11,
+    fontSize: 11.5,
     fontWeight: "600",
   },
   sheetHeaderActions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
+    gap: 8,
   },
   newTabBtn: {
     flexDirection: "row",
@@ -436,6 +491,25 @@ const styles = StyleSheet.create({
   doneTxt: {
     fontSize: 12.5,
     fontWeight: "500",
+  },
+  sheetFooter: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  closeOthersBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    borderRadius: 9,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  closeOthersTxt: {
+    fontSize: 13.5,
+    fontWeight: "600",
   },
   tabList: {
     padding: 12,

@@ -63,6 +63,8 @@ export function TableView(p: { ctx: CollectionCtx }) {
     quickAddProps,
     setQuickAddProps,
     searchQuery,
+    setSearchQuery,
+    hasActiveFilter,
     selectedIds,
     setSelectedIds,
     selectedIdSet,
@@ -1652,10 +1654,26 @@ export function TableView(p: { ctx: CollectionCtx }) {
                 }
                 class="base-empty"
               >
-                {activeView().filters.length > 0 || searchQuery().trim().length > 0 ? (
+                {hasActiveFilter() || activeView().filters.length > 0 || searchQuery().trim().length > 0 ? (
                   <>
                     No pages match this view's search or filters.
                     <span class="base-empty-sub">Adjust or clear filters above to see all items.</span>
+                    <Show when={!isLocked() || searchQuery().trim().length > 0}>
+                      <div style="margin-top: 8px">
+                        <button
+                          type="button"
+                          class="btn compact"
+                          onClick={() => {
+                            setSearchQuery("");
+                            if (!isLocked()) {
+                              patchActiveView({ filters: [], filterScript: undefined });
+                            }
+                          }}
+                        >
+                          Clear filters
+                        </button>
+                      </div>
+                    </Show>
                   </>
                 ) : (
                   <>

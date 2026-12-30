@@ -12,12 +12,7 @@ import {
   type Workspace,
 } from "../api";
 import { canEdit, VIEW_ONLY_MESSAGE } from "./access";
-import { parseWikilinkRef } from "../markdownHelpers";
-import {
-  hasMatchingVaultTitle,
-  isValidWikilinkStubTitle,
-  resolveSafeStubParentId,
-} from "../vaultGraph";
+import { parseWikilinkRef } from "../markdownLeaf";
 import {
   dispatchPaneEditorCommand,
   OPEN_EXTRACT_EVENT,
@@ -237,6 +232,7 @@ export function createNoteComposerActions(deps: NoteComposerActionDeps) {
     const ws = workspace();
     if (!ws || items.length === 0) return [];
 
+    const { hasMatchingVaultTitle, isValidWikilinkStubTitle } = await import("../vaultGraph");
     const existing = nodes();
     const seenKeys = new Set<string>();
     const created: TrackrNode[] = [];
@@ -300,6 +296,8 @@ export function createNoteComposerActions(deps: NoteComposerActionDeps) {
     }
     const ref = parseWikilinkRef(hit.target);
     const clean = ref.page.trim();
+    const { hasMatchingVaultTitle, isValidWikilinkStubTitle, resolveSafeStubParentId } =
+      await import("../vaultGraph");
     if (!isValidWikilinkStubTitle(clean)) {
       showToast("Link under cursor is not a page wikilink");
       return;

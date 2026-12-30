@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { BottomSheet } from "../BottomSheet";
-import { IconCheck, IconChevronDown, IconChevronRight, IconEdit, IconFolder, IconPlus, IconSearch, IconStar, IconTrash, IconX } from "../Icons";
+import { IconCheck, IconChevronDown, IconChevronRight, IconEdit, IconFolder, IconPlus, IconRestore, IconSearch, IconStar, IconTrash, IconX } from "../Icons";
 import { extractNoteBlocks, extractNoteHeadings } from "../markdownUtils";
 import { useTheme } from "../theme";
 import { isBackingList, isTemplateNode, isTrashedNode, type TrackrNode } from "../types";
@@ -124,6 +124,15 @@ export function BookmarksModal({
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [movingItemId, setMovingItemId] = useState<string | null>(null);
+  const [undoDelete, setUndoDelete] = useState<{ label: string; snapshot: BookmarkItem[] } | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearUndoTimer = useCallback(() => {
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+  }, []);
 
   const nodesById = useMemo(() => {
     const map = new Map<number, TrackrNode>();
@@ -150,8 +159,11 @@ export function BookmarksModal({
       setAddPanel("none");
       setRenamingFolderId(null);
       setMovingItemId(null);
+      clearUndoTimer();
+      setUndoDelete(null);
     }
-  }, [visible, onChangeBookmarks, normalizedExternal]);
+    return () => clearUndoTimer();
+  }, [visible, onChangeBookmarks, normalizedExternal, clearUndoTimer]);
 
   const commit = useCallback(
     (updater: (prev: BookmarkItem[]) => BookmarkItem[]) => {
@@ -236,12 +248,32 @@ export function BookmarksModal({
     setRenameDraft("");
   };
 
+  const scheduleUndo = (label: string, snapshot: BookmarkItem[]) => {
+    clearUndoTimer();
+    setUndoDelete({ label, snapshot });
+    undoTimerRef.current = setTimeout(() => {
+      undoTimerRef.current = null;
+      setUndoDelete(null);
+    }, 4000);
+  };
+
+  const handleUndoDelete = () => {
+    if (!undoDelete) return;
+    const prevSnapshot = undoDelete.snapshot;
+    clearUndoTimer();
+    setUndoDelete(null);
+    commit(() => prevSnapshot);
+  };
+
   const handleDeleteFolder = (folderId: string) => {
+    const target = items.find((b) => b.id === folderId);
+    const snapshot = items;
     commit((prev) =>
       prev
         .filter((b) => b.id !== folderId)
         .map((b) => (b.folderId === folderId ? { ...b, folderId: null } : b)),
     );
+    scheduleUndo(`Removed folder "${target?.title || "Folder"}"`, snapshot);
   };
 
   const handleToggleFolderCollapse = (folderId: string) => {
@@ -315,8 +347,11 @@ export function BookmarksModal({
   };
 
   const handleDeleteBookmark = (itemId: string) => {
+    const target = items.find((b) => b.id === itemId);
+    const snapshot = items;
     commit((prev) => prev.filter((b) => b.id !== itemId));
     if (movingItemId === itemId) setMovingItemId(null);
+    scheduleUndo(`Removed "${target?.title || "bookmark"}"`, snapshot);
   };
 
   const handleOpenBookmark = (bm: BookmarkItem) => {
@@ -860,6 +895,52 @@ export function BookmarksModal({
           </>
         )}
       </ScrollView>
+
+      {undoDelete ? (
+        <View
+          style={{
+            position: "absolute",
+            left: 12,
+            right: 12,
+            bottom: 12,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingHorizontal: 12,
+            paddingVertical: 10,
+            borderRadius: 12,
+            borderWidth: 1,
+            backgroundColor: theme.bgElevated,
+            borderColor: theme.accentBorder,
+            shadowColor: "#000",
+            shadowOpacity: 0.16,
+            shadowRadius: 8,
+            shadowOffset: { width: 0, height: 3 },
+            elevation: 6,
+          }}
+        >
+          <Text style={{ flex: 1, fontSize: 13, fontWeight: "500", color: theme.text }} numberOfLines={1}>
+            {undoDelete.label}
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Undo delete bookmark"
+            onPress={handleUndoDelete}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 5,
+              paddingHorizontal: 11,
+              paddingVertical: 6,
+              borderRadius: 8,
+              backgroundColor: theme.accent,
+            }}
+          >
+            <IconRestore size={13} color={theme.accentText} />
+            <Text style={{ fontSize: 12.5, fontWeight: "700", color: theme.accentText }}>Undo</Text>
+          </Pressable>
+        </View>
+      ) : null}
     </BottomSheet>
   );
 }

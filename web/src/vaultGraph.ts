@@ -2,7 +2,7 @@ import { getNodeByIdMap, getVaultStructureIndex, isBackingList, isTemplateNode, 
 import { peekBodyLinksRev, peekBodyMutationRev } from "./reactive";
 import { extractCanvasLinkedTitles } from "./canvasBody";
 import { isCanvasPageNode } from "./pageView";
-import { isBlockMarkerLine, stripAllEmbedMarkers } from "./docEmbeds";
+import { isBlockMarkerLine } from "./docEmbeds";
 import { escapeRegExp } from "./escapeHtml";
 import { isCollectionPage, isRow } from "./pageView";
 
@@ -69,24 +69,34 @@ interface NodeAliasCacheEntry {
   aliases: string[];
 }
 
-interface NodeMentionCacheEntry {
+interface NodeMentionExcludedEntry {
   body: string;
-  lowerBody: string;
-  excluded: [number, number][] | null;
+  excluded: [number, number][];
+}
+
+interface NodeWordTokensEntry {
+  body: string;
+  tokens: string[];
+}
+
+interface VaultMentionPostingEntry {
+  rev: number;
+  postings: Map<string, number[]>;
 }
 
 const nodeLinkCache = new WeakMap<TrackrNode, NodeLinkCacheEntry>();
 const nodeAliasCache = new WeakMap<TrackrNode, NodeAliasCacheEntry>();
+const nodeMentionExcludedCache = new WeakMap<TrackrNode, NodeMentionExcludedEntry>();
+const nodeWordTokensCache = new WeakMap<TrackrNode, NodeWordTokensEntry>();
+const vaultMentionPostingCache = new WeakMap<readonly TrackrNode[], VaultMentionPostingEntry>();
 
-/** Bounded LRU limits for lowercased body copies used by unlinked-mention scans. */
+/** Retained for compatibility with cache-bound invariants; WeakMap token indexing retains 0 strong body copies. */
 export const MENTION_CACHE_MAX_ENTRIES = 256;
 export const MENTION_CACHE_MAX_CHARS = 2 * 1024 * 1024;
-const nodeMentionCache = new Map<TrackrNode, NodeMentionCacheEntry>();
-let nodeMentionCacheChars = 0;
 
 /** Returns current bounded entry and character counts for the unlinked-mention cache. */
 export function getMentionCacheStats(): { entries: number; chars: number } {
-  return { entries: nodeMentionCache.size, chars: nodeMentionCacheChars };
+  return { entries: 0, chars: 0 };
 }
 
 interface NodeUnresolvedBodyCacheEntry {
@@ -210,53 +220,102 @@ function getNodeAliases(node: TrackrNode): string[] {
   return aliases;
 }
 
-function getNodeMentionCache(node: TrackrNode, body: string): NodeMentionCacheEntry {
-  const hit = nodeMentionCache.get(node);
-  if (hit && hit.body === body) {
-    // Refresh LRU recency
-    nodeMentionCache.delete(node);
-    nodeMentionCache.set(node, hit);
-    return hit;
-  }
-  if (hit) {
-    nodeMentionCacheChars = Math.max(0, nodeMentionCacheChars - hit.lowerBody.length);
-    nodeMentionCache.delete(node);
-  }
-  const entry: NodeMentionCacheEntry = {
-    body,
-    lowerBody: body.toLowerCase(),
-    excluded: null,
-  };
-  const len = entry.lowerBody.length;
-  if (len <= MENTION_CACHE_MAX_CHARS) {
-    while (
-      nodeMentionCache.size > 0 &&
-      (nodeMentionCache.size >= MENTION_CACHE_MAX_ENTRIES ||
-        nodeMentionCacheChars + len > MENTION_CACHE_MAX_CHARS)
-    ) {
-      const oldestKey = nodeMentionCache.keys().next().value;
-      if (!oldestKey) break;
-      const oldest = nodeMentionCache.get(oldestKey);
-      nodeMentionCache.delete(oldestKey);
-      if (oldest) {
-        nodeMentionCacheChars = Math.max(0, nodeMentionCacheChars - oldest.lowerBody.length);
-      }
-    }
-    nodeMentionCache.set(node, entry);
-    nodeMentionCacheChars += len;
-  }
-  return entry;
+function isMentionWordCode(c: number): boolean {
+  return (
+    (c >= 97 && c <= 122) || // a-z
+    (c >= 65 && c <= 90) || // A-Z
+    (c >= 48 && c <= 57) || // 0-9
+    c === 95 // _
+  );
 }
 
-function getNodeMentionExcludedRanges(entry: NodeMentionCacheEntry): [number, number][] {
-  if (entry.excluded !== null) return entry.excluded;
+function extractExactWordTokens(text: string): string[] {
+  const len = text.length;
+  const set = new Set<string>();
+  let i = 0;
+  while (i < len) {
+    while (i < len && !isMentionWordCode(text.charCodeAt(i))) i++;
+    const start = i;
+    let hasUpper = false;
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (!isMentionWordCode(c)) break;
+      if (c >= 65 && c <= 90) hasUpper = true;
+      i++;
+    }
+    if (i - start >= 2) {
+      const raw = text.slice(start, i);
+      set.add(hasUpper ? raw.toLowerCase() : raw);
+    }
+  }
+  return Array.from(set);
+}
+
+function getNodeWordTokens(node: TrackrNode, body: string): string[] {
+  const hit = nodeWordTokensCache.get(node);
+  if (hit && hit.body === body) return hit.tokens;
+  const tokens = extractExactWordTokens(body);
+  nodeWordTokensCache.set(node, { body, tokens });
+  return tokens;
+}
+
+function getVaultMentionPostingIndex(allNodes: readonly TrackrNode[]): Map<string, number[]> {
+  const rev = peekBodyMutationRev();
+  const cached = vaultMentionPostingCache.get(allNodes);
+  if (cached && cached.rev === rev) return cached.postings;
+
+  const postings = new Map<string, number[]>();
+  for (let i = 0; i < allNodes.length; i++) {
+    const n = allNodes[i];
+    if (isTrashedNode(n) || isTemplateNode(n)) continue;
+    const body = n.body_md;
+    if (!body || body.length < 3) continue;
+    const tokens = getNodeWordTokens(n, body);
+    for (let t = 0; t < tokens.length; t++) {
+      const tok = tokens[t];
+      let bucket = postings.get(tok);
+      if (!bucket) {
+        bucket = [];
+        postings.set(tok, bucket);
+      }
+      bucket.push(i);
+    }
+  }
+
+  vaultMentionPostingCache.set(allNodes, { rev, postings });
+  return postings;
+}
+
+function intersectSortedIndices(a: readonly number[], b: readonly number[]): number[] {
+  const out: number[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const av = a[i];
+    const bv = b[j];
+    if (av === bv) {
+      out.push(av);
+      i++;
+      j++;
+    } else if (av < bv) {
+      i++;
+    } else {
+      j++;
+    }
+  }
+  return out;
+}
+
+function getNodeMentionExcludedRanges(node: TrackrNode, body: string): [number, number][] {
+  const hit = nodeMentionExcludedCache.get(node);
+  if (hit && hit.body === body) return hit.excluded;
   const excluded: [number, number][] = [];
   MENTION_EXCLUDED_RE.lastIndex = 0;
   let ex: RegExpExecArray | null;
-  while ((ex = MENTION_EXCLUDED_RE.exec(entry.body)) !== null) {
+  while ((ex = MENTION_EXCLUDED_RE.exec(body)) !== null) {
     excluded.push([ex.index, ex.index + ex[0].length]);
   }
-  entry.excluded = excluded;
+  nodeMentionExcludedCache.set(node, { body, excluded });
   return excluded;
 }
 
@@ -729,24 +788,81 @@ export function findUnlinkedMentions(
 
   // Longest terms first so multi-word titles win
   candidates.sort((a, b) => b.length - a.length);
-  const lowerCandidates = candidates.map((c) => c.toLowerCase());
   const termPattern = new RegExp(
     `\\b(${candidates.map(escapeRegExp).join("|")})\\b`,
     "gi",
   );
 
+  // Use lazy WeakMap word-token posting index when every candidate contains at least one
+  // 2+ char ASCII word token (guaranteed exact match due to \b word boundaries).
+  const candidateTokenGroups: string[][] = [];
+  let canUseIndex = true;
+  for (let c = 0; c < candidates.length; c++) {
+    const toks = extractExactWordTokens(candidates[c]);
+    if (toks.length === 0) {
+      canUseIndex = false;
+      break;
+    }
+    candidateTokenGroups.push(toks);
+  }
+
+  let candidateNodeIndices: number[] | null = null;
+  if (canUseIndex) {
+    const postings = getVaultMentionPostingIndex(allNodes);
+    const perCandIndices: number[][] = [];
+    for (let c = 0; c < candidateTokenGroups.length; c++) {
+      const toks = candidateTokenGroups[c];
+      const lists: number[][] = [];
+      let missing = false;
+      for (let t = 0; t < toks.length; t++) {
+        const list = postings.get(toks[t]);
+        if (!list || list.length === 0) {
+          missing = true;
+          break;
+        }
+        lists.push(list);
+      }
+      if (missing) continue;
+      if (lists.length === 1) {
+        perCandIndices.push(lists[0]);
+      } else {
+        lists.sort((a, b) => a.length - b.length);
+        let acc = lists[0];
+        for (let k = 1; k < lists.length && acc.length > 0; k++) {
+          acc = intersectSortedIndices(acc, lists[k]);
+        }
+        if (acc.length > 0) perCandIndices.push(acc);
+      }
+    }
+    if (perCandIndices.length === 0) return [];
+    if (perCandIndices.length === 1) {
+      candidateNodeIndices = perCandIndices[0];
+    } else {
+      const merged = new Set<number>();
+      for (let i = 0; i < perCandIndices.length; i++) {
+        const arr = perCandIndices[i];
+        for (let j = 0; j < arr.length; j++) merged.add(arr[j]);
+      }
+      candidateNodeIndices = Array.from(merged).sort((a, b) => a - b);
+    }
+  }
+
+  const lowerCandidates = candidateNodeIndices === null ? candidates.map((c) => c.toLowerCase()) : null;
   const results: UnlinkedMention[] = [];
-  for (const n of allNodes) {
+  const scanCount = candidateNodeIndices !== null ? candidateNodeIndices.length : allNodes.length;
+
+  for (let i = 0; i < scanCount; i++) {
+    const n = candidateNodeIndices !== null ? allNodes[candidateNodeIndices[i]] : allNodes[i];
     if (n.id === targetNode.id || isTrashedNode(n) || isTemplateNode(n)) continue;
     const body = n.body_md;
     if (!body || body.length < 3) continue;
 
-    // Quick case-insensitive pre-check via cached lowercase body before running regexes
-    const mentionEntry = getNodeMentionCache(n, body);
-    const lowerBody = mentionEntry.lowerBody;
-    if (!lowerCandidates.some((c) => lowerBody.includes(c))) continue;
+    if (lowerCandidates !== null) {
+      const lowerBody = body.toLowerCase();
+      if (!lowerCandidates.some((c) => lowerBody.includes(c))) continue;
+    }
 
-    const excluded = getNodeMentionExcludedRanges(mentionEntry);
+    const excluded = getNodeMentionExcludedRanges(n, body);
     const isExcluded = (start: number, end: number) =>
       excluded.some(([a, b]) => start < b && end > a);
 
@@ -834,32 +950,7 @@ export function extractOutgoingLinks(
   return { resolved, unresolved };
 }
 
-export interface MarkdownStats {
-  words: number;
-  chars: number;
-  readingMinutes: number;
-}
-
-/**
- * Computes word count, character count (stripping Trackr embed/row directives via
- * `stripAllEmbedMarkers` while preserving text inside row cells), and estimated
- * reading time (~200 wpm) for a Markdown body or selection.
- */
-export function computeMarkdownStats(raw: string): MarkdownStats {
-  if (!raw) return { words: 0, chars: 0, readingMinutes: 0 };
-  const cleaned = stripAllEmbedMarkers(raw).trim();
-  if (!cleaned) return { words: 0, chars: 0, readingMinutes: 0 };
-  const chars = cleaned.length;
-  const words = cleaned
-    .replace(/```[\s\S]*?```/g, (m) => m.replace(/```[^\n]*/g, " "))
-    .replace(/\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|([^\]]+))?\]\]/g, (_, target: string, alias?: string) => alias || target)
-    .replace(/[#*_~`>]+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean).length;
-  const readingMinutes = words > 0 ? Math.max(1, Math.round(words / 200)) : 0;
-  return { words, chars, readingMinutes };
-}
+export { computeMarkdownStats, type MarkdownStats } from "./markdownStats";
 
 export interface VaultOpenTask {
   node: TrackrNode;

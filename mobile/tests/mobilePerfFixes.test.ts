@@ -962,4 +962,107 @@ describe("Mobile Extreme-Scale Performance & Memory Overhaul", () => {
     expect(pageSrc).toContain("const pageHeaderEl = useMemo(");
     expect(pageSrc).toContain("const pageFooterEl = useMemo(");
   });
+
+  test("TF-4/TF-5/TF-6: mobile search posting index, inspector WeakMap caches, tasks cache, and localVaultStore v2 WAL + v1 migration", async () => {
+    const { parseSearchQuery, runVaultSearch } = await import("../src/SearchModal");
+    const {
+      buildNestedTagTree,
+      collectIncomingUnlinkedMentions,
+      collectLinkedMentionGroups,
+      collectOutgoingUnlinkedMentions,
+    } = await import("../src/RightInspectorDrawer");
+    const { extractPageTasks } = await import("../src/filterEval");
+    const localMod = await import("../src/localVaultStore");
+
+    // 1. Mobile search posting index (>500 nodes) preserves infix, literal slash, and regex recall
+    const nodes: TrackrNode[] = [];
+    const nodesById = new Map<number, TrackrNode>();
+    for (let i = 1; i <= 600; i += 1) {
+      const n = makeNode({
+        id: i,
+        title: i === 1 ? "Target Alpha" : `Note ${i}`,
+        body_md:
+          i === 333
+            ? "HyperEngine path/to/file mentions Target Alpha and [[Target Alpha]] #eng/perf\n- [ ] Fix cache"
+            : i === 444
+              ? "Plain mention of Target Alpha outside links #ops"
+              : `Ordinary note body ${i}`,
+      });
+      nodes.push(n);
+      nodesById.set(n.id, n);
+    }
+    const infixRes = runVaultSearch({
+      nodes,
+      nodesById,
+      remoteResults: [],
+      rawQuery: "pereng",
+      parsed: parseSearchQuery("pereng"),
+      tab: "all",
+    });
+    expect(infixRes.results.map((r) => r.node.id)).toEqual([333]);
+    const literalSlashRes = runVaultSearch({
+      nodes,
+      nodesById,
+      remoteResults: [],
+      rawQuery: "path/to/file",
+      parsed: parseSearchQuery("path/to/file"),
+      tab: "all",
+    });
+    expect(literalSlashRes.results.map((r) => r.node.id)).toEqual([333]);
+
+    // 2. Inspector cached backlinks, incoming/outgoing mentions, tags, and extractPageTasks cache
+    expect(collectLinkedMentionGroups(nodes[0], nodes).map((g) => g.sourceNode.id)).toEqual([333]);
+    expect(collectIncomingUnlinkedMentions(nodes[0], nodes).map((m) => m.sourceNode.id)).toEqual([333, 444]);
+    expect(collectOutgoingUnlinkedMentions(nodes[443], nodes, new Set()).map((m) => m.targetNode.id)).toEqual([1]);
+    const tagTree = buildNestedTagTree(nodes);
+    expect(tagTree.map((t) => t.name).sort()).toEqual(["eng", "ops"]);
+
+    const tasksFirst = extractPageTasks(nodes[332], true);
+    const tasksSecond = extractPageTasks(nodes[332], true);
+    expect(tasksFirst.length).toBe(1);
+    expect(tasksSecond).toBe(tasksFirst); // WeakMap hit
+
+    // 3. localVaultStore v1 -> v2 seamless migration + WAL delta persistence + compaction
+    resetMockVfs();
+    localMod.resetLocalVaultCacheForTests();
+    mockVfs.dirs.add("/doc/trackr-local-vaults");
+    mockVfs.files.set("/doc/trackr-local-vaults/local_vault_v1.json", {
+      content: JSON.stringify({
+        version: 1,
+        eventSeq: 5,
+        nextWorkspaceId: 2,
+        nextNodeId: 10,
+        nextBlockId: 2,
+        nextModelId: 2,
+        workspaces: [{ id: 1, slug: "legacy", name: "Legacy", created_at: "2026-01-01T00:00:00Z" }],
+        models: [],
+        nodes: [
+          makeNode({ id: 1, title: "Migrated Note", body_md: "Legacy body content" }),
+          makeNode({ id: 2, title: "Second Note", body_md: "Second body content" }),
+        ],
+        blocks: [],
+      }),
+      lastModified: Date.now(),
+    });
+
+    const migrated = await localMod.loadLocalVaultData(1);
+    expect(migrated.nodes.find((n) => n.id === 1)?.body_md).toBe("Legacy body content");
+    expect(mockVfs.files.has("/doc/trackr-local-vaults/local_vault_meta_v2.json")).toBe(true);
+    expect(mockVfs.files.has("/doc/trackr-local-vaults/local_vault_bodies/1.md")).toBe(true);
+    expect(mockVfs.files.has("/doc/trackr-local-vaults/local_vault_v1.json")).toBe(false);
+
+    // Single edit appends to WAL + updates only edited body file
+    await localMod.updateLocalNode(1, 1, { title: "Migrated Updated", body_md: "New body v2" });
+    expect(mockVfs.files.has("/doc/trackr-local-vaults/local_vault_wal_v2.ndjson")).toBe(true);
+    expect(mockVfs.files.get("/doc/trackr-local-vaults/local_vault_bodies/1.md")?.content).toBe("New body v2");
+
+    // Cold reload replays WAL + per-node body files accurately
+    localMod.resetLocalVaultCacheForTests();
+    const rehydrated = await localMod.loadLocalVaultData(1);
+    const n1 = rehydrated.nodes.find((n) => n.id === 1);
+    const n2 = rehydrated.nodes.find((n) => n.id === 2);
+    expect(n1?.title).toBe("Migrated Updated");
+    expect(n1?.body_md).toBe("New body v2");
+    expect(n2?.body_md).toBe("Second body content");
+  });
 });

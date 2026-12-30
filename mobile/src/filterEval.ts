@@ -29,9 +29,13 @@ import {
   AMOUNT_OPS,
   DATE_EXPR_OPS,
   NO_VALUE_OPS,
+  RECURRENCE_OPS,
   canonValue,
+  compileFilterPlan,
   daysFromCivil,
   detectFilterRecurrence,
+  evalCompiledPlan,
+  evalCompiledRow,
   factsMatch,
   fixedClock,
   formatMoment,
@@ -48,6 +52,9 @@ import {
   systemClock,
   todayOf,
   type Amount,
+  type CompileFilterPlanOptions,
+  type CompiledFilterPlan,
+  type CompiledFilterRow,
   type FilterClock,
   type FilterFacts,
   type FilterRecurrence,
@@ -60,9 +67,13 @@ export {
   AMOUNT_OPS,
   DATE_EXPR_OPS,
   NO_VALUE_OPS,
+  RECURRENCE_OPS,
   canonValue,
+  compileFilterPlan,
   daysFromCivil,
   detectFilterRecurrence,
+  evalCompiledPlan,
+  evalCompiledRow,
   factsMatch,
   fixedClock,
   formatMoment,
@@ -79,6 +90,9 @@ export {
   systemClock,
   todayOf,
   type Amount,
+  type CompileFilterPlanOptions,
+  type CompiledFilterPlan,
+  type CompiledFilterRow,
   type FilterClock,
   type FilterFacts,
   type FilterRecurrence,
@@ -143,57 +157,126 @@ function parentTitleForFilter(
   return "Workspace";
 }
 
-export function matchesSavedFilters(
-  node: TrackrNode,
+const USER_TOKEN_RE = /\{\{\s*user\s*\}\}/i;
+const ME_CALL_RE = /^me\(\)$/i;
+const SELF_TOKEN_ANY_RE = /\{\{\s*(?:self|page)(?:\.id)?\s*\}\}/i;
+
+interface SavedFilterRowMeta {
+  hasSelfToken: boolean;
+  isSelfOnly: boolean;
+  listHasSelf: boolean;
+}
+
+export interface CompiledSavedFilterPlan {
+  plan: CompiledFilterPlan<SavedFilterRowMeta>;
+  hostPage: HostPageContext | null;
+}
+
+/**
+ * Compiles saved filters once per evaluation pass: hoists `clock` + `today`,
+ * pre-resolves `{{user}}` / `me()` / `{{self}}` tokens, pre-parses date expressions
+ * and token sets, and skips `detectFilterRecurrence` unless recurrence ops exist.
+ */
+export function compileSavedFilterPlan(
   filters: readonly BaseFilter[],
-  opts?: SavedFilterEvalOpts,
-): boolean {
-  if (!filters || filters.length === 0) return true;
-  const clock = opts?.clock ?? systemClock();
+  opts?: Pick<SavedFilterEvalOpts, "clock" | "currentUsername" | "hostPage">,
+): CompiledSavedFilterPlan {
   const currentUsername = opts?.currentUsername ?? "";
   const hostPage = opts?.hostPage ?? null;
-  const recurrence = detectFilterRecurrence(node.props);
+  const userBlank = !currentUsername.trim();
+  const plan = compileFilterPlan<SavedFilterRowMeta>(filters, {
+    clock: opts?.clock,
+    skipEmptyFieldOrOp: true,
+    resolveValue: (rawVal, row) => {
+      const hasBraces = rawVal.includes("{{");
+      const hasUserToken =
+        (hasBraces && USER_TOKEN_RE.test(rawVal)) ||
+        (rawVal.length <= 8 && ME_CALL_RE.test(rawVal.trim()));
+      const hasSelfToken = hasBraces && SELF_TOKEN_ANY_RE.test(rawVal);
+      const resolvedVal =
+        hasUserToken || hasSelfToken
+          ? resolveFilterValue(rawVal, currentUsername, hostPage)
+          : rawVal;
+      const forceFalse =
+        ((hasUserToken && userBlank) || (hasSelfToken && !hostPage)) &&
+        !resolvedVal.trim() &&
+        (row.op === "is" || row.op === "contains" || row.op === "is_any_of");
+      const isSelfOnly = hasSelfToken && isSelfFilterToken(rawVal);
+      const listHasSelf =
+        hasSelfToken &&
+        !isSelfOnly &&
+        (row.op === "is_any_of" || row.op === "is_none_of") &&
+        rawVal.split(",").some((tok) => isSelfFilterToken(tok));
+      return {
+        value: resolvedVal,
+        forceFalse,
+        meta: { hasSelfToken, isSelfOnly, listHasSelf },
+      };
+    },
+  });
+  return { plan, hostPage };
+}
+
+/** Evaluates a pre-compiled saved filter plan against one node. */
+export function matchesCompiledSavedFilters(
+  node: TrackrNode,
+  compiled: CompiledSavedFilterPlan,
+  opts?: Omit<SavedFilterEvalOpts, "clock" | "currentUsername" | "hostPage">,
+): boolean {
+  const { plan, hostPage } = compiled;
+  if (!plan.hasEnabled) return true;
+  const recurrence = plan.needsRecurrence ? detectFilterRecurrence(node.props) : null;
   let hasEnabled = false;
   let groupOk = true;
-  for (const f of filters) {
-    if (f.disabled || !f.field?.trim() || !f.op?.trim()) continue;
-    if (hasEnabled && f.join === "or") {
+  const rows = plan.rows;
+  const props = node.props ?? {};
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (hasEnabled && row.join === "or") {
       if (groupOk) return true;
       groupOk = true;
     }
     hasEnabled = true;
     if (!groupOk) continue;
 
-    const props = node.props ?? {};
-    const hasProp = Object.prototype.hasOwnProperty.call(props, f.field);
+    if (row.kind === "force_false") {
+      groupOk = false;
+      continue;
+    }
+
+    const field = row.field;
+    const hasProp = Object.prototype.hasOwnProperty.call(props, field);
     let raw = "";
     let has = false;
-    const custom = opts?.resolveFieldValue?.(node, f.field);
+    const custom = opts?.resolveFieldValue?.(node, field);
     if (custom !== undefined) {
       raw = custom.raw;
       has = custom.has;
-    } else if (f.field === "title") {
+    } else if (field === "title") {
       raw = node.title || "";
       has = true;
-    } else if (f.field === "view") {
+    } else if (field === "view") {
       raw = PAGE_VIEW_LABELS[pageViewOf(node)];
       has = true;
-    } else if (f.field === "created_at") {
+    } else if (field === "created_at") {
       const created = (node as TrackrNode & { created_at?: string }).created_at;
       raw =
         created !== undefined && created !== null
           ? String(created)
-          : Object.prototype.hasOwnProperty.call(props, "created_at") && props.created_at !== undefined && props.created_at !== null
+          : Object.prototype.hasOwnProperty.call(props, "created_at") &&
+              props.created_at !== undefined &&
+              props.created_at !== null
             ? String(props.created_at)
             : "";
       has = true;
-    } else if (f.field === "updated_at") {
+    } else if (field === "updated_at") {
       raw = node.updated_at || "";
       has = true;
-    } else if (f.field === "page" || f.field === "_source") {
+    } else if (field === "page" || field === "_source") {
       raw = parentTitleForFilter(node, opts);
       has = true;
-    } else if (f.field === "collection") {
+    } else if (field === "collection") {
       const colName = opts?.collectionNameByNodeId?.get(node.id);
       if (colName !== undefined) {
         raw = colName;
@@ -205,46 +288,95 @@ export function matchesSavedFilters(
       }
       has = true;
     } else if (hasProp) {
-      const v = props[f.field];
+      const v = props[field];
       raw = v !== undefined && v !== null ? String(v) : "";
       has = true;
-    } else if (f.field === "id") {
+    } else if (field === "id") {
       raw = String(node.id);
       has = true;
     }
 
-    const rawVal = f.value ?? "";
-    const hasUserToken = /\{\{\s*user\s*\}\}/i.test(rawVal) || /^me\(\)$/i.test(rawVal.trim());
-    const hasSelfToken = /\{\{\s*(?:self|page)(?:\.id)?\s*\}\}/i.test(rawVal);
-    const resolvedVal = resolveFilterValue(rawVal, currentUsername, hostPage);
-    if (
-      ((hasUserToken && !currentUsername.trim()) || (hasSelfToken && !hostPage)) &&
-      !resolvedVal.trim() &&
-      (f.op === "is" || f.op === "contains" || f.op === "is_any_of")
-    ) {
-      groupOk = false;
-      continue;
-    }
-    const resolvedRow = resolvedVal === f.value ? f : { ...f, value: resolvedVal };
-    let matched = rowHolds(raw, resolvedRow, clock, node.updated_at, has, recurrence);
-    if (hostPage && hasSelfToken && hasProp) {
-      const relIds = parseRelationIds(props[f.field]);
+    let matched = evalCompiledRow(raw, row, plan.clock, node.updated_at, has, recurrence);
+    const meta = row.meta;
+    if (hostPage && meta?.hasSelfToken && hasProp) {
+      const relIds = parseRelationIds(props[field]);
       const selfIdHit = relIds.includes(hostPage.id);
-      if (isSelfFilterToken(rawVal)) {
-        if (f.op === "is" || f.op === "contains") matched = matched || selfIdHit;
-        else if (f.op === "is_not" || (f.op as string) === "does_not_contain") {
+      if (meta.isSelfOnly) {
+        if (row.op === "is" || row.op === "contains") matched = matched || selfIdHit;
+        else if (row.op === "is_not" || row.op === "does_not_contain") {
           matched = matched && !selfIdHit;
         }
-      } else if (f.op === "is_any_of" || f.op === "is_none_of") {
-        const listHasSelf = rawVal.split(",").some((tok) => isSelfFilterToken(tok));
-        if (listHasSelf) {
-          matched = f.op === "is_any_of" ? matched || selfIdHit : matched && !selfIdHit;
-        }
+      } else if (meta.listHasSelf) {
+        matched = row.op === "is_any_of" ? matched || selfIdHit : matched && !selfIdHit;
       }
     }
     if (!matched) groupOk = false;
   }
   return !hasEnabled || groupOk;
+}
+
+interface CachedSavedPlan {
+  compiled: CompiledSavedFilterPlan;
+  clock: FilterClock | undefined;
+  nowSec: number;
+  username: string;
+  hostId: number | null;
+  hostTitle: string;
+  sig: string;
+}
+
+const savedFilterPlanCache = new WeakMap<readonly BaseFilter[], CachedSavedPlan>();
+
+function savedFilterSig(filters: readonly BaseFilter[]): string {
+  let sig = "";
+  for (let i = 0; i < filters.length; i++) {
+    const f = filters[i];
+    sig += `${f.disabled ? "1" : "0"}|${f.field ?? ""}|${f.op ?? ""}|${f.value ?? ""}|${f.join ?? ""}\x1f`;
+  }
+  return sig;
+}
+
+export function matchesSavedFilters(
+  node: TrackrNode,
+  filters: readonly BaseFilter[],
+  opts?: SavedFilterEvalOpts,
+): boolean {
+  if (!filters || filters.length === 0) return true;
+  const clock = opts?.clock;
+  const nowSec = clock ? -1 : Math.floor(Date.now() / 1000);
+  const currentUsername = opts?.currentUsername ?? "";
+  const hostPage = opts?.hostPage ?? null;
+  const hostId = hostPage ? hostPage.id : null;
+  const hostTitle = hostPage ? hostPage.title : "";
+  const sig = savedFilterSig(filters);
+  const cached = savedFilterPlanCache.get(filters);
+  let compiled: CompiledSavedFilterPlan;
+  if (
+    cached &&
+    cached.sig === sig &&
+    cached.username === currentUsername &&
+    cached.hostId === hostId &&
+    cached.hostTitle === hostTitle &&
+    (clock ? cached.clock === clock : cached.clock === undefined && cached.nowSec === nowSec)
+  ) {
+    compiled = cached.compiled;
+  } else {
+    compiled = compileSavedFilterPlan(filters, {
+      clock: clock ?? systemClock(),
+      currentUsername,
+      hostPage,
+    });
+    savedFilterPlanCache.set(filters, {
+      compiled,
+      clock,
+      nowSec,
+      username: currentUsername,
+      hostId,
+      hostTitle,
+      sig,
+    });
+  }
+  return matchesCompiledSavedFilters(node, compiled, opts);
 }
 
 // --- Dashboard Metric, Query & Tasks Widgets (ported from web/src/dashboard/dashboardEngine.ts) ---
@@ -436,14 +568,12 @@ function applyStructuredFilter(
   const val = cfg.filter_value ?? "";
   const hostNode = ctx?.hostNodeId && allNodes ? allNodes.find((n) => n.id === ctx.hostNodeId) ?? null : null;
   const hostPage = hostNode ? { id: hostNode.id, title: hostNode.title } : null;
-  return nodes.filter((n) =>
-    matchesSavedFilters(n, [{ id: "_widget", field, op, value: val }], {
-      allNodes,
-      clock,
-      currentUsername: ctx?.currentUsername,
-      hostPage,
-    }),
-  );
+  const compiled = compileSavedFilterPlan([{ id: "_widget", field, op, value: val }], {
+    clock,
+    currentUsername: ctx?.currentUsername,
+    hostPage,
+  });
+  return nodes.filter((n) => matchesCompiledSavedFilters(n, compiled, { allNodes }));
 }
 
 function formatNumber(n: number, metric: MetricAggKind): string {
@@ -793,11 +923,18 @@ export function expandQuickAddTaskShortcuts(
     );
 }
 
+const pageTasksCache = new WeakMap<TrackrNode, { body: string; tasks: RolledUpTask[] }>();
+
 export function extractPageTasks(node: TrackrNode, includeCompleted = true): RolledUpTask[] {
   if (!isEligibleDashboardNode(node) || isCanvasPage(node)) return [];
   const body = node.body_md;
-  if (!body || (!body.includes("[ ]") && !(includeCompleted && (body.includes("[x]") || body.includes("[X]"))))) {
+  if (!body || (!body.includes("[ ]") && !body.includes("[x]") && !body.includes("[X]"))) {
     return [];
+  }
+  const cached = pageTasksCache.get(node);
+  if (cached && cached.body === body) {
+    if (includeCompleted) return cached.tasks;
+    return cached.tasks.filter((t) => !t.checked);
   }
   const lines = body.split(/\r?\n/);
   let fence = "";
@@ -821,7 +958,6 @@ export function extractPageTasks(node: TrackrNode, includeCompleted = true): Rol
     const tm = line.match(TASK_LINE_RE);
     if (!tm) continue;
     const checked = tm[1].toLowerCase() === "x";
-    if (checked && !includeCompleted) continue;
     const text = tm[2].trim();
     if (!text) continue;
     const meta = parseTaskInlineMeta(text);
@@ -837,7 +973,8 @@ export function extractPageTasks(node: TrackrNode, includeCompleted = true): Rol
       tags: meta.tags,
     });
   }
-  return out;
+  pageTasksCache.set(node, { body, tasks: out });
+  return includeCompleted ? out : out.filter((t) => !t.checked);
 }
 
 export function appendMarkdownTask(bodyMd: string, taskText: string): string {

@@ -256,6 +256,7 @@ fn sql_ws_trim_expr(col_expr: str) str in region {
 fn push_sql_text_is(
   b: *strings.Builder,
   params: *[..]orm.Value,
+  workspace_id: i64,
   field: str,
   expected: str,
   negate: bool,
@@ -307,10 +308,14 @@ fn push_sql_text_is(
       strings.push(b, tval)
       strings.push(b, ") NOT IN ('no','false','unchecked'))")
       #push(params, .Text(field))
+    } else if !negate {
+      strings.push(b, "n.id IN (SELECT fp.node_id FROM node_props fp WHERE fp.workspace_id = ? AND fp.key = ? AND fp.val_text = ? COLLATE NOCASE)")
+      #push(params, .Int(workspace_id))
+      #push(params, .Text(field))
+      #push(params, .Text(expected))
     } else {
-      strings.push(b, "EXISTS (SELECT 1 FROM node_props fp WHERE fp.node_id = n.id AND fp.key = ? AND ")
-      strings.push(b, tval)
-      strings.push(b, " = ? COLLATE NOCASE)")
+      strings.push(b, "EXISTS (SELECT 1 FROM node_props fp WHERE fp.workspace_id = ? AND fp.node_id = n.id AND fp.key = ? AND fp.val_text = ? COLLATE NOCASE)")
+      #push(params, .Int(workspace_id))
       #push(params, .Text(field))
       #push(params, .Text(expected))
     }
@@ -327,6 +332,16 @@ fn prop_key_all_numeric(eng: *const Engine, workspace_id: i64, key: str) bool in
     p[..],
   ) catch 1
   return non_num == 0
+}
+
+fn prop_key_all_iso_date_only(eng: *const Engine, workspace_id: i64, key: str) bool in region {
+  p: [2]orm.Value = [.Int(workspace_id), .Text(key)]
+  bad := sqlite_scan_count(
+    eng,
+    "SELECT COUNT(*) FROM (SELECT 1 FROM node_props WHERE workspace_id = ? AND key = ? AND trim(val_text, char(32,9,10,13)) != '' AND (val_text NOT GLOB '[0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]' OR CAST(substr(val_text, 6, 2) AS INTEGER) < 1 OR CAST(substr(val_text, 6, 2) AS INTEGER) > 12 OR CAST(substr(val_text, 9, 2) AS INTEGER) < 1 OR CAST(substr(val_text, 9, 2) AS INTEGER) > 31 OR (CAST(substr(val_text, 6, 2) AS INTEGER) IN (4, 6, 9, 11) AND CAST(substr(val_text, 9, 2) AS INTEGER) > 30) OR (CAST(substr(val_text, 6, 2) AS INTEGER) = 2 AND CAST(substr(val_text, 9, 2) AS INTEGER) > 29) OR (CAST(substr(val_text, 6, 2) AS INTEGER) = 2 AND CAST(substr(val_text, 9, 2) AS INTEGER) = 29 AND NOT ((CAST(substr(val_text, 1, 4) AS INTEGER) % 4 = 0 AND CAST(substr(val_text, 1, 4) AS INTEGER) % 100 != 0) OR CAST(substr(val_text, 1, 4) AS INTEGER) % 400 = 0))) LIMIT 1)",
+    p[..],
+  ) catch 1
+  return bad == 0
 }
 
 fn append_sql_filter_row(
@@ -365,7 +380,7 @@ fn append_sql_filter_row(
 
   if op == "is" || op == "is_not" {
     expected := canon_trimmed(row.value)
-    return push_sql_text_is(b, params, field, expected, op == "is_not")
+    return push_sql_text_is(b, params, workspace_id, field, expected, op == "is_not")
   }
 
   if op == "is_any_of" || op == "is_none_of" {
@@ -385,7 +400,7 @@ fn append_sql_filter_row(
     if op == "is_none_of" { strings.push(b, "NOT (") } else { strings.push(b, "(") }
     for ti in 0..toks.len {
       if ti > 0 { strings.push(b, " OR ") }
-      if !push_sql_text_is(b, params, field, toks[ti], false) { return false }
+      if !push_sql_text_is(b, params, workspace_id, field, toks[ti], false) { return false }
     }
     strings.push(b, ")")
     return true
@@ -450,14 +465,61 @@ fn append_sql_filter_row(
       #push(params, .Text(b_trim))
       return true
     }
-    if !b_num.ok { return false }
+    if !b_num.ok {
+      mb := parse_date_expr_opts(row.value, clock, false)
+      if mb.valid && mb.date_only && prop_key_all_iso_date_only(eng, workspace_id, field) {
+        iso := format_moment(clock, mb)
+        strings.push(b, "EXISTS (SELECT 1 FROM node_props fp WHERE fp.workspace_id = ? AND fp.node_id = n.id AND fp.key = ? AND fp.val_text != '' AND fp.val_text ")
+        strings.push(b, cmp_op)
+        strings.push(b, " ?)")
+        #push(params, .Int(workspace_id))
+        #push(params, .Text(field))
+        #push(params, .Text(iso))
+        return true
+      }
+      return false
+    }
     if !prop_key_all_numeric(eng, workspace_id, field) { return false }
-    strings.push(b, "EXISTS (SELECT 1 FROM node_props fp WHERE fp.node_id = n.id AND fp.key = ? AND fp.val_num IS NOT NULL AND fp.val_num ")
+    strings.push(b, "EXISTS (SELECT 1 FROM node_props fp WHERE fp.workspace_id = ? AND fp.node_id = n.id AND fp.key = ? AND fp.val_num IS NOT NULL AND fp.val_num ")
     strings.push(b, cmp_op)
     strings.push(b, " ?)")
+    #push(params, .Int(workspace_id))
     #push(params, .Text(field))
     #push(params, .Float(b_num.v))
     return true
+  }
+
+  if op == "before" || op == "after" {
+    x := parse_date_expr_opts(row.value, clock, false)
+    if !x.valid {
+      strings.push(b, "0=1")
+      return true
+    }
+    if is_prop && x.date_only && prop_key_all_iso_date_only(eng, workspace_id, field) {
+      iso := format_moment(clock, x)
+      cmp_op := "<"
+      if op == "after" { cmp_op = ">" }
+      strings.push(b, "EXISTS (SELECT 1 FROM node_props fp WHERE fp.workspace_id = ? AND fp.node_id = n.id AND fp.key = ? AND fp.val_text != '' AND fp.val_text ")
+      strings.push(b, cmp_op)
+      strings.push(b, " ?)")
+      #push(params, .Int(workspace_id))
+      #push(params, .Text(field))
+      #push(params, .Text(iso))
+      return true
+    }
+    return false
+  }
+
+  if op == "is_overdue" {
+    if is_prop && prop_key_all_iso_date_only(eng, workspace_id, field) {
+      today_iso := format_moment(clock, .{ valid: true, date_only: true, day: today_of(clock), at: 0 })
+      strings.push(b, "EXISTS (SELECT 1 FROM node_props fp WHERE fp.workspace_id = ? AND fp.node_id = n.id AND fp.key = ? AND fp.val_text != '' AND fp.val_text < ?)")
+      #push(params, .Int(workspace_id))
+      #push(params, .Text(field))
+      #push(params, .Text(today_iso))
+      return true
+    }
+    return false
   }
 
   return false
@@ -483,9 +545,10 @@ fn classify_sql_prop_sort(eng: *const Engine, workspace_id: i64, key: str) i64 i
   if has_text == 0 { return 0 }
   // Ensure no val_num=NULL text value looks like a parseable number (which
   // find_prop_num would sort numerically rather than lexicographically).
+  // Exclude ISO dates (YYYY-MM-DD...) which match [0-9-] but are not numbers.
   has_num_str := sqlite_scan_count(
     eng,
-    "SELECT COUNT(*) FROM (SELECT 1 FROM node_props WHERE workspace_id = ? AND key = ? AND val_num IS NULL AND trim(CASE WHEN val_text != '' THEN val_text ELSE val_dcf END, char(32,9,10,13)) != '' AND trim(CASE WHEN val_text != '' THEN val_text ELSE val_dcf END, char(32,9,10,13)) NOT GLOB '*[^0-9.+-eE]*' LIMIT 1)",
+    "SELECT COUNT(*) FROM (SELECT 1 FROM node_props WHERE workspace_id = ? AND key = ? AND val_num IS NULL AND trim(CASE WHEN val_text != '' THEN val_text ELSE val_dcf END, char(32,9,10,13)) != '' AND trim(CASE WHEN val_text != '' THEN val_text ELSE val_dcf END, char(32,9,10,13)) NOT GLOB '*[^0-9.+-eE]*' AND trim(CASE WHEN val_text != '' THEN val_text ELSE val_dcf END, char(32,9,10,13)) NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*' LIMIT 1)",
     p[..],
   ) catch { return 0 }
   if has_num_str > 0 { return 0 }
@@ -624,8 +687,8 @@ fn try_run_block_collection_query_sql(
     #push(&where_params, .Int(blk.container_id))
   }
 
-  // Live-only: exclude trashed and template pages (exact parity with matches.dyn).
-  strings.push(&where_b, " AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ((ex.key = '_trashed' AND ex.val_text IN ('true', '1')) OR (ex.key = '_page_template' AND ex.val_text = 'true')))")
+  // Live-only: exclude trashed and template pages (exact parity with matches.dyn, key-scoped for PK seek).
+  strings.push(&where_b, " AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ex.key IN ('_trashed', '_page_template') AND ((ex.key = '_trashed' AND ex.val_text IN ('true', '1')) OR (ex.key = '_page_template' AND ex.val_text = 'true')))")
 
   if tiled_ids.len > 0 {
     strings.push(&where_b, " AND n.id NOT IN (")

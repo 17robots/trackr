@@ -962,7 +962,7 @@ export function CalendarView(props: CalendarViewProps) {
         openCalendarNode(selEvent, false);
         return;
       }
-      if ((e.key === "Delete" || e.key === "Backspace") && props.onDeleteNode) {
+      if ((e.key === "Delete" || e.key === "Backspace") && focusedEventId() !== null && props.onDeleteNode) {
         e.preventDefault();
         e.stopPropagation();
         const fallback = dayItems[idx + 1]?.id ?? dayItems[idx - 1]?.id ?? null;
@@ -1033,12 +1033,6 @@ export function CalendarView(props: CalendarViewProps) {
         openInlineAddOnDay(curIso);
       }
       return;
-    }
-
-    if (e.key === "Delete" && props.onDeleteNode && dayItems.length > 0) {
-      e.preventDefault();
-      e.stopPropagation();
-      props.onDeleteNode(dayItems[0]);
     }
   }
 

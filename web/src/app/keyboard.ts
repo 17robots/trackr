@@ -151,8 +151,8 @@ export { exLine };
 
 export function createAppKeyHandler(deps: AppKeyDeps) {
   const {
-    confirmDialog, resolvingOfflineConflict, setResolvingOfflineConflict,
-    accountsModal, setAccountsModal, importModalSource, setImportModalSource,
+    confirmDialog, resolvingOfflineConflict,
+    accountsModal, importModalSource, setImportModalSource,
     activityFeedOpen, setActivityFeedOpen,
     intakeFormId, sidebarCollapsed, setSidebarCollapsed, rightSidebarOpen, setRightSidebarOpen, zenMode, setZenMode, toggleZenMode, theme, selectTheme, setVaultOpen,
     vaultOpen, setAppSettingsOpen, appSettingsOpen, setAppSettingsSection, allBlocks,
@@ -168,7 +168,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     setPaletteMode, paletteMode, paletteOpen, setPaletteOpen,
     setGlobalSearchOpen, setGlobalSearchInitialTab, globalSearchOpen, openTabInNewWindow, navJumpBack, navJumpForward, vimMode,
     setShortcutsOpen, shortcutsOpen, editBlockModal, addBlockKind,
-    setAddBlockKind, openAddBlock, newPageModal, setNewPageModal, createModal,
+    openAddBlock, newPageModal, setNewPageModal, createModal,
     modelModal, peekState, setPeekState, blueprintModal,
     setBlueprintModal, pageMenu, setPageMenu, showToast, performUndo,
     performRedo, hasOpenModal, openNode, peekNode, handleDeletePageNode, onStartSidebarRename,
@@ -847,16 +847,8 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       if (e.defaultPrevented) return;
       // Topmost stacked overlays always take precedence over underlying modals.
       if (confirmDialog?.()) return;
-      if (resolvingOfflineConflict?.()) {
-        e.preventDefault();
-        setResolvingOfflineConflict?.(null);
-        return;
-      }
-      if (accountsModal?.()) {
-        e.preventDefault();
-        setAccountsModal?.(null);
-        return;
-      }
+      if (resolvingOfflineConflict?.()) return;
+      if (accountsModal?.()) return;
       if (importModalSource?.()) {
         e.preventDefault();
         setImportModalSource?.(null);
@@ -890,7 +882,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       else if (appSettingsOpen()) setAppSettingsOpen(false);
       else if (trashOpen()) setTrashOpen(false);
       else if (paletteOpen()) setPaletteOpen(false);
-      else if (addBlockKind()) setAddBlockKind(null);
+      else if (addBlockKind()) return;
       else if (editBlockModal()) return;
       else if (newPageModal()) setNewPageModal(null);
       else if (createModal()) return;

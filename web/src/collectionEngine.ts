@@ -30,7 +30,16 @@ import {
   type ExtendedRollupAgg,
 } from "./formulas";
 export { getCompiledFormMeta, type CompiledFieldMeta };
-import { detectFilterRecurrence, NO_VALUE_OPS, rowHolds, systemClock, type FilterClock } from "./filterEval";
+import {
+  compileFilterPlan,
+  detectFilterRecurrence,
+  evalCompiledRow,
+  NO_VALUE_OPS,
+  systemClock,
+  type CompiledFilterPlan,
+  type CompiledFilterRow,
+  type FilterClock,
+} from "./filterEval";
 import { pageViewOf, VIEW_LABELS } from "./pageView";
 
 export const CORE_PROPERTY_TYPES: {
@@ -339,56 +348,170 @@ export function resolveFilterValue(
     .replace(/\{\{\s*(?:self|page)\s*\}\}/gi, hostPage ? hostPage.title : "");
 }
 
-function rowMatchesWithHost(
+const USER_TOKEN_RE = /\{\{\s*user\s*\}\}/i;
+
+interface CollectionFilterRowMeta {
+  hasSelfToken: boolean;
+  isSelfOnly: boolean;
+  listHasSelf: boolean;
+}
+
+export interface CompiledCollectionFilterPlan {
+  plan: CompiledFilterPlan<CollectionFilterRowMeta>;
+  hostPage: FilterHostContext | null;
+}
+
+type CollectionFilterInput = Pick<BaseFilter, "field" | "op" | "value" | "disabled" | "join"> & {
+  id?: string;
+};
+
+/**
+ * Compiles collection filters once per render/evaluation pass: hoists `clock` + `today`,
+ * pre-resolves `{{user}}` / `{{self}}` tokens, pre-parses date expressions & token sets,
+ * and skips `detectFilterRecurrence` unless recurrence-capable operators exist.
+ */
+export function compileCollectionFilterPlan(
+  filters: readonly CollectionFilterInput[],
+  opts?: {
+    clock?: FilterClock;
+    currentUsername?: string;
+    hostPage?: FilterHostContext | null;
+  },
+): CompiledCollectionFilterPlan {
+  const currentUsername = opts?.currentUsername ?? "";
+  const hostPage = opts?.hostPage ?? null;
+  const userBlank = !currentUsername.trim();
+  const plan = compileFilterPlan<CollectionFilterRowMeta>(filters, {
+    clock: opts?.clock,
+    skipEmptyFieldOrOp: false,
+    resolveValue: (rawVal, row) => {
+      const hasUserToken = rawVal.includes("{{") && USER_TOKEN_RE.test(rawVal);
+      const hasSelfToken = rawVal.includes("{{") && SELF_TOKEN_ANY_RE.test(rawVal);
+      const resolvedVal =
+        hasUserToken || hasSelfToken
+          ? resolveFilterValue(rawVal, currentUsername, hostPage)
+          : rawVal;
+      const forceFalse =
+        ((hasUserToken && userBlank) || (hasSelfToken && !hostPage)) &&
+        !resolvedVal.trim() &&
+        (row.op === "is" || row.op === "contains" || row.op === "is_any_of");
+      const isSelfOnly = hasSelfToken && isSelfFilterToken(rawVal);
+      const listHasSelf =
+        hasSelfToken &&
+        !isSelfOnly &&
+        (row.op === "is_any_of" || row.op === "is_none_of") &&
+        rawVal.split(",").some((tok) => isSelfFilterToken(tok));
+      return {
+        value: resolvedVal,
+        forceFalse,
+        meta: { hasSelfToken, isSelfOnly, listHasSelf },
+      };
+    },
+  });
+  return { plan, hostPage };
+}
+
+function compiledRowMatchesWithHost(
   node: TrackrNode,
-  f: Pick<BaseFilter, "field" | "op" | "value" | "disabled" | "join">,
+  row: CompiledFilterRow<CollectionFilterRowMeta>,
   allNodes: TrackrNode[] | undefined,
   form: ModelForm | undefined,
   formsByModel: Record<string, ModelForm> | undefined,
   clock: FilterClock,
   collectionNameByNodeId: ReadonlyMap<number, string> | undefined,
-  currentUsername: string,
-  hostPage: FilterHostContext | null | undefined,
+  hostPage: FilterHostContext | null,
   rec: ReturnType<typeof detectFilterRecurrence>,
 ): boolean {
-  const raw = fieldValueOf(node, f.field, allNodes, form, formsByModel, collectionNameByNodeId);
+  if (row.kind === "force_false") return false;
+  const raw = fieldValueOf(node, row.field, allNodes, form, formsByModel, collectionNameByNodeId);
   const has =
-    f.field in node.props ||
-    f.field === "title" ||
-    f.field === "updated_at" ||
-    f.field === "page" ||
-    f.field === "collection";
-  const hasUserToken = /\{\{\s*user\s*\}\}/i.test(f.value);
-  const hasSelfToken = SELF_TOKEN_ANY_RE.test(f.value);
-  const resolvedVal = resolveFilterValue(f.value, currentUsername, hostPage);
-  // When filtering by `{{user}}` with no signed-in user, or `{{self}}` with no host page,
-  // `is`/`contains`/`is_any_of` should not silently match everything.
-  if (
-    ((hasUserToken && !currentUsername.trim()) || (hasSelfToken && !hostPage)) &&
-    !resolvedVal.trim() &&
-    (f.op === "is" || f.op === "contains" || f.op === "is_any_of")
-  ) {
-    return false;
-  }
-  const resolvedRow = resolvedVal === f.value ? f : { ...f, value: resolvedVal };
-  const baseMatch = rowHolds(raw, resolvedRow, clock, node.updated_at, has, rec);
+    row.field in node.props ||
+    row.field === "title" ||
+    row.field === "updated_at" ||
+    row.field === "page" ||
+    row.field === "collection";
+  const baseMatch = evalCompiledRow(raw, row, clock, node.updated_at, has, rec);
 
   // Relation-aware `{{self}}` / `{{page}}` match: also match stored target node IDs
   // so single relations, multi-relations, and renamed pages all resolve reliably.
-  if (hostPage && hasSelfToken) {
-    const selfIdHit = parseRelationIds(node.props[f.field]).includes(hostPage.id);
-    if (isSelfFilterToken(f.value)) {
-      if (f.op === "is" || f.op === "contains") return baseMatch || selfIdHit;
-      if (f.op === "is_not") return baseMatch && !selfIdHit;
-    } else if (f.op === "is_any_of" || f.op === "is_none_of") {
-      const listHasSelf = f.value.split(",").some((tok) => isSelfFilterToken(tok));
-      if (listHasSelf) {
-        if (f.op === "is_any_of") return baseMatch || selfIdHit;
-        return baseMatch && !selfIdHit;
-      }
+  const meta = row.meta;
+  if (hostPage && meta?.hasSelfToken) {
+    const selfIdHit = parseRelationIds(node.props[row.field]).includes(hostPage.id);
+    if (meta.isSelfOnly) {
+      if (row.op === "is" || row.op === "contains") return baseMatch || selfIdHit;
+      if (row.op === "is_not") return baseMatch && !selfIdHit;
+    } else if (meta.listHasSelf) {
+      if (row.op === "is_any_of") return baseMatch || selfIdHit;
+      return baseMatch && !selfIdHit;
     }
   }
   return baseMatch;
+}
+
+/** Evaluates a pre-compiled collection filter plan against one node. */
+export function matchesCompiledFilters(
+  node: TrackrNode,
+  compiled: CompiledCollectionFilterPlan,
+  allNodes?: TrackrNode[],
+  form?: ModelForm,
+  formsByModel?: Record<string, ModelForm>,
+  collectionNameByNodeId?: ReadonlyMap<number, string>,
+): boolean {
+  const { plan, hostPage } = compiled;
+  if (!plan.hasEnabled) return true;
+  const rec = plan.needsRecurrence ? detectFilterRecurrence(node.props) : null;
+  let hasEnabled = false;
+  let groupOk = true;
+  const rows = plan.rows;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (hasEnabled && row.join === "or") {
+      if (groupOk) return true;
+      groupOk = true;
+    }
+    hasEnabled = true;
+    if (!groupOk) continue;
+    if (
+      !compiledRowMatchesWithHost(
+        node,
+        row,
+        allNodes,
+        form,
+        formsByModel,
+        plan.clock,
+        collectionNameByNodeId,
+        hostPage,
+        rec,
+      )
+    ) {
+      groupOk = false;
+    }
+  }
+  return !hasEnabled || groupOk;
+}
+
+interface CachedMatchesPlan {
+  compiled: CompiledCollectionFilterPlan;
+  clock: FilterClock | undefined;
+  nowSec: number;
+  username: string;
+  hostId: number | null;
+  hostTitle: string;
+  sig: string;
+}
+
+const matchesFiltersPlanCache = new WeakMap<
+  readonly CollectionFilterInput[],
+  CachedMatchesPlan
+>();
+
+function filterListSig(filters: readonly CollectionFilterInput[]): string {
+  let sig = "";
+  for (let i = 0; i < filters.length; i++) {
+    const f = filters[i];
+    sig += `${f.disabled ? "1" : "0"}|${f.field}|${f.op}|${f.value}|${f.join ?? ""}\x1f`;
+  }
+  return sig;
 }
 
 /**
@@ -399,44 +522,48 @@ function rowMatchesWithHost(
  */
 export function matchesFilters(
   node: TrackrNode,
-  filters: readonly (Pick<BaseFilter, "field" | "op" | "value" | "disabled" | "join"> & { id?: string })[],
+  filters: readonly CollectionFilterInput[],
   allNodes?: TrackrNode[],
   form?: ModelForm,
   formsByModel?: Record<string, ModelForm>,
-  clock: FilterClock = systemClock(),
+  clock?: FilterClock,
   collectionNameByNodeId?: ReadonlyMap<number, string>,
   currentUsername = "",
   hostPage?: FilterHostContext | null,
 ): boolean {
-  const rec = detectFilterRecurrence(node.props);
-  let hasEnabled = false;
-  let groupOk = true;
-  for (const f of filters) {
-    if (f.disabled) continue;
-    if (hasEnabled && f.join === "or") {
-      if (groupOk) return true;
-      groupOk = true;
-    }
-    hasEnabled = true;
-    if (!groupOk) continue;
-    if (
-      !rowMatchesWithHost(
-        node,
-        f,
-        allNodes,
-        form,
-        formsByModel,
-        clock,
-        collectionNameByNodeId,
-        currentUsername,
-        hostPage,
-        rec,
-      )
-    ) {
-      groupOk = false;
-    }
+  if (filters.length === 0) return true;
+  const nowSec = clock ? -1 : Math.floor(Date.now() / 1000);
+  const hostId = hostPage ? hostPage.id : null;
+  const hostTitle = hostPage ? hostPage.title : "";
+  const sig = filterListSig(filters);
+  const cached = matchesFiltersPlanCache.get(filters);
+  let compiled: CompiledCollectionFilterPlan;
+  if (
+    cached &&
+    cached.sig === sig &&
+    cached.username === currentUsername &&
+    cached.hostId === hostId &&
+    cached.hostTitle === hostTitle &&
+    (clock ? cached.clock === clock : cached.clock === undefined && cached.nowSec === nowSec)
+  ) {
+    compiled = cached.compiled;
+  } else {
+    compiled = compileCollectionFilterPlan(filters, {
+      clock: clock ?? systemClock(),
+      currentUsername,
+      hostPage,
+    });
+    matchesFiltersPlanCache.set(filters, {
+      compiled,
+      clock,
+      nowSec,
+      username: currentUsername,
+      hostId,
+      hostTitle,
+      sig,
+    });
   }
-  return !hasEnabled || groupOk;
+  return matchesCompiledFilters(node, compiled, allNodes, form, formsByModel, collectionNameByNodeId);
 }
 
 /** Board / group-by label for items with no value in the grouped property. */

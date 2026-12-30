@@ -1,3 +1,4 @@
+import "../styles/07-modals.css";
 import "../styles/07-modals-lazy.css";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { TrackrNode } from "../api";

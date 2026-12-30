@@ -329,6 +329,17 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     const hadLoadedView = !!opts?.preserveView && prevWsId !== null && nodes().length > 0;
     const normUrl = normalizeVaultUrl(url);
     if (!normUrl) {
+      disposeClientIfNeeded(getCachedClient());
+      setCachedClient(new TrackrClient(""));
+      setActiveUrl("");
+      setWorkspace(null);
+      setServerWorkspaces([]);
+      setRawNodes([]);
+      setAllBlocks([]);
+      setModels([]);
+      setFormsByModelId({});
+      setSplitTabId(null);
+      persistLastVault("");
       setConnecting(false);
       setConnected(false);
       return;

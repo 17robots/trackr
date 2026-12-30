@@ -597,6 +597,7 @@ export type DiagramPointerHandlers = ReturnType<typeof createDiagramPointerHandl
 export interface DiagramKeyDeps {
   onExit?: () => void;
   onOpenWikilink: (targetTitle: string, inNewTab?: boolean) => void;
+  onBeforeCloseDrawer?: () => void;
 }
 
 export function createDiagramKeyHandler(state: DiagramState, actions: DiagramActions, deps: () => DiagramKeyDeps) {
@@ -689,6 +690,9 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
         alignMenuOpen() ||
         layoutMenuOpen() ||
         drawerNodeId() !== null;
+      if (drawerNodeId() !== null) {
+        deps().onBeforeCloseDrawer?.();
+      }
       setSelectedNodeIds(new Set<string>());
       setSelectedEdgeId(null);
       setNotePickerOpen(false);
@@ -699,7 +703,13 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
       setAlignMenuOpen(false);
       setLayoutMenuOpen(false);
       setDrawerNodeId(null);
-      if (!busy) deps().onExit?.();
+      if (busy) {
+        e.preventDefault();
+        e.stopPropagation();
+        focusViewport();
+      } else {
+        deps().onExit?.();
+      }
       return;
     }
 

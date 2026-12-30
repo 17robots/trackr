@@ -638,20 +638,6 @@ export function ColumnMenuPopover(props: ColumnMenuPopoverProps) {
             <button type="submit" class="btn primary compact" style="flex: 1">
               Save
             </button>
-            <Show when={props.onDeleteProperty}>
-              <button
-                type="button"
-                class="btn compact danger-outline-btn"
-                title={`Delete "${props.col}" property`}
-                onClick={() => {
-                  const target = props.col;
-                  props.onClose();
-                  props.onDeleteProperty?.(target);
-                }}
-              >
-                Delete
-              </button>
-            </Show>
           </div>
         </form>
         <div class="popover-divider" />

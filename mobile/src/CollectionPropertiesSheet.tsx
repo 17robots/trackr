@@ -22,18 +22,32 @@ import {
 } from "./formulas";
 import {
   IconArrowLeft,
+  IconCalendar,
   IconCheck,
   IconCheckSquare,
   IconChevronDown,
-  IconEdit,
+  IconCode,
+  IconDollarSign,
   IconEye,
+  IconHash,
+  IconLayers,
+  IconLink,
   IconLock,
+  IconMail,
+  IconMoreHorizontal,
+  IconMove,
+  IconPercent,
+  IconPhone,
   IconPlus,
+  IconSigma,
   IconSquare,
+  IconStar,
   IconTag,
   IconTrash,
+  IconType,
   IconX,
 } from "./Icons";
+import { confirmDiscardChanges } from "./studioGuard";
 import { MONO_FONT_FAMILY, useTheme } from "./theme";
 import {
   todayIso,
@@ -55,25 +69,79 @@ export interface PropertyTypeDef {
   type: CollectionFieldType;
   label: string;
   glyph: string;
+  category: "basic" | "advanced";
 }
 
-export const ALL_PROPERTY_TYPES: PropertyTypeDef[] = [
-  { type: "text", label: "Text", glyph: "Aa" },
-  { type: "number", label: "Number", glyph: "#" },
-  { type: "select", label: "Select", glyph: "v" },
-  { type: "multiselect", label: "Multi", glyph: "[]" },
-  { type: "date", label: "Date", glyph: "D" },
-  { type: "checkbox", label: "Check", glyph: "[x]" },
-  { type: "currency", label: "Money", glyph: "$" },
-  { type: "rating", label: "Rating", glyph: "5*" },
-  { type: "progress", label: "Progress", glyph: "%" },
-  { type: "url", label: "URL", glyph: "://" },
-  { type: "email", label: "Email", glyph: "@" },
-  { type: "phone", label: "Phone", glyph: "Tel" },
-  { type: "relation", label: "Relation", glyph: "<>" },
-  { type: "formula", label: "Formula", glyph: "fx" },
-  { type: "rollup", label: "Rollup", glyph: "Σ" },
+export const BASIC_PROPERTY_TYPES: PropertyTypeDef[] = [
+  { type: "text", label: "Text", glyph: "Text", category: "basic" },
+  { type: "number", label: "Number", glyph: "123", category: "basic" },
+  { type: "select", label: "Select", glyph: "Tag", category: "basic" },
+  { type: "multiselect", label: "Multi-select", glyph: "Tags", category: "basic" },
+  { type: "date", label: "Date", glyph: "Date", category: "basic" },
+  { type: "checkbox", label: "Checkbox", glyph: "Check", category: "basic" },
+  { type: "url", label: "URL", glyph: "Link", category: "basic" },
 ];
+
+export const ADVANCED_PROPERTY_TYPES: PropertyTypeDef[] = [
+  { type: "currency", label: "Currency", glyph: "USD", category: "advanced" },
+  { type: "rating", label: "Rating", glyph: "Star", category: "advanced" },
+  { type: "progress", label: "Progress", glyph: "Pct", category: "advanced" },
+  { type: "email", label: "Email", glyph: "Mail", category: "advanced" },
+  { type: "phone", label: "Phone", glyph: "Call", category: "advanced" },
+  { type: "relation", label: "Relation", glyph: "Rel", category: "advanced" },
+  { type: "formula", label: "Formula", glyph: "fx", category: "advanced" },
+  { type: "rollup", label: "Rollup", glyph: "Sum", category: "advanced" },
+];
+
+export const ALL_PROPERTY_TYPES: PropertyTypeDef[] = [
+  ...BASIC_PROPERTY_TYPES,
+  ...ADVANCED_PROPERTY_TYPES,
+];
+
+export function PropertyTypeIcon({
+  type,
+  size = 15,
+  color,
+}: {
+  type: CollectionFieldType;
+  size?: number;
+  color: string;
+}) {
+  switch (type) {
+    case "text":
+      return <IconType size={size} color={color} />;
+    case "number":
+      return <IconHash size={size} color={color} />;
+    case "select":
+      return <IconTag size={size} color={color} />;
+    case "multiselect":
+      return <IconLayers size={size} color={color} />;
+    case "date":
+      return <IconCalendar size={size} color={color} />;
+    case "checkbox":
+      return <IconCheckSquare size={size} color={color} />;
+    case "url":
+      return <IconLink size={size} color={color} />;
+    case "currency":
+      return <IconDollarSign size={size} color={color} />;
+    case "rating":
+      return <IconStar size={size} color={color} />;
+    case "progress":
+      return <IconPercent size={size} color={color} />;
+    case "email":
+      return <IconMail size={size} color={color} />;
+    case "phone":
+      return <IconPhone size={size} color={color} />;
+    case "relation":
+      return <IconMove size={size} color={color} />;
+    case "formula":
+      return <IconCode size={size} color={color} />;
+    case "rollup":
+      return <IconSigma size={size} color={color} />;
+    default:
+      return <IconType size={size} color={color} />;
+  }
+}
 
 export const ALL_TAG_COLORS: TagColor[] = [
   "gray",
@@ -643,6 +711,7 @@ export interface CollectionPropertyEditorFormProps {
     previousName?: string,
     choiceRenames?: Record<string, string>,
   ) => void;
+  onDirtyChange?: (dirty: boolean) => void;
   onCancel?: () => void;
   onDelete?: () => void;
 }
@@ -659,6 +728,7 @@ export function CollectionPropertyEditorForm({
   currentCollectionTitle,
   submitLabel,
   onSubmit,
+  onDirtyChange,
   onCancel,
   onDelete,
 }: CollectionPropertyEditorFormProps) {
@@ -697,6 +767,82 @@ export function CollectionPropertyEditorForm({
   const [rollupProp, setRollupProp] = useState(initialSpec?.rollupProp ?? "");
   const [rollupAgg, setRollupAgg] = useState<RollupAgg>(initialSpec?.rollupAgg ?? "count");
   const [defaultValue, setDefaultValue] = useState(initialSpec?.defaultValue ?? "");
+  const [advancedTypesOpen, setAdvancedTypesOpen] = useState(() =>
+    ADVANCED_PROPERTY_TYPES.some((pt) => pt.type === (initialSpec?.type ?? "text")),
+  );
+
+  const initialSnapshot = useMemo(() => {
+    const seed =
+      initialSpec?.choices && initialSpec.choices.length > 0
+        ? initialSpec.choices
+        : existingChoices;
+    const initOpts = makeOptionDrafts(seed, initialSpec?.choiceColors).map((o) => ({
+      label: o.label,
+      color: o.color,
+    }));
+    return JSON.stringify({
+      name: initialSpec?.name ?? "",
+      propType: initialSpec?.type ?? "text",
+      options: initOpts,
+      currencySymbol: initialSpec?.currencySymbol || "$",
+      relationTarget: initialSpec?.relationTarget || "any",
+      sourceCollectionId:
+        typeof initialSpec?.sourceCollectionId === "number" &&
+        Number.isFinite(initialSpec.sourceCollectionId) &&
+        initialSpec.sourceCollectionId > 0
+          ? Math.trunc(initialSpec.sourceCollectionId)
+          : null,
+      twoWay: Boolean(initialSpec?.twoWay || initialSpec?.reverseField),
+      reverseBlockId: initialSpec?.reverseBlockId ?? null,
+      reverseField: initialSpec?.reverseField ?? "",
+      formulaExpr: initialSpec?.formulaExpr ?? "",
+      rollupRelation: initialSpec?.rollupRelation ?? existingRelationFields[0] ?? "",
+      rollupProp: initialSpec?.rollupProp ?? "",
+      rollupAgg: initialSpec?.rollupAgg ?? "count",
+      defaultValue: initialSpec?.defaultValue ?? "",
+    });
+  }, [initialSpec?.name, mode]);
+
+  const currentSnapshot = useMemo(
+    () =>
+      JSON.stringify({
+        name,
+        propType,
+        options: options.map((o) => ({ label: o.label, color: o.color })),
+        currencySymbol,
+        relationTarget,
+        sourceCollectionId,
+        twoWay,
+        reverseBlockId,
+        reverseField,
+        formulaExpr,
+        rollupRelation,
+        rollupProp,
+        rollupAgg,
+        defaultValue,
+      }),
+    [
+      name,
+      propType,
+      options,
+      currencySymbol,
+      relationTarget,
+      sourceCollectionId,
+      twoWay,
+      reverseBlockId,
+      reverseField,
+      formulaExpr,
+      rollupRelation,
+      rollupProp,
+      rollupAgg,
+      defaultValue,
+    ],
+  );
+
+  const formIsDirty = currentSnapshot !== initialSnapshot || newOptionText.trim().length > 0;
+  useEffect(() => {
+    onDirtyChange?.(formIsDirty);
+  }, [formIsDirty, onDirtyChange]);
 
   useEffect(() => {
     setName(initialSpec?.name ?? "");
@@ -905,15 +1051,18 @@ export function CollectionPropertyEditorForm({
         />
       </View>
 
-      {/* Type Grid (12 types) */}
+      {/* Property Type Picker: Basic vs Advanced */}
       <View style={styles.fieldGroup}>
-        <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Property Type</Text>
+        <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Basic Types</Text>
         <View style={styles.typeGrid}>
-          {ALL_PROPERTY_TYPES.map((pt) => {
+          {BASIC_PROPERTY_TYPES.map((pt) => {
             const active = propType === pt.type;
             return (
               <Pressable
                 key={pt.type}
+                accessibilityRole="button"
+                accessibilityLabel={pt.label}
+                accessibilityState={{ selected: active }}
                 style={[
                   styles.typeChip,
                   {
@@ -933,14 +1082,11 @@ export function CollectionPropertyEditorForm({
                   }
                 }}
               >
-                <Text
-                  style={[
-                    styles.typeGlyph,
-                    { color: active ? theme.accent : theme.textMuted },
-                  ]}
-                >
-                  {pt.glyph}
-                </Text>
+                <PropertyTypeIcon
+                  type={pt.type}
+                  size={15}
+                  color={active ? theme.accent : theme.textMuted}
+                />
                 <Text
                   style={[
                     styles.typeLabel,
@@ -954,6 +1100,65 @@ export function CollectionPropertyEditorForm({
             );
           })}
         </View>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Advanced property types (${ADVANCED_PROPERTY_TYPES.length})`}
+          style={styles.advancedDisclosureBtn}
+          onPress={() => {
+            void Haptics.selectionAsync();
+            setAdvancedTypesOpen((v) => !v);
+          }}
+        >
+          <Text style={[styles.fieldLabel, { color: theme.accent }]}>
+            Advanced Types ({ADVANCED_PROPERTY_TYPES.length})
+          </Text>
+          <View style={{ transform: [{ rotate: advancedTypesOpen ? "180deg" : "0deg" }] }}>
+            <IconChevronDown size={14} color={theme.accent} />
+          </View>
+        </Pressable>
+
+        {(advancedTypesOpen || ADVANCED_PROPERTY_TYPES.some((pt) => pt.type === propType)) && (
+          <View style={styles.typeGrid}>
+            {ADVANCED_PROPERTY_TYPES.map((pt) => {
+              const active = propType === pt.type;
+              return (
+                <Pressable
+                  key={pt.type}
+                  accessibilityRole="button"
+                  accessibilityLabel={pt.label}
+                  accessibilityState={{ selected: active }}
+                  style={[
+                    styles.typeChip,
+                    {
+                      backgroundColor: active ? theme.accentBg : theme.bgElevated,
+                      borderColor: active ? theme.accent : theme.border,
+                    },
+                  ]}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setPropType(pt.type);
+                  }}
+                >
+                  <PropertyTypeIcon
+                    type={pt.type}
+                    size={15}
+                    color={active ? theme.accent : theme.textMuted}
+                  />
+                  <Text
+                    style={[
+                      styles.typeLabel,
+                      { color: active ? theme.accent : theme.textSoft, fontWeight: active ? "600" : "500" },
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {pt.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
       </View>
 
       {/* Select / Multi-Select Options Editor */}
@@ -1903,6 +2108,7 @@ export function CollectionPropertiesSheet({
   const [screen, setScreen] = useState<"list" | "add" | "graduate" | { editCol: string }>("list");
   const [gradModelName, setGradModelName] = useState("");
   const [gradSaving, setGradSaving] = useState(false);
+  const [formDirty, setFormDirty] = useState(false);
 
   const effectiveCanMutate = canMutateSchema && !locked;
 
@@ -1991,6 +2197,7 @@ export function CollectionPropertiesSheet({
   useEffect(() => {
     if (visible) {
       setScreen(initialMode);
+      setFormDirty(false);
     }
   }, [visible, initialMode]);
 
@@ -2089,10 +2296,78 @@ export function CollectionPropertiesSheet({
     };
   }, [editingCol, specByName, modelForm, rows]);
 
+  const hasUnsavedDraft =
+    (isAdd || Boolean(editingCol)) ? formDirty : isGraduate ? gradModelName.trim().length > 0 : false;
+
+  const handleAttemptBackToList = () => {
+    confirmDiscardChanges(
+      hasUnsavedDraft,
+      () => {
+        setFormDirty(false);
+        setGradModelName("");
+        setScreen("list");
+      },
+      editingCol ? `property "${editingCol}"` : "this property",
+    );
+  };
+
+  const handleAttemptClose = () => {
+    confirmDiscardChanges(
+      hasUnsavedDraft,
+      () => {
+        setFormDirty(false);
+        setGradModelName("");
+        onClose();
+      },
+      editingCol ? `property "${editingCol}"` : "this property",
+    );
+  };
+
+  const openPropertyActions = (col: string, idx: number, isHidden: boolean, canEditLocal: boolean) => {
+    void Haptics.selectionAsync();
+    const buttons: Array<{ text: string; style?: "default" | "cancel" | "destructive"; onPress?: () => void }> = [];
+    if (canEditLocal) {
+      buttons.push({
+        text: "Edit Property",
+        onPress: () => {
+          setFormDirty(false);
+          setScreen({ editCol: col });
+        },
+      });
+    }
+    if (!locked) {
+      buttons.push({
+        text: isHidden ? "Show in View" : "Hide from View",
+        onPress: () => onToggleColumn(col),
+      });
+      if (idx > 0) {
+        buttons.push({
+          text: "Move Up",
+          onPress: () => onMoveColumn(col, -1),
+        });
+      }
+      if (idx < orderedColumns.length - 1) {
+        buttons.push({
+          text: "Move Down",
+          onPress: () => onMoveColumn(col, 1),
+        });
+      }
+    }
+    if (canEditLocal) {
+      buttons.push({
+        text: "Delete Property",
+        style: "destructive",
+        onPress: () => confirmDelete(col),
+      });
+    }
+    buttons.push({ text: "Cancel", style: "cancel" });
+    Alert.alert(col, "Choose an action for this property.", buttons);
+  };
+
   const sheetTitle = isAdd
     ? "New Property"
     : isGraduate
-      ? "Save Schema as Model"
+      ? "Save Fields as Model"
       : editingCol
         ? `Edit "${editingCol}"`
         : "Properties";
@@ -2100,17 +2375,20 @@ export function CollectionPropertiesSheet({
   return (
     <BottomSheet
       visible={visible}
-      onClose={onClose}
+      onClose={handleAttemptClose}
       title={sheetTitle}
       heightFraction={0.86}
       headerRight={
         <View style={styles.headerActions}>
           {screen !== "list" ? (
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Back to all properties"
+              hitSlop={6}
               style={[styles.backBtn, { borderColor: theme.borderStrong }]}
               onPress={() => {
                 void Haptics.selectionAsync();
-                setScreen("list");
+                handleAttemptBackToList();
               }}
             >
               <IconArrowLeft size={13} color={theme.textSoft} />
@@ -2118,12 +2396,16 @@ export function CollectionPropertiesSheet({
             </Pressable>
           ) : effectiveCanMutate ? (
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Add property"
+              hitSlop={6}
               style={[
                 styles.headerAddBtn,
                 { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
               ]}
               onPress={() => {
                 void Haptics.selectionAsync();
+                setFormDirty(false);
                 setScreen("add");
               }}
             >
@@ -2131,7 +2413,13 @@ export function CollectionPropertiesSheet({
               <Text style={[styles.headerAddTxt, { color: theme.accent }]}>Add</Text>
             </Pressable>
           ) : null}
-          <Pressable style={styles.closeBtn} onPress={onClose} hitSlop={8}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close properties"
+            style={styles.closeBtn}
+            onPress={handleAttemptClose}
+            hitSlop={10}
+          >
             <IconX size={18} color={theme.textMuted} />
           </Pressable>
         </View>
@@ -2145,7 +2433,7 @@ export function CollectionPropertiesSheet({
         {isGraduate ? (
           <View style={{ gap: 12 }}>
             <Text style={{ fontSize: 13, color: theme.textMuted, lineHeight: 19 }}>
-              Graduate this collection's ad-hoc properties into a reusable workspace Model so other collections and pages can share the same schema.
+              Save this collection&apos;s custom properties as a reusable Model so other collections and pages can share the same fields.
             </Text>
             <TextInput
               style={{
@@ -2212,11 +2500,13 @@ export function CollectionPropertiesSheet({
             allBlocks={allBlocks}
             currentBlockId={currentBlockId}
             currentCollectionTitle={currentCollectionTitle}
+            onDirtyChange={setFormDirty}
             onSubmit={(spec) => {
               onSaveFieldSpec(spec);
+              setFormDirty(false);
               setScreen("list");
             }}
-            onCancel={() => setScreen("list")}
+            onCancel={handleAttemptBackToList}
           />
         ) : editingCol && editingInitialSpec && effectiveCanMutate ? (
           <CollectionPropertyEditorForm
@@ -2229,11 +2519,13 @@ export function CollectionPropertiesSheet({
             allBlocks={allBlocks}
             currentBlockId={currentBlockId}
             currentCollectionTitle={currentCollectionTitle}
+            onDirtyChange={setFormDirty}
             onSubmit={(spec, prevName, choiceRenames) => {
               onSaveFieldSpec(spec, prevName, choiceRenames);
+              setFormDirty(false);
               setScreen("list");
             }}
-            onCancel={() => setScreen("list")}
+            onCancel={handleAttemptBackToList}
             onDelete={() => confirmDelete(editingCol)}
           />
         ) : (
@@ -2349,9 +2641,7 @@ export function CollectionPropertiesSheet({
                           { backgroundColor: theme.bgInput, borderColor: theme.border },
                         ]}
                       >
-                        <Text style={[styles.glyphBadgeTxt, { color: theme.textMuted }]}>
-                          {tMeta.glyph}
-                        </Text>
+                        <PropertyTypeIcon type={ftype} size={14} color={theme.textMuted} />
                       </View>
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text
@@ -2376,66 +2666,25 @@ export function CollectionPropertiesSheet({
                       </View>
                     </Pressable>
 
-                    <View style={styles.propRowActions}>
-                      {orderedColumns.length > 1 && !locked && (
-                        <>
-                          <Pressable
-                            disabled={idx === 0}
-                            style={[
-                              styles.miniBtn,
-                              { borderColor: theme.border, opacity: idx === 0 ? 0.3 : 1 },
-                            ]}
-                            onPress={() => {
-                              void Haptics.selectionAsync();
-                              onMoveColumn(col, -1);
-                            }}
-                          >
-                            <View style={{ transform: [{ rotate: "180deg" }] }}>
-                              <IconChevronDown size={12} color={theme.textSoft} />
-                            </View>
-                          </Pressable>
-                          <Pressable
-                            disabled={idx === orderedColumns.length - 1}
-                            style={[
-                              styles.miniBtn,
-                              {
-                                borderColor: theme.border,
-                                opacity: idx === orderedColumns.length - 1 ? 0.3 : 1,
-                              },
-                            ]}
-                            onPress={() => {
-                              void Haptics.selectionAsync();
-                              onMoveColumn(col, 1);
-                            }}
-                          >
-                            <IconChevronDown size={12} color={theme.textSoft} />
-                          </Pressable>
-                        </>
-                      )}
-
-                      {canEditLocal && (
+                    {(!locked || canEditLocal) && (
+                      <View style={styles.propRowActions}>
                         <Pressable
-                          accessibilityLabel={`Edit ${col}`}
-                          style={[styles.miniBtn, { borderColor: theme.border }]}
-                          onPress={() => {
-                            void Haptics.selectionAsync();
-                            setScreen({ editCol: col });
-                          }}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Actions for ${col}`}
+                          hitSlop={6}
+                          style={({ pressed }) => [
+                            styles.rowActionMenuBtn,
+                            {
+                              borderColor: theme.border,
+                              backgroundColor: pressed ? theme.surfaceHover : theme.bgInput,
+                            },
+                          ]}
+                          onPress={() => openPropertyActions(col, idx, isHidden, canEditLocal)}
                         >
-                          <IconEdit size={13} color={theme.textSoft} />
+                          <IconMoreHorizontal size={16} color={theme.textSoft} />
                         </Pressable>
-                      )}
-
-                      {canEditLocal && (
-                        <Pressable
-                          accessibilityLabel={`Delete ${col}`}
-                          style={[styles.miniBtn, { borderColor: theme.border }]}
-                          onPress={() => confirmDelete(col)}
-                        >
-                          <IconTrash size={13} color={theme.err} />
-                        </Pressable>
-                      )}
-                    </View>
+                      </View>
+                    )}
                   </View>
                 );
               })
@@ -2604,15 +2853,31 @@ const styles = StyleSheet.create({
   propRowActions: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 6,
   },
-  miniBtn: {
-    width: 27,
-    height: 27,
-    borderRadius: 7,
+  rowActionMenuBtn: {
+    minWidth: 40,
+    minHeight: 40,
+    borderRadius: 9,
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
+  },
+  miniBtn: {
+    minWidth: 36,
+    minHeight: 36,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  advancedDisclosureBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: 40,
+    paddingVertical: 6,
+    marginTop: 4,
   },
   fullAddBtn: {
     marginTop: 6,

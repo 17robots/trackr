@@ -162,12 +162,16 @@ export const MobileNavBar = memo(function MobileNavBar({
           />
         </Pressable>
 
-        {/* 3. Capture / New (+) — tap for picker, long-press for instant blank note */}
+        {/* 3. Quick Capture (+) — tap for instant editable note, long-press for full New Item picker */}
         {!isViewer && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="New page or item"
-            accessibilityHint={onLongPressCapture ? "Long press to create a blank note immediately" : undefined}
+            accessibilityLabel="New note"
+            accessibilityHint={
+              onLongPressCapture
+                ? "Tap to create a blank note immediately. Long press to choose a template, collection, or location."
+                : "Tap to create a blank note immediately"
+            }
             hitSlop={4}
             delayLongPress={320}
             style={({ pressed }) => [styles.railBtn, pressed && styles.pressed]}

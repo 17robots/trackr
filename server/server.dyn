@@ -20,16 +20,21 @@ use "std/net/socket"
 use "std/process"
 use "std/sync"
 use "std/thread"
+use tasks "std/thread/pool"
 use "core/slice"
 use "std/time"
 use core "../core"
 use dcf "../deps/dcf"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.32.8"
+pub const Version: str = "0.33.0"
 
 const MaxPresence: usize = 64
-const MaxReadEngines: usize = 4
+const InitialReadEngines: usize = 2
+const MaxReadEngines: usize = 10
+const InitialReaderCacheKb: i64 = 1024
+const BurstReaderCacheKb: i64 = 256
+const MetaReaderCacheKb: i64 = 64
 
 struct PresenceEntry {
   ws_id: i64,
@@ -51,18 +56,26 @@ struct ReadLease {
   gate: *sq.Gate,
 }
 
+struct FastDataVersion {
+  ok: bool,
+  dv: i64,
+}
+
 nocopy struct ServerApp {
   engine: *core.Engine,
   // Fast, allocation-free mutex for in-memory ServerApp fields (presence, sync status, flags).
   lock: sync.Mutex,
   // Serializes exclusive checkouts of the vault's primary SQLite writer engine across HTTP & background threads.
   db_gate: sq.Gate,
-  // Concurrent WAL/PostgreSQL read-only connection pool (parallel reads without blocking writers).
+  // Concurrent WAL/PostgreSQL read-only connection pool (2 eager at boot, lazily scales up to MaxReadEngines under burst).
   readers: [MaxReadEngines]ReadSlot,
+  // Dedicated ultra-lightweight SQLite handle (64 KiB cache) strictly for ~1.5us PRAGMA data_version checks.
+  meta_reader: ReadSlot,
   reader_count: atomic.AtomicU32,
   reader_rr: atomic.AtomicU64,
   readers_evicted: atomic.AtomicU32,
   reader_pool_lock: sync.Mutex,
+  last_used_at: atomic.AtomicU64,
   // UTC day (seconds / 86400) of the last daily-backup check, under lock.
   backup_day: i64,
   // A synced copy's worker state, under lock (see core/copies.dyn).
@@ -120,7 +133,19 @@ fn reader_pool_count(app: *const ServerApp) usize {
   return #cast(usize, atomic.load_u32(&app.reader_count, atomic.Acquire))
 }
 
-// Opens concurrent read-only SQLite WAL or PostgreSQL handles for parallel read queries.
+fn touch_app_activity(app: *ServerApp) {
+  now_s := time.realtime_now().seconds
+  if now_s < 0 { now_s = 0 }
+  atomic.store_u64(&app.last_used_at, #cast(u64, now_s), atomic.Release)
+}
+
+fn max_read_engines_limit() usize {
+  if is_desktop_mode() { return InitialReadEngines }
+  return MaxReadEngines
+}
+
+// Opens initial concurrent read-only SQLite WAL or PostgreSQL handles (2 eager at boot
+// to preserve minimal cold RSS; additional burst readers open lazily on demand).
 // In-memory vaults (tests) skip the pool and fall back cleanly to db_gate.
 // Callers must serialize pool lifecycle via app.reader_pool_lock (or before serving).
 fn init_reader_pool(app: *ServerApp) in region {
@@ -129,8 +154,9 @@ fn init_reader_pool(app: *ServerApp) in region {
     atomic.store_u32(&app.readers_evicted, 0, atomic.Release)
     return
   }
-  target: usize = MaxReadEngines
-  if is_desktop_mode() { target = 2 }
+  target: usize = InitialReadEngines
+  max_lim := max_read_engines_limit()
+  if target > max_lim { target = max_lim }
   count: usize = 0
   if core.is_postgres(app.engine) {
     dsn := core.pg_dsn(app.engine)
@@ -152,7 +178,7 @@ fn init_reader_pool(app: *ServerApp) in region {
     path := core.db_path(app.engine)
     if path.len > 0 && path != ":memory:" {
       for i in 0..target {
-        ro := core.open_sqlite_readonly(path, app.engine.boot_nonce) catch { break }
+        ro := core.open_sqlite_readonly_with_cache(path, app.engine.boot_nonce, InitialReaderCacheKb) catch { break }
         core.copy_engine_dirs(ro, app.engine)
         slot := &app.readers[count]
         sq.checkout(&slot.gate)
@@ -162,6 +188,15 @@ fn init_reader_pool(app: *ServerApp) in region {
         slot.engine = ro
         sq.checkin(&slot.gate)
         count += 1
+      }
+      meta_ro := core.open_sqlite_readonly_with_cache(path, app.engine.boot_nonce, MetaReaderCacheKb) catch nil
+      if meta_ro != nil {
+        sq.checkout(&app.meta_reader.gate)
+        if app.meta_reader.engine != nil {
+          core.close_engine(app.meta_reader.engine)
+        }
+        app.meta_reader.engine = meta_ro
+        sq.checkin(&app.meta_reader.gate)
       }
     }
   }
@@ -182,6 +217,17 @@ fn close_reader_pool(app: *ServerApp) {
     }
     sq.checkin(&slot.gate)
   }
+  sq.checkout(&app.meta_reader.gate)
+  if app.meta_reader.engine != nil {
+    core.close_engine(app.meta_reader.engine)
+    app.meta_reader.engine = nil
+  }
+  sq.checkin(&app.meta_reader.gate)
+  clear_burst_arena_for_app_raw(app)
+  if app.engine != nil {
+    clear_bootstrap_cache_for_vault(app.engine.boot_nonce)
+    core.invalidate_embedding_cache(app.engine.boot_nonce, 0)
+  }
 }
 
 // Evicts idle pooled reader handles while keeping the primary engine alive.
@@ -190,6 +236,10 @@ fn evict_idle_reader_pool(app: *ServerApp) {
   sync.lock(&app.reader_pool_lock)
   defer sync.unlock(&app.reader_pool_lock)
   n := reader_pool_count(app)
+  if app.engine != nil {
+    clear_bootstrap_cache_for_vault(app.engine.boot_nonce)
+    core.invalidate_embedding_cache(app.engine.boot_nonce, 0)
+  }
   if n == 0 { return }
   atomic.store_u32(&app.reader_count, 0, atomic.Release)
   atomic.store_u32(&app.readers_evicted, 1, atomic.Release)
@@ -202,12 +252,143 @@ fn evict_idle_reader_pool(app: *ServerApp) {
     }
     sq.checkin(&slot.gate)
   }
+  sq.checkout(&app.meta_reader.gate)
+  if app.meta_reader.engine != nil {
+    core.close_engine(app.meta_reader.engine)
+    app.meta_reader.engine = nil
+  }
+  sq.checkin(&app.meta_reader.gate)
+  clear_burst_arena_for_app_raw(app)
+  core.trim_process_heap()
+}
+
+// Closes lazily-opened burst readers (slots InitialReadEngines..MaxReadEngines) once a
+// traffic spike subsides so RSS and FD counts promptly drop back to steady-state baseline.
+fn shrink_burst_readers(app: *ServerApp) {
+  sync.lock(&app.reader_pool_lock)
+  defer sync.unlock(&app.reader_pool_lock)
+  cur := reader_pool_count(app)
+  if cur <= InitialReadEngines { return }
+  atomic.store_u32(&app.reader_count, #cast(u32, InitialReadEngines), atomic.Release)
+  for i in InitialReadEngines..MaxReadEngines {
+    slot := &app.readers[i]
+    sq.checkout(&slot.gate)
+    if slot.engine != nil {
+      core.close_engine(slot.engine)
+      slot.engine = nil
+    }
+    sq.checkin(&slot.gate)
+  }
+  clear_burst_arena_for_app_raw(app)
+  core.trim_process_heap()
+}
+
+fn reopen_single_vault_readers(app: *ServerApp) {
+  sync.lock(&app.reader_pool_lock)
+  defer sync.unlock(&app.reader_pool_lock)
+  if atomic.load_u32(&app.readers_evicted, atomic.Acquire) == 0 || app.engine == nil { return }
+  init_single_vault_readers_in_arena_raw(app)
+}
+
+// Fast ~1.5us PRAGMA data_version check on the dedicated meta_reader handle,
+// completely isolated from slow SQLite queries on the main reader pool.
+fn fast_data_version(app: *ServerApp) FastDataVersion {
+  touch_app_activity(app)
+  if atomic.load_u32(&app.readers_evicted, atomic.Acquire) != 0 {
+    reopen_single_vault_readers(app)
+  }
+  sq.checkout(&app.meta_reader.gate)
+  defer sq.checkin(&app.meta_reader.gate)
+  if app.meta_reader.engine == nil {
+    return .{ ok: false, dv: 0 }
+  }
+  dv := core.sqlite_data_version(app.meta_reader.engine)
+  if dv <= 0 {
+    return .{ ok: false, dv: 0 }
+  }
+  return .{ ok: true, dv: dv }
+}
+
+// Lazily opens one additional burst reader handle when all currently-open pooled
+// readers are busy, keeping cold/idle RSS minimal while scaling concurrency up to
+// MaxReadEngines under multi-client load.
+fn try_open_burst_reader(app: *ServerApp, prev_n: usize) ReadLease {
+  max_lim := max_read_engines_limit()
+  if prev_n == 0 || prev_n >= max_lim || app.engine == nil {
+    return .{}
+  }
+  sync.lock(&app.reader_pool_lock)
+  defer sync.unlock(&app.reader_pool_lock)
+  cur := reader_pool_count(app)
+  if cur == 0 || app.engine == nil { return .{} }
+  if cur > prev_n {
+    // Another thread already expanded the pool; try grabbing a newly-opened slot first.
+    for idx in prev_n..cur {
+      slot := &app.readers[idx]
+      if sq.try_checkout(&slot.gate) {
+        if slot.engine != nil {
+          core.sync_reader_model_cache(slot.engine, app.engine)
+          return .{ engine: slot.engine, gate: &slot.gate }
+        }
+        sq.checkin(&slot.gate)
+      }
+    }
+  }
+  if cur >= max_lim { return .{} }
+  ro := open_burst_reader_for_app_raw(app)
+  if ro == nil { return .{} }
+  core.copy_engine_dirs(ro, app.engine)
+  slot := &app.readers[cur]
+  sq.checkout(&slot.gate)
+  if slot.engine != nil {
+    core.close_engine(slot.engine)
+  }
+  slot.engine = ro
+  core.sync_reader_model_cache(slot.engine, app.engine)
+  atomic.store_u32(&app.reader_count, #cast(u32, cur + 1), atomic.Release)
+  return .{ engine: ro, gate: &slot.gate }
+}
+
+// Non-blocking reader acquisition for sub-millisecond fast-path queries (e.g.
+// warm-matrix semantic search). Probes free pooled slots and lazily expands up
+// to MaxReadEngines, but NEVER blocks waiting for a busy slot (returns empty
+// ReadLease so the caller can offload to evented.run instead of stalling epoll).
+fn try_acquire_reader_nonblocking(app: *ServerApp) ReadLease {
+  touch_app_activity(app)
+  if atomic.load_u32(&app.readers_evicted, atomic.Acquire) != 0 {
+    return .{}
+  }
+  n := reader_pool_count(app)
+  if n == 0 { return .{} }
+  start := #cast(usize, atomic.fetch_add_u64(&app.reader_rr, 1, atomic.Relaxed)) % n
+  for off in 0..n {
+    idx := (start + off) % n
+    slot := &app.readers[idx]
+    if sq.try_checkout(&slot.gate) {
+      if slot.engine != nil {
+        core.sync_reader_model_cache(slot.engine, app.engine)
+        return .{ engine: slot.engine, gate: &slot.gate }
+      }
+      sq.checkin(&slot.gate)
+    }
+  }
+  if n < max_read_engines_limit() {
+    burst := try_open_burst_reader(app, n)
+    if burst.engine != nil {
+      return burst
+    }
+  }
+  return .{}
 }
 
 // Acquires a concurrent WAL reader engine when available, probing slots with
-// non-blocking try_checkout first to avoid head-of-line blocking behind a slow
-// query, and falling back to db_gate for in-memory or non-pooled vaults.
+// non-blocking try_checkout first, lazily expanding up to MaxReadEngines under
+// concurrent load, and falling back to db_gate for in-memory or non-pooled vaults.
 fn acquire_reader(app: *ServerApp) ReadLease {
+  touch_app_activity(app)
+  if atomic.load_u32(&app.readers_evicted, atomic.Acquire) != 0 {
+    reopen_single_vault_readers(app)
+  }
   n := reader_pool_count(app)
   if n > 0 {
     start := #cast(usize, atomic.fetch_add_u64(&app.reader_rr, 1, atomic.Relaxed)) % n
@@ -222,14 +403,25 @@ fn acquire_reader(app: *ServerApp) ReadLease {
         sq.checkin(&slot.gate)
       }
     }
-    // All pooled slots are currently busy: wait on the round-robin slot.
-    slot := &app.readers[start]
-    sq.checkout(&slot.gate)
-    if slot.engine != nil {
-      core.sync_reader_model_cache(slot.engine, app.engine)
-      return .{ engine: slot.engine, gate: &slot.gate }
+    // All currently-open slots are busy: lazily open one more burst reader if below cap.
+    if n < max_read_engines_limit() {
+      burst := try_open_burst_reader(app, n)
+      if burst.engine != nil {
+        return burst
+      }
     }
-    sq.checkin(&slot.gate)
+    // At max capacity (or burst open declined): wait on the round-robin slot.
+    n2 := reader_pool_count(app)
+    if n2 > 0 {
+      idx := start % n2
+      slot := &app.readers[idx]
+      sq.checkout(&slot.gate)
+      if slot.engine != nil {
+        core.sync_reader_model_cache(slot.engine, app.engine)
+        return .{ engine: slot.engine, gate: &slot.gate }
+      }
+      sq.checkin(&slot.gate)
+    }
   }
   sq.checkout(&app.db_gate)
   return .{ engine: app.engine, gate: &app.db_gate }
@@ -1049,6 +1241,7 @@ fn cors_dispatch(res: *http.Response, req: *const http.Request, table: *http.Rou
     try send_json(res, 204, "")
     return
   }
+  touch_app_activity(table.state)
   try http.dispatch(table, res, req)
 }
 
@@ -1095,17 +1288,20 @@ fn parent_watch(pid: u64) {
 fn server_config(spawner: *const thread.Spawner) evented.Config {
   config := evented.default_config()
   config.spawner = spawner
-  config.connections_per_worker = 32
+  config.connections_per_worker = 64
   if is_desktop_mode() { config.connections_per_worker = 16 }
   // Route handlers allocate large scratch buffers (e.g., Argon2id, queries) in
   // temporary arenas, so the per-worker request arena only needs modest room.
   config.request_arena_size = 1 * (1024 * 1024)
-  config.send_size = 64 * 1024
+  config.send_size = 16 * 1024
+  config.inbox_messages = 256
+  config.inbox_bytes = 64 * 1024
   config.upload_size = 16 * (1024 * 1024)
   config.upload_count = 1
   config.overflow_send_size = 16 * (1024 * 1024)
-  config.overflow_send_count = 4
+  config.overflow_send_count = 1
   config.compress_level = 1
+  config.job_size = 2048
   config.on_too_large = handle_too_large
   config.on_message = on_collab_ws_message
   return config
@@ -1154,6 +1350,27 @@ fn run_evented_server<T>(
 ) !io.IoErr in region {
   spawner := server_spawner()
   config := server_config(&spawner)
+  // Bounded thread pool for evented.run() offloading of slow SQLite read handlers
+  // (calendar.ics, collection queries, search, cold bootstrap) so epoll worker loops
+  // never head-of-line block fast cache/304 responses under 64+ keep-alive clients.
+  pool_workers: usize = 8
+  pool_cap: usize = 256
+  if is_desktop_mode() {
+    pool_workers = 4
+    pool_cap = 64
+  }
+  job_pool := tasks.open(.{
+    workers: pool_workers,
+    capacity: pool_cap,
+    stack_size: 512 * 1024,
+    spawner: &spawner,
+  }) catch nil
+  defer {
+    if job_pool != nil {
+      tasks.stop(job_pool) catch {}
+    }
+  }
+  config.pool = job_pool
   workers: [8]evented.Worker
   n := worker_count
   if n == 0 || n > workers.len { n = workers.len }
@@ -1185,8 +1402,7 @@ fn start_parent_watch() !io.IoErr in region {
 // a token.
 pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []const str) !io.IoErr {
   app := ServerApp{ engine: engine }
-  worker_count: usize = 8
-  if is_desktop_mode() { worker_count = 4 }
+  worker_count: usize = 4
   address: socket.Ipv4Address
   is_dev := false
   runs_auto := false

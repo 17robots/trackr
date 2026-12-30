@@ -1,3 +1,4 @@
+import * as Clipboard from "expo-clipboard";
 import { Directory, File, Paths } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import { StatusBar } from "expo-status-bar";
@@ -96,7 +97,6 @@ import {
 } from "./localVaultStore";
 import {
   IconAlertCircle,
-  IconBell,
   IconCalendar,
   IconCanvas,
   IconCheck,
@@ -106,10 +106,10 @@ import {
   IconEdit,
   IconEye,
   IconFileText,
+  IconInspector,
   IconMoreHorizontal,
   IconPlus,
   IconSearch,
-  IconSidebar,
   IconZap,
 } from "./Icons";
 import { MobileNavBar } from "./MobileNavBar";
@@ -184,6 +184,7 @@ import {
   encodeFlatDcf,
   formatRelativeDate,
   isBackingList,
+  isCanvasPage,
   isCollectionBlock,
   isCollectionPage,
   isLegacyTemplateNode,
@@ -238,14 +239,12 @@ interface ConnectedTabBarProps {
   activeTitle: string;
   breadcrumbs: TrackrNode[];
   saveStatus: SaveStatus;
+  saveError: string | null;
   isPageOpen: boolean;
   tabsSheetOpen: boolean;
   onCloseTabsSheet: () => void;
-  activeServer: SavedServer | null;
-  unreadNotifications: number;
   isEditingPage: boolean;
   pageHeaderActionsRef: React.MutableRefObject<PageHeaderActions | null>;
-  onOpenNotifications: () => void;
   onOpenInspector: () => void;
   resolveNode: (id: number | null) => TrackrNode | null;
   onToggleSidebar: () => void;
@@ -255,6 +254,7 @@ interface ConnectedTabBarProps {
   onCloseOtherTabs: (tabId: string) => void;
   onNewTab: () => void;
   onRetryConnect: () => void;
+  onPressSaveError: () => void;
 }
 
 /** Subscribes to `pageScrollStore` in isolation so scrolling past the page title never re-renders root `App`. */
@@ -264,14 +264,12 @@ const ConnectedTabBar = memo(function ConnectedTabBar({
   activeTitle,
   breadcrumbs,
   saveStatus,
+  saveError,
   isPageOpen,
   tabsSheetOpen,
   onCloseTabsSheet,
-  activeServer,
-  unreadNotifications,
   isEditingPage,
   pageHeaderActionsRef,
-  onOpenNotifications,
   onOpenInspector,
   resolveNode,
   onToggleSidebar,
@@ -281,6 +279,7 @@ const ConnectedTabBar = memo(function ConnectedTabBar({
   onCloseOtherTabs,
   onNewTab,
   onRetryConnect,
+  onPressSaveError,
 }: ConnectedTabBarProps) {
   const { theme } = useTheme();
   const pageHeaderState = usePageHeaderState();
@@ -296,6 +295,7 @@ const ConnectedTabBar = memo(function ConnectedTabBar({
       activeTitle={activeTitle}
       breadcrumbs={breadcrumbs}
       saveStatus={saveStatus}
+      saveError={saveError}
       isPageOpen={isPageOpen}
       titleScrolledPast={Boolean(pageHeaderState.titleScrolledPast)}
       tabsSheetOpen={tabsSheetOpen}
@@ -326,55 +326,20 @@ const ConnectedTabBar = memo(function ConnectedTabBar({
             {pageHeaderState.uploading && (
               <ActivityIndicator size="small" color={theme.accent} />
             )}
-            {activeServer && !isLocalServer(activeServer) && (
+            {pageHeaderState.canEditToggle ? (
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Notifications inbox"
-                hitSlop={4}
+                accessibilityLabel={isEditingPage ? "Done editing page" : "Edit page"}
                 style={({ pressed }) => [
                   {
-                    width: 32,
-                    height: 32,
-                    borderRadius: 8,
+                    minWidth: 44,
+                    height: 44,
+                    paddingHorizontal: isEditingPage ? 10 : 0,
+                    borderRadius: 10,
+                    flexDirection: "row",
                     alignItems: "center",
                     justifyContent: "center",
-                    position: "relative",
-                  },
-                  pressed && { opacity: 0.7 },
-                ]}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  onOpenNotifications();
-                }}
-              >
-                <IconBell size={16} color={unreadNotifications > 0 ? theme.accent : theme.textSoft} />
-                {unreadNotifications > 0 && (
-                  <View
-                    style={{
-                      position: "absolute",
-                      top: 5,
-                      right: 5,
-                      width: 7,
-                      height: 7,
-                      borderRadius: 4,
-                      backgroundColor: theme.accent,
-                    }}
-                  />
-                )}
-              </Pressable>
-            )}
-            {pageHeaderState.canEditToggle && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={isEditingPage ? "Switch to reading view" : "Edit page"}
-                hitSlop={4}
-                style={({ pressed }) => [
-                  {
-                    width: 32,
-                    height: 32,
-                    borderRadius: 8,
-                    alignItems: "center",
-                    justifyContent: "center",
+                    gap: 4,
                   },
                   isEditingPage && { backgroundColor: theme.accentBg },
                   pageHeaderState.bodyUnavailable && !isEditingPage && { opacity: 0.45 },
@@ -386,44 +351,44 @@ const ConnectedTabBar = memo(function ConnectedTabBar({
                 }}
               >
                 {isEditingPage ? (
-                  <IconEye size={16} color={theme.accent} />
+                  <>
+                    <IconEye size={16} color={theme.accent} />
+                    <Text style={{ fontSize: 13, fontWeight: "600", color: theme.accent }}>Done</Text>
+                  </>
                 ) : (
-                  <IconEdit size={16} color={theme.textSoft} />
+                  <IconEdit size={18} color={theme.textSoft} />
                 )}
+              </Pressable>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open Page Inspector"
+                style={({ pressed }) => [
+                  {
+                    width: 44,
+                    height: 44,
+                    borderRadius: 10,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  },
+                  pressed && { opacity: 0.7 },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  onOpenInspector();
+                }}
+              >
+                <IconInspector size={19} color={theme.textSoft} />
               </Pressable>
             )}
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Open inspector"
-              hitSlop={4}
-              style={({ pressed }) => [
-                {
-                  width: 32,
-                  height: 32,
-                  borderRadius: 8,
-                  alignItems: "center",
-                  justifyContent: "center",
-                },
-                pressed && { opacity: 0.7 },
-              ]}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                onOpenInspector();
-              }}
-            >
-              <View style={{ transform: [{ scaleX: -1 }] }}>
-                <IconSidebar size={16} color={theme.textSoft} />
-              </View>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
               accessibilityLabel="Page menu"
-              hitSlop={4}
               style={({ pressed }) => [
                 {
-                  width: 32,
-                  height: 32,
-                  borderRadius: 8,
+                  width: 44,
+                  height: 44,
+                  borderRadius: 10,
                   alignItems: "center",
                   justifyContent: "center",
                 },
@@ -434,7 +399,7 @@ const ConnectedTabBar = memo(function ConnectedTabBar({
                 pageHeaderActionsRef.current?.openMenu();
               }}
             >
-              <IconMoreHorizontal size={18} color={theme.textSoft} />
+              <IconMoreHorizontal size={20} color={theme.textSoft} />
             </Pressable>
           </>
         ) : undefined
@@ -447,6 +412,7 @@ const ConnectedTabBar = memo(function ConnectedTabBar({
       onCloseOtherTabs={onCloseOtherTabs}
       onNewTab={onNewTab}
       onRetryConnect={onRetryConnect}
+      onPressSaveError={onPressSaveError}
       onScrollToTop={handleScrollToTop}
     />
   );
@@ -555,6 +521,8 @@ function TrackrMobileInner() {
   const [connected, setConnected] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [pageSaveStatus, setPageSaveStatus] = useState<SaveStatus>("idle");
+  const [pageSaveError, setPageSaveError] = useState<string | null>(null);
+  const [statusStripExpanded, setStatusStripExpanded] = useState(false);
 
   // Vault / workspace data
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -579,6 +547,7 @@ function TrackrMobileInner() {
   const [recentIds, setRecentIds] = useState<number[]>([]);
   const [isEditingPage, setIsEditingPage] = useState(false);
   const [autoEditNodeId, setAutoEditNodeId] = useState<number | null>(null);
+  const [quickCaptureNodeId, setQuickCaptureNodeId] = useState<number | null>(null);
 
   // Drawer & Bottom Sheets
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -880,12 +849,17 @@ function TrackrMobileInner() {
     return chain;
   }, [selectedNode, nodesById]);
 
-  const handleSaveStatusChange = useCallback((status: SaveStatus) => {
+  const handleSaveStatusChange = useCallback((status: SaveStatus, errorMessage?: string) => {
     if (saveStatusTimerRef.current) {
       clearTimeout(saveStatusTimerRef.current);
       saveStatusTimerRef.current = null;
     }
     setPageSaveStatus(status);
+    if (status === "error") {
+      setPageSaveError(errorMessage?.trim() || "Could not save changes to the server.");
+    } else {
+      setPageSaveError(null);
+    }
     if (status === "saved") {
       saveStatusTimerRef.current = setTimeout(() => {
         setPageSaveStatus((cur) => (cur === "saved" ? "idle" : cur));
@@ -1161,14 +1135,35 @@ function TrackrMobileInner() {
     else openDrawer();
   }, [drawerOpen, closeDrawer, openDrawer]);
 
+  const hasEmbeddedCollection = useMemo(() => {
+    if (!selectedNode) return false;
+    return blocks.some((b) => b.container_id === selectedNode.id && isCollectionBlock(b));
+  }, [selectedNode, blocks]);
+
+  // TM9: Disable edge swipe catchers during active text editing, Canvas view/pan,
+  // and horizontal table/collection views so full-width content touches and OS back work freely.
+  const edgeSwipeDisabled =
+    isEditingPage ||
+    Boolean(activeExpandedBlock) ||
+    Boolean(selectedNode && (isCanvasPage(selectedNode) || isCollectionPage(selectedNode))) ||
+    hasEmbeddedCollection;
+  const edgeSwipeDisabledRef = useRef(edgeSwipeDisabled);
+  edgeSwipeDisabledRef.current = edgeSwipeDisabled;
+
   const edgeSwipeResponder = useMemo(
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => false,
         onMoveShouldSetPanResponder: (_evt, g) =>
-          !drawerOpenRef.current && g.dx > 6 && Math.abs(g.dx) > Math.abs(g.dy) * 1.15,
+          !edgeSwipeDisabledRef.current &&
+          !drawerOpenRef.current &&
+          g.dx > 6 &&
+          Math.abs(g.dx) > Math.abs(g.dy) * 1.15,
         onMoveShouldSetPanResponderCapture: (_evt, g) =>
-          !drawerOpenRef.current && g.dx > 10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
+          !edgeSwipeDisabledRef.current &&
+          !drawerOpenRef.current &&
+          g.dx > 10 &&
+          Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: () => {
           drawerAnim.stopAnimation();
@@ -1249,9 +1244,15 @@ function TrackrMobileInner() {
       PanResponder.create({
         onStartShouldSetPanResponder: () => false,
         onMoveShouldSetPanResponder: (_evt, g) =>
-          !rightDrawerOpenRef.current && g.dx < -6 && Math.abs(g.dx) > Math.abs(g.dy) * 1.15,
+          !edgeSwipeDisabledRef.current &&
+          !rightDrawerOpenRef.current &&
+          g.dx < -6 &&
+          Math.abs(g.dx) > Math.abs(g.dy) * 1.15,
         onMoveShouldSetPanResponderCapture: (_evt, g) =>
-          !rightDrawerOpenRef.current && g.dx < -10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
+          !edgeSwipeDisabledRef.current &&
+          !rightDrawerOpenRef.current &&
+          g.dx < -10 &&
+          Math.abs(g.dx) > Math.abs(g.dy) * 1.2,
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: () => {
           rightDrawerAnim.stopAnimation();
@@ -1414,8 +1415,13 @@ function TrackrMobileInner() {
           pendingBodyBatchTimerRef.current = null;
         }
         setLoadingBodyId(null);
-        setConflictQueue([]);
-        setDismissedConflicts([]);
+        // Preserve any queued conflicts that belong to the target vault/workspace we are switching into
+        const matchesTargetScope = (item: { mutation: QueuedMutation }) =>
+          item.mutation.serverId === server.id &&
+          item.mutation.vault === server.activeVault &&
+          (wsId === undefined || item.mutation.wsId === wsId);
+        setConflictQueue((prev) => prev.filter(matchesTargetScope));
+        setDismissedConflicts((prev) => prev.filter(matchesTargetScope));
         setAuthExpired(false);
         setWorkspaces([]);
         setActiveWsId(0);
@@ -4572,38 +4578,136 @@ function TrackrMobileInner() {
     return { downloaded: count };
   }, [activeServer, activeWsId]);
 
-  const handleCloseOtherTabs = useCallback((keepTabId: string) => {
-    setTabs((prev) => {
-      const keep = prev.find((t) => t.id === keepTabId) ?? prev[0];
-      return keep ? [keep] : [createInitialTab(null)];
-    });
-    setActiveTabId(keepTabId);
-  }, []);
+  const handleCloseOtherTabs = useCallback(
+    (keepTabId: string) => {
+      const previousTabs = tabsRef.current;
+      const keep = previousTabs.find((t) => t.id === keepTabId) ?? previousTabs[0];
+      const closedCount = Math.max(0, previousTabs.length - (keep ? 1 : 0));
+      setTabs(keep ? [keep] : [createInitialTab(null)]);
+      setActiveTabId(keep?.id ?? keepTabId);
+      if (closedCount > 0) {
+        showToast(`Closed ${closedCount} other ${closedCount === 1 ? "tab" : "tabs"}`, "info", {
+          label: "Undo",
+          onPress: () => {
+            setTabs(previousTabs);
+            setActiveTabId(keepTabId);
+          },
+        });
+      }
+    },
+    [showToast],
+  );
 
   const handleToggleOpenTaskCheckbox = useCallback(
     (node: TrackrNode, lineIdx: number) => {
-      const body = resolveEffectiveNodeBody(node);
+      const latest = nodesRef.current.find((n) => n.id === node.id) ?? node;
+      const body = resolveEffectiveNodeBody(latest);
       const lines = body.replace(/\r\n/g, "\n").split("\n");
       if (lineIdx < 0 || lineIdx >= lines.length) return;
-      lines[lineIdx] = lines[lineIdx].replace(/^(\s*[-*+]\s+)\[\s\](\s+)/, "$1[x]$2");
-      void handleSavePatch(node.id, { body_md: lines.join("\n") });
-      showToast("Task completed", "ok");
+      if (/^\s*[-*+]\s+\[\s\]\s+/.test(lines[lineIdx])) {
+        lines[lineIdx] = lines[lineIdx].replace(/^(\s*[-*+]\s+)\[\s\](\s+)/, "$1[x]$2");
+        void handleSavePatch(latest.id, { body_md: lines.join("\n") });
+        showToast("Task completed", "ok");
+      } else if (/^\s*[-*+]\s+\[[xX]\]\s+/.test(lines[lineIdx])) {
+        lines[lineIdx] = lines[lineIdx].replace(/^(\s*[-*+]\s+)\[[xX]\](\s+)/, "$1[ ]$2");
+        void handleSavePatch(latest.id, { body_md: lines.join("\n") });
+        showToast("Task reopened", "info");
+      }
     },
     [handleSavePatch, showToast],
   );
 
   const handleCompleteOpenTaskNode = useCallback(
     (node: TrackrNode) => {
+      const latest = nodesRef.current.find((n) => n.id === node.id) ?? node;
       const propsPatch: Record<string, PropValue> = {};
-      if ("Done" in (node.props ?? {})) propsPatch.Done = true;
-      else if ("done" in (node.props ?? {})) propsPatch.done = true;
-      else if ("Status" in (node.props ?? {})) propsPatch.Status = "Done";
-      else if ("status" in (node.props ?? {})) propsPatch.status = "Done";
+      if ("Done" in (latest.props ?? {})) propsPatch.Done = true;
+      else if ("done" in (latest.props ?? {})) propsPatch.done = true;
+      else if ("Status" in (latest.props ?? {})) propsPatch.Status = "Done";
+      else if ("status" in (latest.props ?? {})) propsPatch.status = "Done";
       else propsPatch.Done = true;
-      void handleSavePatch(node.id, { props: propsPatch });
-      showToast(`Completed "${node.title || "task"}"`, "ok");
+      void handleSavePatch(latest.id, { props: propsPatch });
+      showToast(`Completed "${latest.title || "task"}"`, "ok");
     },
     [handleSavePatch, showToast],
+  );
+
+  const handleReopenOpenTaskNode = useCallback(
+    (node: TrackrNode, restoreProps?: Record<string, PropValue>) => {
+      const latest = nodesRef.current.find((n) => n.id === node.id) ?? node;
+      let propsPatch: Record<string, PropValue>;
+      if (restoreProps && Object.keys(restoreProps).length > 0) {
+        propsPatch = restoreProps;
+      } else if ("Done" in (latest.props ?? {})) {
+        propsPatch = { Done: false };
+      } else if ("done" in (latest.props ?? {})) {
+        propsPatch = { done: false };
+      } else if ("Status" in (latest.props ?? {})) {
+        propsPatch = { Status: "Todo" };
+      } else if ("status" in (latest.props ?? {})) {
+        propsPatch = { status: "Todo" };
+      } else {
+        propsPatch = { Done: false };
+      }
+      void handleSavePatch(latest.id, { props: propsPatch });
+      showToast(`Reopened "${latest.title || "task"}"`, "info");
+    },
+    [handleSavePatch, showToast],
+  );
+
+  const resolveQuickTaskTarget = useCallback((): TrackrNode | null => {
+    if (
+      selectedNode &&
+      !isTrashedNode(selectedNode) &&
+      !isTemplateNode(selectedNode) &&
+      !isBackingList(selectedNode)
+    ) {
+      return selectedNode;
+    }
+    const today = todayIso();
+    const daily = nodesRef.current.find(
+      (n) =>
+        !isTrashedNode(n) &&
+        !isTemplateNode(n) &&
+        !isBackingList(n) &&
+        (n.title || "").trim() === today,
+    );
+    if (daily) return daily;
+    const inbox = nodesRef.current.find(
+      (n) =>
+        !isTrashedNode(n) &&
+        !isTemplateNode(n) &&
+        !isBackingList(n) &&
+        (n.title || "").trim().toLowerCase() === "inbox",
+    );
+    return inbox ?? null;
+  }, [selectedNode]);
+
+  const handleQuickAddOpenTask = useCallback(
+    async (rawText: string) => {
+      const clean = rawText.trim();
+      if (!clean || isViewer) return;
+      const target = resolveQuickTaskTarget();
+      if (target) {
+        const curBody = resolveEffectiveNodeBody(target);
+        const trimmed = curBody.replace(/\s+$/, "");
+        const nextBody = trimmed ? `${trimmed}\n- [ ] ${clean}\n` : `- [ ] ${clean}\n`;
+        await handleSavePatch(target.id, { body_md: nextBody });
+        showToast(`Added task to "${target.title || "Untitled"}"`, "ok");
+        return;
+      }
+      const today = todayIso();
+      const title = dailyNotesEnabled ? today : "Inbox";
+      const created = await handleCreatePage({
+        title,
+        body_md: dailyNotesEnabled ? `## ${today}\n\n- [ ] ${clean}\n` : `- [ ] ${clean}\n`,
+        ...(dailyNotesEnabled ? { props: { date: today } } : {}),
+      });
+      if (created) {
+        showToast(`Added task to "${created.title || title}"`, "ok");
+      }
+    },
+    [isViewer, resolveQuickTaskTarget, handleSavePatch, handleCreatePage, dailyNotesEnabled, showToast],
   );
 
   // Persist open tabs & active tab per server/vault/workspace across app restarts
@@ -5161,6 +5265,9 @@ function TrackrMobileInner() {
   const handleAutoEditConsumed = useCallback(() => {
     setAutoEditNodeId((cur) => (cur === selectedNodeId ? null : cur));
   }, [selectedNodeId]);
+  const handleDismissQuickCapture = useCallback(() => {
+    setQuickCaptureNodeId(null);
+  }, []);
 
   const handleOpenAiSettingsCb = useCallback(() => {
     const targetId = selectedNodeId ?? nodesRef.current.find((n) => !isTrashedNode(n))?.id ?? null;
@@ -5351,7 +5458,12 @@ function TrackrMobileInner() {
   const handleNavInstantCapture = useCallback(() => {
     Keyboard.dismiss();
     closeDrawer();
-    void handleCreatePage({ title: "Untitled", parent_id: null });
+    void handleCreatePage({ title: "Untitled", parent_id: null }).then((created) => {
+      if (created && !isCollectionPage(created)) {
+        setAutoEditNodeId(created.id);
+        setQuickCaptureNodeId(created.id);
+      }
+    });
   }, [closeDrawer, handleCreatePage]);
   const handleNavOpenSearch = useCallback(() => {
     Keyboard.dismiss();
@@ -5500,6 +5612,7 @@ function TrackrMobileInner() {
   );
   const handleSidebarOpenTrash = useCallback(() => setTrashOpen(true), []);
   const handleSidebarOpenVaultSwitcher = useCallback(() => setVaultSheetOpen(true), []);
+  const handleSidebarOpenSettings = useCallback(() => setSettingsOpen(true), []);
 
   const handleOpenPageSettingsCb = useCallback((n: TrackrNode) => {
     setPageSettingsInitialTab("general");
@@ -5573,6 +5686,108 @@ function TrackrMobileInner() {
     if (srv) void loadVault(srv, activeWsIdRef.current || undefined);
   }, [loadVault]);
 
+  const handlePressSaveErrorCb = useCallback(() => {
+    const detail = pageSaveError || "Your latest changes could not be saved to the server.";
+    Alert.alert("Save Failed", detail, [
+      {
+        text: "Retry Save",
+        onPress: () => {
+          if (pageHeaderActionsRef.current) {
+            pageHeaderActionsRef.current.retrySave();
+          } else {
+            activePageFlushRef.current?.();
+          }
+        },
+      },
+      {
+        text: "Copy Content",
+        onPress: () => {
+          const draft =
+            pageHeaderActionsRef.current?.getDraftContent() ||
+            (selectedNode ? resolveEffectiveNodeBody(selectedNode) : "");
+          if (!draft) {
+            showToast("No page content to copy", "info");
+            return;
+          }
+          void Clipboard.setStringAsync(draft).then(() => {
+            showToast("Copied page content to clipboard", "ok");
+          });
+        },
+      },
+      { text: "Dismiss", style: "cancel" },
+    ]);
+  }, [pageSaveError, selectedNode, showToast]);
+
+  const describeMutationScope = useCallback(
+    (mutation: QueuedMutation): string => {
+      const srv = servers.find((s) => s.id === mutation.serverId);
+      const vaultObj = srv?.vaults?.find((v) => v.name === mutation.vault);
+      const vaultLabel = vaultObj?.title || mutation.vault || srv?.name || "another vault";
+      if (srv && srv.id !== activeServer?.id) {
+        return `${srv.name} · ${vaultLabel}`;
+      }
+      if (mutation.vault && mutation.vault !== activeServer?.activeVault) {
+        return vaultLabel;
+      }
+      const wsObj = workspaces.find((w) => w.id === mutation.wsId);
+      if (wsObj) return wsObj.name;
+      return mutation.wsId > 0 ? `${vaultLabel} (Workspace #${mutation.wsId})` : vaultLabel;
+    },
+    [servers, activeServer, workspaces],
+  );
+
+  const dismissedConflictsRef = useRef(dismissedConflicts);
+  dismissedConflictsRef.current = dismissedConflicts;
+
+  const switchToConflictScope = useCallback(
+    (mutation: QueuedMutation) => {
+      const targetSrv = servers.find((s) => s.id === mutation.serverId);
+      if (!targetSrv) {
+        setVaultSheetOpen(true);
+        return;
+      }
+      // Restore conflict from dismissed list into active queue so it reopens in the target vault
+      const dismissedHit = dismissedConflictsRef.current.find(
+        (item) => item.mutation.id === mutation.id,
+      );
+      if (dismissedHit) {
+        setDismissedConflicts((prev) => prev.filter((item) => item.mutation.id !== mutation.id));
+        setConflictQueue((prev) =>
+          prev.some((q) => q.mutation.id === dismissedHit.mutation.id)
+            ? prev
+            : [dismissedHit, ...prev],
+        );
+      }
+      if (
+        activeServer &&
+        targetSrv.id === activeServer.id &&
+        mutation.vault === activeServer.activeVault
+      ) {
+        if (mutation.wsId > 0 && mutation.wsId !== activeWsId) {
+          handleSwitchWorkspace(mutation.wsId);
+        }
+        return;
+      }
+      activePageFlushRef.current?.();
+      clearLocalSnapMetaCache();
+      if (mutation.wsId > 0) {
+        void saveLastWorkspaceId(targetSrv.id, mutation.vault, mutation.wsId);
+      }
+      const vaultMeta = targetSrv.vaults?.find((v) => v.name === mutation.vault);
+      const nextServers = servers.map((s) =>
+        s.id === targetSrv.id
+          ? {
+              ...s,
+              activeVault: mutation.vault,
+              activeVaultTitle: vaultMeta?.title || mutation.vault || s.activeVaultTitle,
+            }
+          : s,
+      );
+      persistServers(nextServers, targetSrv.id);
+    },
+    [servers, activeServer, activeWsId, handleSwitchWorkspace],
+  );
+
   useEffect(() => {
     if (initialEventSeq > 0) {
       liveSync.setCursorSeq(initialEventSeq);
@@ -5595,10 +5810,96 @@ function TrackrMobileInner() {
   const navVaultLabel =
     activeWorkspace?.name || activeServer?.activeVaultTitle || activeServer?.name || "Vault";
 
+  // TM14: Collapse Session Expired, Persistence Error, and Sync Conflicts into a single prioritized strip
+  const statusAlerts = useMemo(() => {
+    const list: Array<{
+      id: "auth" | "persistence" | "conflicts";
+      tone: "error" | "warn";
+      message: string;
+      actionLabel?: string;
+      onAction?: () => void;
+    }> = [];
+
+    if ((authExpired || liveSync.authExpired) && activeServer) {
+      list.push({
+        id: "auth",
+        tone: "error",
+        message: `Session expired — sign in again to sync${
+          liveSync.totalServerPendingCount > 0
+            ? ` (${liveSync.totalServerPendingCount} offline edit${liveSync.totalServerPendingCount === 1 ? "" : "s"} preserved)`
+            : ""
+        }`,
+        actionLabel: "Sign in again",
+        onAction: () => {
+          void Haptics.selectionAsync();
+          setConnectReauthServer(activeServer);
+          setConnectSheetOpen(true);
+        },
+      });
+    }
+
+    if (liveSync.queuePersistenceError) {
+      list.push({
+        id: "persistence",
+        tone: "error",
+        message: `Offline storage write failed (${liveSync.queuePersistenceError}) — free space or reconnect before closing.`,
+      });
+    }
+
+    if (!activeConflict && (liveSync.conflictCount > 0 || dismissedConflicts.length > 0)) {
+      const count = Math.max(liveSync.conflictCount, dismissedConflicts.length);
+      list.push({
+        id: "conflicts",
+        tone: "warn",
+        message: `${count} sync conflict${count === 1 ? "" : "s"} need review`,
+        actionLabel: "Resolve",
+        onAction: () => {
+          void Haptics.selectionAsync();
+          if (dismissedConflicts.length > 0) {
+            setConflictQueue((prev) => {
+              const existingIds = new Set(prev.map((item) => item.mutation.id));
+              const restored = dismissedConflicts.filter(
+                (item) => !existingIds.has(item.mutation.id),
+              );
+              return [...prev, ...restored];
+            });
+            setDismissedConflicts([]);
+          } else if (activeServer && activeWsId > 0) {
+            void (async () => {
+              await requeueConflictMutations({
+                serverId: activeServer.id,
+                vault: activeServer.activeVault,
+                wsId: activeWsId,
+              });
+              await liveSync.syncNow();
+            })();
+          }
+        },
+      });
+    }
+
+    return list;
+  }, [
+    authExpired,
+    liveSync.authExpired,
+    liveSync.totalServerPendingCount,
+    liveSync.queuePersistenceError,
+    liveSync.conflictCount,
+    liveSync.syncNow,
+    activeServer,
+    activeConflict,
+    dismissedConflicts,
+    activeWsId,
+  ]);
+
+  useEffect(() => {
+    if (statusAlerts.length <= 1 && statusStripExpanded) {
+      setStatusStripExpanded(false);
+    }
+  }, [statusAlerts.length, statusStripExpanded]);
+
   const activeBannerOffset =
-    ((authExpired || liveSync.authExpired) && activeServer ? 44 : 0) +
-    (liveSync.queuePersistenceError ? 38 : 0) +
-    (!activeConflict && (liveSync.conflictCount > 0 || dismissedConflicts.length > 0) ? 40 : 0);
+    statusAlerts.length === 0 ? 0 : statusStripExpanded ? statusAlerts.length * 44 : 44;
 
   if (booting) {
     return (
@@ -5645,14 +5946,12 @@ function TrackrMobileInner() {
           }
           breadcrumbs={tabBarBreadcrumbs}
           saveStatus={effectiveSaveStatus}
+          saveError={pageSaveError}
           isPageOpen={Boolean(selectedNode && !activeExpandedBlock)}
           tabsSheetOpen={tabsSheetOpen}
           onCloseTabsSheet={handleCloseTabsSheetCb}
-          activeServer={activeServer}
-          unreadNotifications={unreadNotifications}
           isEditingPage={isEditingPage}
           pageHeaderActionsRef={pageHeaderActionsRef}
-          onOpenNotifications={handleOpenNotificationsCb}
           onOpenInspector={snapRightDrawerOpen}
           resolveNode={resolveNodeCb}
           onToggleSidebar={handleToggleSidebarCb}
@@ -5662,126 +5961,96 @@ function TrackrMobileInner() {
           onCloseOtherTabs={handleCloseOtherTabs}
           onNewTab={handleNewTabCb}
           onRetryConnect={handleRetryConnectCb}
+          onPressSaveError={handlePressSaveErrorCb}
         />
       </View>
 
-      {/* Actionable Session Expired Banner (401 auth expiry) */}
-      {(authExpired || liveSync.authExpired) && activeServer && (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            paddingHorizontal: 14,
-            paddingVertical: 9,
-            backgroundColor: theme.errBg,
-            borderBottomWidth: StyleSheet.hairlineWidth,
-            borderBottomColor: theme.err,
-          }}
-        >
-          <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 }}>
-            <IconAlertCircle size={15} color={theme.err} />
-            <Text style={{ flex: 1, fontSize: 12.5, fontWeight: "600", color: theme.err }} numberOfLines={2}>
-              Session expired — sign in again to sync
-              {liveSync.totalServerPendingCount > 0
-                ? ` (${liveSync.totalServerPendingCount} offline edit${liveSync.totalServerPendingCount === 1 ? "" : "s"} preserved)`
-                : ""}
-            </Text>
-          </View>
-          <Pressable
-            style={{
-              paddingHorizontal: 10,
-              paddingVertical: 5,
-              borderRadius: 7,
-              backgroundColor: theme.err,
-            }}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              setConnectReauthServer(activeServer);
-              setConnectSheetOpen(true);
-            }}
-          >
-            <Text style={{ fontSize: 12, fontWeight: "700", color: theme.accentText }}>Sign in again</Text>
-          </Pressable>
-        </View>
-      )}
-
-      {/* Disk Persistence Warning Banner when offline mutation queue cannot be written */}
-      {liveSync.queuePersistenceError && (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 8,
-            paddingHorizontal: 14,
-            paddingVertical: 8,
-            backgroundColor: theme.errBg,
-            borderBottomWidth: StyleSheet.hairlineWidth,
-            borderBottomColor: theme.err,
-          }}
-        >
-          <IconAlertCircle size={14} color={theme.err} />
-          <Text style={{ flex: 1, fontSize: 12, color: theme.err }} numberOfLines={2}>
-            Offline storage write failed ({liveSync.queuePersistenceError}) — free space or reconnect before closing.
-          </Text>
-        </View>
-      )}
-
-      {/* Persistent Conflict Banner when ConflictDiffModal was dismissed with unresolved conflicts */}
-      {!activeConflict && (liveSync.conflictCount > 0 || dismissedConflicts.length > 0) && (
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 10,
-            paddingHorizontal: 14,
-            paddingVertical: 8,
-            backgroundColor: theme.warnBg,
-            borderBottomWidth: StyleSheet.hairlineWidth,
-            borderBottomColor: theme.warn,
-          }}
-        >
-          <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 }}>
-            <IconAlertCircle size={15} color={theme.warn} />
-            <Text style={{ flex: 1, fontSize: 12.5, fontWeight: "600", color: theme.text }} numberOfLines={1}>
-              {Math.max(liveSync.conflictCount, dismissedConflicts.length)} sync conflict
-              {Math.max(liveSync.conflictCount, dismissedConflicts.length) === 1 ? "" : "s"} need review
-            </Text>
-          </View>
-          <Pressable
-            style={{
-              paddingHorizontal: 10,
-              paddingVertical: 5,
-              borderRadius: 7,
-              backgroundColor: theme.warn,
-            }}
-            onPress={() => {
-              void Haptics.selectionAsync();
-              if (dismissedConflicts.length > 0) {
-                setConflictQueue((prev) => {
-                  const existingIds = new Set(prev.map((item) => item.mutation.id));
-                  const restored = dismissedConflicts.filter(
-                    (item) => !existingIds.has(item.mutation.id),
-                  );
-                  return [...prev, ...restored];
-                });
-                setDismissedConflicts([]);
-              } else if (activeServer && activeWsId > 0) {
-                void (async () => {
-                  await requeueConflictMutations({
-                    serverId: activeServer.id,
-                    vault: activeServer.activeVault,
-                    wsId: activeWsId,
-                  });
-                  await liveSync.syncNow();
-                })();
-              }
-            }}
-          >
-            <Text style={{ fontSize: 12, fontWeight: "700", color: theme.accentText }}>Resolve</Text>
-          </Pressable>
+      {/* TM14: Single Prioritized Status Strip (shows highest-priority alert + "+N more" expand toggle) */}
+      {statusAlerts.length > 0 && (
+        <View>
+          {(statusStripExpanded ? statusAlerts : statusAlerts.slice(0, 1)).map((alert, idx) => {
+            const isErr = alert.tone === "error";
+            const accentColor = isErr ? theme.err : theme.warn;
+            const bgColor = isErr ? theme.errBg : theme.warnBg;
+            const extraCount = statusAlerts.length - 1;
+            return (
+              <View
+                key={alert.id}
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  minHeight: 42,
+                  paddingHorizontal: 12,
+                  paddingVertical: 7,
+                  backgroundColor: bgColor,
+                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderBottomColor: accentColor,
+                }}
+              >
+                <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 7, minWidth: 0 }}>
+                  <IconAlertCircle size={15} color={accentColor} />
+                  <Text
+                    style={{
+                      flex: 1,
+                      fontSize: 12.5,
+                      fontWeight: "600",
+                      color: isErr ? theme.err : theme.text,
+                    }}
+                    numberOfLines={statusStripExpanded ? 2 : 1}
+                  >
+                    {alert.message}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  {alert.actionLabel && alert.onAction && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={alert.actionLabel}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 5,
+                        borderRadius: 7,
+                        backgroundColor: accentColor,
+                      }}
+                      onPress={alert.onAction}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: "700", color: theme.accentText }}>
+                        {alert.actionLabel}
+                      </Text>
+                    </Pressable>
+                  )}
+                  {idx === 0 && extraCount > 0 && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        statusStripExpanded
+                          ? "Collapse extra status alerts"
+                          : `Show ${extraCount} more status ${extraCount === 1 ? "alert" : "alerts"}`
+                      }
+                      style={{
+                        paddingHorizontal: 8,
+                        paddingVertical: 5,
+                        borderRadius: 7,
+                        borderWidth: StyleSheet.hairlineWidth,
+                        borderColor: accentColor,
+                        backgroundColor: theme.bgElevated,
+                      }}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        setStatusStripExpanded((exp) => !exp);
+                      }}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: "700", color: accentColor }}>
+                        {statusStripExpanded ? "Hide" : `+${extraCount} more`}
+                      </Text>
+                    </Pressable>
+                  )}
+                </View>
+              </View>
+            );
+          })}
         </View>
       )}
 
@@ -5854,11 +6123,20 @@ function TrackrMobileInner() {
             onNotify={handleNotifyCb}
             onEditingChange={setIsEditingPage}
             onSaveStatusChange={handleSaveStatusChange}
+            onOpenInspector={snapRightDrawerOpen}
+            onOpenNotifications={
+              activeServer && !isLocalServer(activeServer)
+                ? handleOpenNotificationsCb
+                : undefined
+            }
+            unreadNotifications={unreadNotifications}
             pageHeaderActionsRef={pageHeaderActionsRef}
             extraTopOffset={activeBannerOffset}
             onOpenAiSettings={handleOpenAiSettingsCb}
             autoEdit={autoEditNodeId === selectedNode.id}
             onAutoEditConsumed={handleAutoEditConsumed}
+            isQuickCapture={quickCaptureNodeId === selectedNode.id}
+            onDismissQuickCapture={handleDismissQuickCapture}
           />
         ) : (
           /* Trackr Blank / New Tab Picker View */
@@ -6113,20 +6391,22 @@ function TrackrMobileInner() {
           </ScrollView>
         )}
 
-        {/* Invisible left-edge swipe catcher for pulling SidebarDrawer open.
-            Stays mounted throughout the drag so lifting the finger always settles cleanly. */}
+        {/* Non-conflicting top-zone left-edge swipe catcher for pulling SidebarDrawer open.
+            Disabled during editing, Canvas, and horizontal collection/table views so content touches & OS back work freely. */}
         <View
           {...edgeSwipeResponder.panHandlers}
           style={styles.leftEdgeSwipeCatcher}
-          pointerEvents={!drawerOpen || drawerDragging ? "box-only" : "none"}
+          pointerEvents={!edgeSwipeDisabled && (!drawerOpen || drawerDragging) ? "box-only" : "none"}
         />
 
-        {/* Invisible right-edge swipe catcher for pulling RightInspectorDrawer open (only when a page is open). */}
+        {/* Non-conflicting top-zone right-edge swipe catcher for pulling RightInspectorDrawer open. */}
         {selectedNode !== null && (
           <View
             {...rightEdgeSwipeResponder.panHandlers}
             style={styles.rightEdgeSwipeCatcher}
-            pointerEvents={!rightDrawerOpen || rightDrawerDragging ? "box-only" : "none"}
+            pointerEvents={
+              !edgeSwipeDisabled && (!rightDrawerOpen || rightDrawerDragging) ? "box-only" : "none"
+            }
           />
         )}
 
@@ -6221,8 +6501,8 @@ function TrackrMobileInner() {
         isViewer={isViewer}
         onGoBack={handleNavGoBack}
         onGoForward={handleNavGoForward}
-        onOpenCapture={handleNavOpenCapture}
-        onLongPressCapture={handleNavInstantCapture}
+        onOpenCapture={handleNavInstantCapture}
+        onLongPressCapture={handleNavOpenCapture}
         onOpenSearch={handleNavOpenSearch}
         onOpenTabs={handleNavOpenTabs}
         onRetrySync={handleNavRetrySync}
@@ -6289,6 +6569,13 @@ function TrackrMobileInner() {
         onTrashPage={handleSidebarTrashPage}
         onOpenTrash={handleSidebarOpenTrash}
         onOpenVaultSwitcher={handleSidebarOpenVaultSwitcher}
+        onOpenSettings={handleSidebarOpenSettings}
+        onOpenNotifications={
+          activeServer && !isLocalServer(activeServer)
+            ? handleOpenNotificationsCb
+            : undefined
+        }
+        unreadNotifications={unreadNotifications}
       />
 
       {/* Bottom Sheets (conditionally mounted when open + exit-animation grace window) */}
@@ -6718,6 +7005,19 @@ function TrackrMobileInner() {
           visible={activeConflict !== null}
           conflict={activeConflict.conflict}
           queueCount={conflictQueue.length}
+          crossVaultLabel={
+            !activeServer ||
+            activeWsId <= 0 ||
+            activeConflict.mutation.serverId !== activeServer.id ||
+            activeConflict.mutation.vault !== activeServer.activeVault ||
+            activeConflict.mutation.wsId !== activeWsId
+              ? describeMutationScope(activeConflict.mutation)
+              : null
+          }
+          onSwitchToConflictVault={() => {
+            void Haptics.selectionAsync();
+            switchToConflictScope(activeConflict.mutation);
+          }}
           onClose={() => {
             setDismissedConflicts((prev) => {
               if (prev.some((item) => item.mutation.id === activeConflict.mutation.id)) return prev;
@@ -6738,7 +7038,7 @@ function TrackrMobileInner() {
           }
           onResolve={async (choice, c) => {
             const targetMutation = activeConflict.mutation;
-            // Verify conflict belongs to the currently active server/vault/workspace before writing
+            // TM14: Keep cross-vault conflicts queued with an explicit Switch Vault CTA instead of dropping them
             if (
               !activeServer ||
               activeWsId <= 0 ||
@@ -6746,10 +7046,19 @@ function TrackrMobileInner() {
               targetMutation.vault !== activeServer.activeVault ||
               targetMutation.wsId !== activeWsId
             ) {
+              const targetLabel = describeMutationScope(targetMutation);
+              setDismissedConflicts((prev) =>
+                prev.some((item) => item.mutation.id === targetMutation.id)
+                  ? prev
+                  : [...prev, activeConflict],
+              );
               setConflictQueue((prev) =>
                 prev.filter((item) => item.mutation.id !== targetMutation.id),
               );
-              showToast("Skipped conflict from another vault or workspace", "info");
+              showToast(`Conflict belongs to ${targetLabel}`, "info", {
+                label: "Switch Vault",
+                onPress: () => switchToConflictScope(targetMutation),
+              });
               return;
             }
             const rawPatch = (c.localPatch ?? {}) as {
@@ -6973,12 +7282,12 @@ function TrackrMobileInner() {
           onClose={() => setSettingsOpen(false)}
           onSelectServer={handleSelectServer}
           onSwitchVault={handleSwitchVault}
-          onAddServer={() => deferAfterModalClose(() => setConnectSheetOpen(true))}
+          onAddServer={() => setConnectSheetOpen(true)}
           onRemoveServer={handleRemoveServer}
           onServerUrlUpdated={handleServerUrlUpdated}
           onUpdateServerUrls={handleUpdateServerUrls}
           onToggleCleartextFallback={handleToggleCleartextFallback}
-          onOpenServerAdmin={() => deferAfterModalClose(() => setServerAdminOpen(true))}
+          onOpenServerAdmin={() => setServerAdminOpen(true)}
           onCacheCleared={() => {
             clearNodeBodies();
           }}
@@ -7009,6 +7318,11 @@ function TrackrMobileInner() {
           onOpenNode={(n) => openNodeInCurrentTab(n.id)}
           onToggleCheckboxTask={handleToggleOpenTaskCheckbox}
           onCompleteNodeTask={handleCompleteOpenTaskNode}
+          onReopenNodeTask={handleReopenOpenTaskNode}
+          onQuickAddTask={handleQuickAddOpenTask}
+          quickAddTargetLabel={
+            resolveQuickTaskTarget()?.title || (dailyNotesEnabled ? todayIso() : "Inbox")
+          }
         />
       )}
 
@@ -7016,6 +7330,7 @@ function TrackrMobileInner() {
         <TrashModal
           visible={trashOpen}
           trashedNodes={trashedNodes}
+          allNodes={nodes}
           server={activeServer}
           wsId={activeWsId}
           isViewer={isViewer}
@@ -7083,17 +7398,17 @@ const styles = StyleSheet.create({
   leftEdgeSwipeCatcher: {
     position: "absolute",
     top: 0,
-    bottom: 0,
+    height: 112,
     left: 0,
-    width: 16,
+    width: 14,
     zIndex: 10,
   },
   rightEdgeSwipeCatcher: {
     position: "absolute",
     top: 0,
-    bottom: 0,
+    height: 112,
     right: 0,
-    width: 16,
+    width: 14,
     zIndex: 10,
   },
   emptyCenter: {

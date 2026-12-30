@@ -9,7 +9,7 @@ import {
   type TrackrNode,
 } from "./api";
 import { parseHttpUrl } from "./collectionEngine";
-import { isPlainPillLabel } from "./markdownHelpers";
+import { isPlainPillLabel } from "./markdownLeaf";
 import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
 export { isPlainPillLabel };
 import { createPointerHoverGuard } from "./pointerHoverGuard";

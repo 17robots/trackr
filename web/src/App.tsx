@@ -51,14 +51,14 @@ import {
   setNodeBodyEntry,
   touchNodeBodyLru,
 } from "./app/nodeBodyStore";
-import { isMobileOfflineEnabled } from "./app/localVaults";
+import { createLocalDeviceVault, isMobileOfflineEnabled, loadLocalDeviceVaults } from "./app/localVaults";
 import { createFeedback } from "./app/feedback";
 import { IconAlertTriangle } from "./Icons";
 import { canEdit, setCurrentUser, setVaultAccess, VIEW_ONLY_MESSAGE } from "./app/access";
 import { createServerSync, nextReconnectDelayMs } from "./app/serverSync";
 import { setAiBridge } from "./aiBridge";
 import { setNodeBodyFetcher } from "./reportStudio/bodyFetcher";
-import { clearChecklistStatsCache } from "./markdownHelpers";
+import { clearChecklistStatsCache } from "./checklistStatsCache";
 import { clearBodyLowCache } from "./app/bodyLowCache";
 import { setUndoHost } from "./undoHost";
 import { createBrowserSync } from "./app/browserSync";
@@ -96,6 +96,7 @@ import {
   startServiceWorkerUpdateWatcher,
 } from "./app/versionWatcher";
 import { initNativeBridge } from "./app/nativeBridge";
+import { writeClipboardText } from "./clipboardText";
 import { VIM_EX_EVENT, type VimExEventDetail } from "./editor/vimEvents";
 import { hotkeyHint } from "./hotkeys";
 import { MobileNavBar } from "./MobileNavBar";
@@ -135,7 +136,7 @@ import {
   SAVE_TRANSCLUDED_NODE_EVENT,
   type HydrateTranscludedNodeDetail,
   type SaveTranscludedNodeDetail,
-} from "./editor/transclusion";
+} from "./editor/transclusionEvents";
 import { OPEN_INLINE_COMMENT_EVENT, PAGE_COMMENTS_PROP_KEY } from "./pageComments";
 import {
   loadSavedWorkspaces,
@@ -143,7 +144,7 @@ import {
   type SavedWorkspaceLayout,
 } from "./workspacePrefs";
 import type { PaneContentCtx } from "./PaneContent";
-import { isCollectionPage } from "./pageView";
+import { isCanvasPageNode, isCollectionPage } from "./pageView";
 import { createNoteComposerActions } from "./app/noteComposerActions";
 import { isPageTile, pageTileTargetId } from "./pageTile";
 import { shallowArrayEqual } from "./reactive";
@@ -299,7 +300,7 @@ export function App() {
   } = createWorkspaceData({ sidebarOrder, templatesNodeId: workspaceTemplatesNodeId });
 
   const {
-    effectiveSaveStatus, client, markLocalMutation, drainEventCursor, trackMutations, startPolling,
+    effectiveSaveStatus, lastSaveError, clearSaveError, client, markLocalMutation, drainEventCursor, trackMutations, startPolling,
     catchUpViaDelta, getCachedClient, setCachedClient, setEventCursorReady, setLastSyncedEventSeq,
   } = createServerSync({
     activeUrl, workspace, connected, connecting, setRawNodes, nodesById, setAllBlocks,
@@ -309,7 +310,7 @@ export function App() {
     onRemoteEvents: (sseConnected) => autoActions.notifyRemoteEvents(sseConnected),
   });
   const {
-    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, bodiesSettled, isBodyDirty, bodyOf, restoreText,
+    bodySaves, saveBody, finishUploadInNode, handleQuickBodyChange, bodiesSettled, isBodyDirty, bodyOf, restoreText, retryFailedSaves,
   } = createPageBodyActions({
     setNodes, nodesById, setGlobalError, globalError, workspace, client, pushHistory,
   });
@@ -359,6 +360,7 @@ export function App() {
     discardUnusedBackingList,
   } = createCollectionFieldActions({
     allBlocks, formsByModel, workspace, nodes, setNodes, client, showToast,
+    askConfirm, pushHistory, runHistoryGroup,
     commitBlock: (b, recordHistory) => commitBlock(b, recordHistory),
     deletePages: (nodeIds, label, toast) => deletePages(nodeIds, label, toast),
     updateNodeClearProps: (wsId, nodeId, patch, clearedKeys) =>
@@ -809,6 +811,48 @@ export function App() {
     return res;
   }
 
+  const saveErrorDetail = () =>
+    lastSaveError() ||
+    (globalError().startsWith("Couldn't save") ? globalError() : "") ||
+    "Could not save changes — check your connection or server.";
+
+  async function handleRetrySave() {
+    const retried = retryFailedSaves();
+    const pendingOffline = totalPendingOffline();
+    if (pendingOffline > 0) {
+      await flushOfflineCaptures({ ignoreConnected: true });
+    }
+    if (retried === 0 && pendingOffline === 0) {
+      const ws = workspace();
+      const cur = currentPage();
+      if (ws && cur && !cur.body_omitted) {
+        try {
+          await saveBody(ws.id, cur.id, bodyOf(cur.id) ?? cur.body_md ?? "");
+          clearSaveError();
+          showToast("Saved changes");
+          return;
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : "Retry save failed");
+          return;
+        }
+      }
+      const res = await reconnectNow(true);
+      if (res === "connected") clearSaveError();
+    }
+  }
+
+  async function handleCopyCurrentPageContent() {
+    const cur = currentPage();
+    if (!cur) {
+      showToast("No open page to copy");
+      return;
+    }
+    const text = bodyOf(cur.id) ?? cur.body_md ?? "";
+    const content = cur.title ? `# ${cur.title}\n\n${text}` : text;
+    const ok = await writeClipboardText(content);
+    showToast(ok ? `Copied "${cur.title || "page"}" content to clipboard` : "Could not access clipboard");
+  }
+
   createEffect(
     () => [isOnline(), connected(), unconflictedPendingOffline()] as const,
     ([online, conn, count]) => {
@@ -893,6 +937,21 @@ export function App() {
   const [dailyNotesEnabled, setDailyNotesEnabled] = createSignal(loadDailyNotesEnabled());
   // Preload Vim chunk on desktop when enabled so frame-0 activation stays synchronous,
   // while touch phones never download or parse the 424 kB Vim runtime at all.
+  let editorPrefetched = false;
+  createEffect(
+    () => {
+      if (!connected()) return false;
+      const page = currentPage();
+      return Boolean(page && !isCanvasPageNode(page) && !isCollectionPage(page));
+    },
+    (isTextPage) => {
+      if (isTextPage && !editorPrefetched) {
+        editorPrefetched = true;
+        void import("./MarkdownEditor").catch(() => undefined);
+      }
+    },
+  );
+
   createEffect(
     () => effectiveVimMode(),
     (enabled) => {
@@ -1799,7 +1858,7 @@ export function App() {
     const next = [layout, ...savedWorkspaces().filter((w) => w.name.toLowerCase() !== name.toLowerCase())];
     setSavedWorkspaces(next);
     saveSavedWorkspaces(next);
-    showToast(`Saved workspace "${name}"`);
+    showToast(`Saved layout "${name}"`);
   }
 
   function loadWorkspaceLayout(layout: SavedWorkspaceLayout) {
@@ -1812,13 +1871,15 @@ export function App() {
     setSplitOrientation(layout.splitOrientation ?? "vertical");
     setStackedTabs(Boolean(layout.stackedTabs));
     if (layout.rightSidebarOpen !== undefined) setRightSidebarOpen(layout.rightSidebarOpen);
-    showToast(`Loaded workspace "${layout.name}"`);
+    showToast(`Loaded layout "${layout.name}"`);
   }
 
   function deleteWorkspaceLayout(id: string) {
+    const hit = savedWorkspaces().find((w) => w.id === id);
     const next = savedWorkspaces().filter((w) => w.id !== id);
     setSavedWorkspaces(next);
     saveSavedWorkspaces(next);
+    if (hit) showToast(`Deleted layout "${hit.name}"`);
   }
 
   function openTabInNewWindow(tab: WorkspaceTab) {
@@ -2329,7 +2390,7 @@ export function App() {
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
     handleEditCollectionTemplate, handleDeleteCollectionTemplate,
     handleDropNodesToCollectionBlock, handleDropNodesOnPage, handleDropNodesToHostPage,
-    setModalError, setCreateModal, client, workspace, settingsSection, setSettingsSection, showToast,
+    setModalError, setCreateModal, client, workspace, settingsSection, setSettingsSection, showToast, askConfirm,
     canvasBlocksForNode, openBlueprint,
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
@@ -2460,10 +2521,23 @@ export function App() {
       }
     };
 
+    // Non-Escape shortcuts run in capture phase so modifier hotkeys beat editors;
+    // Escape runs in bubble phase so nested sub-forms, popovers, inline inputs, and
+    // modal dirty-state guards consume Escape before outer overlays close.
+    const onKeyDownCapture = (e: KeyboardEvent) => {
+      if (e.key === "Escape") return;
+      onKeyDown(e);
+    };
+    const onKeyDownEscapeBubble = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      onKeyDown(e);
+    };
+
     window.addEventListener("storage", onStorageSync);
     window.addEventListener(DAILY_NOTES_CHANGE_EVENT, onDailyNotesChange);
     window.addEventListener(VIM_EX_EVENT, onVimEx);
-    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keydown", onKeyDownCapture, true);
+    window.addEventListener("keydown", onKeyDownEscapeBubble, false);
     window.addEventListener("mousedown", onMouseNavDown, true);
     window.addEventListener("mouseup", onMouseNav);
     window.addEventListener("trackr:mouse-nav", onNativeMouseNav);
@@ -2723,7 +2797,8 @@ export function App() {
       window.removeEventListener("storage", onStorageSync);
       window.removeEventListener(DAILY_NOTES_CHANGE_EVENT, onDailyNotesChange);
       window.removeEventListener(VIM_EX_EVENT, onVimEx);
-      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keydown", onKeyDownCapture, true);
+      window.removeEventListener("keydown", onKeyDownEscapeBubble, false);
       window.removeEventListener("mousedown", onMouseNavDown, true);
       window.removeEventListener("mouseup", onMouseNav);
       window.removeEventListener("trackr:mouse-nav", onNativeMouseNav);
@@ -2731,10 +2806,44 @@ export function App() {
     };
   });
 
+  function handleCreateLocalVaultFromEmpty() {
+    const existingNames = new Set(loadLocalDeviceVaults().map((v) => v.title.trim().toLowerCase()));
+    let title = "Personal";
+    let n = 2;
+    while (existingNames.has(title.toLowerCase())) {
+      title = `Personal ${n}`;
+      n += 1;
+    }
+    const created = createLocalDeviceVault(title);
+    showToast(`Created local vault "${created.title}"`);
+    void connectTo(created.url);
+  }
+
+  function handleOpenServerConnect() {
+    setAppSettingsSection("vaults");
+    setAppSettingsOpen(true);
+  }
+
+  function handleRetryConnection() {
+    const targetUrl =
+      activeUrl() ||
+      vaults()[0]?.url ||
+      (typeof window !== "undefined" ? serverOrigin(window.location.origin) : "");
+    if (targetUrl) {
+      void connectTo(targetUrl);
+    } else {
+      handleOpenServerConnect();
+    }
+  }
+
   const paneCtx: PaneContentCtx = {
     sharedEmptyTabProps, sharedSettingsProps, sharedPageProps,
     openNodeInNewTab, openGraphView, openVaultHealthView, closeSplitPane, connecting, connected,
-    createFirstPage, nodes, nodesById, nonTemplateNodes, allBlocks, nodeSettingsId,
+    createFirstPage,
+    onCreateLocalVault: handleCreateLocalVaultFromEmpty,
+    onOpenServerConnect: handleOpenServerConnect,
+    onRetryConnection: handleRetryConnection,
+    nodes, nodesById, nonTemplateNodes, allBlocks, nodeSettingsId,
     setNodeSettingsId, setSettingsSection,
     handleDeletePageNode, handleSwitchView, handleQuickPropChange, dueTodayNodes, splitTabId,
     activePane, setActivePane, setPeekState, openWikilink, openModelCollection,
@@ -2917,7 +3026,7 @@ export function App() {
     setSidebarRenameDraft, setExpanded, newChildPageOnScreen, stepTopLevelPage, toastMsg, toastCanUndo, undoStack,
     setToastMsg, setToastCanUndo, performUndo, confirmDialog, setConfirmDialog, askConfirm, appSettingsOpen,
     appSettingsSection, publishNodeId, setPublishNodeId, vaults, activeUrl, serverWorkspaces, setVimModeEnabled, setMirrorDir, setMirrorGitAuto,
-    savedSearches, saveSearch, connectTo,
+    savedSearches, saveSearch, removeSavedSearch, connectTo,
     addServer, removeServer,
     openAdminPortal: (origin: string, isAdmin: boolean) => {
       const m = activeUrl().match(/\/v\/([^/?#]+)/);
@@ -3276,6 +3385,7 @@ export function App() {
               vault={m().vault}
               isAdmin={m().isAdmin}
               initialTab={m().tab}
+              askConfirm={askConfirm}
               onClose={() => setAccountsModal(null)}
               onOpenVault={(vaultUrl) => void connectTo(vaultUrl)}
               onSignedOut={() => {
@@ -3303,6 +3413,9 @@ export function App() {
           breadcrumbs={breadcrumbs()}
           containerTab={containerTab()}
           saveStatus={effectiveSaveStatus()}
+          saveError={saveErrorDetail()}
+          onRetrySave={() => void handleRetrySave()}
+          onCopyPageContent={() => void handleCopyCurrentPageContent()}
           onRetryConnect={() => void reconnectNow(true)}
           canReopenClosedTab={canReopenClosedTab()}
           canGoBack={canGoBack() || breadcrumbs().length > 0}
@@ -3619,11 +3732,22 @@ export function App() {
               onSaveComments={(n, nextJson) => {
                 void handleQuickPropChange(n, PAGE_COMMENTS_PROP_KEY, nextJson);
               }}
-              onRenameProperty={async (edits, oldKey, newKey) => {
-                for (const ed of edits) {
-                  await handleQuickPropsChange(ed.node, ed.patch);
-                }
-                showToast(`Renamed property "${oldKey}" → "${newKey}" on ${edits.length} ${edits.length === 1 ? "page" : "pages"}`);
+              askConfirm={askConfirm}
+              onToast={showToast}
+              onRenameProperty={async (edits, oldKey, newKey, opts) => {
+                const label = `Rename property "${oldKey}" → "${newKey}" (${edits.length} ${edits.length === 1 ? "page" : "pages"})`;
+                await runHistoryGroup(label, async () => {
+                  for (const ed of edits) {
+                    await handleQuickPropsChange(ed.node, ed.patch);
+                  }
+                });
+                const skipped = opts?.skippedCount ?? 0;
+                const suffix = skipped > 0 ? ` (${skipped} colliding skipped)` : "";
+                showToast(
+                  `Renamed property "${oldKey}" → "${newKey}" on ${edits.length} ${edits.length === 1 ? "page" : "pages"}${suffix}`,
+                  true,
+                  4500,
+                );
               }}
               onOpenFullGraph={(n) => openGraphView(n?.id ?? null)}
               onLoadAiProviders={async () => {
@@ -3746,6 +3870,7 @@ export function App() {
           <Loading>
             <OfflineConflictModal
               conflict={toOfflineConflictInfo(conflict())}
+              askConfirm={askConfirm}
               onKeepOriginal={() => void resolveOfflineConflict(conflict(), "keep_server")}
               onUseCopy={() => void resolveOfflineConflict(conflict(), "use_local")}
               onMergeBoth={(_orig, _copy, mergedBody) =>

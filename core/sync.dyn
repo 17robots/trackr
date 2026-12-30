@@ -359,7 +359,7 @@ pub fn sync_watch_step(
   if db_changed {
     snap_seq: i64 = cur_seq
     fp_delta: u64 = 0
-    rep := try export_workspace_dir_opt(eng, nil, workspace_id, dir_path, &snap_seq, &fp_delta, false)
+    rep := try export_workspace_dir_opt_since(eng, nil, workspace_id, dir_path, &snap_seq, &fp_delta, false, last_seq.*)
     last_seq.* = snap_seq
     last_fp.* = cur_fp ^ fp_delta
     return .{ action: .Exported, report: rep }
@@ -417,7 +417,7 @@ pub fn sync_watch_step_gated(
   if db_changed {
     snap_seq: i64 = cur_seq
     fp_delta: u64 = 0
-    rep := try export_workspace_dir_opt(eng, gate, workspace_id, dir_path, &snap_seq, &fp_delta, false)
+    rep := try export_workspace_dir_opt_since(eng, gate, workspace_id, dir_path, &snap_seq, &fp_delta, false, last_seq.*)
     last_seq.* = snap_seq
     last_fp.* = cur_fp ^ fp_delta
     return .{ action: .Exported, report: rep }

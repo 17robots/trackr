@@ -32,7 +32,6 @@ import {
   extractOutlineHeadings,
   extractPageSections,
   PageOutline,
-  SectionJumpModal,
   type PageSectionItem,
 } from "./PageOutline";
 import { createDraftOwner, createPageBody } from "./PageBody";
@@ -59,6 +58,9 @@ const ConflictDiffModal = lazy(() => import("./modals/ConflictDiffModal"), {
 });
 const CanvasDiagramView = lazy(() => import("./CanvasDiagramView"), {
   export: "CanvasDiagramView",
+});
+const SectionJumpModal = lazy(() => import("./SectionJumpModal"), {
+  export: "SectionJumpModal",
 });
 
 export type OpenDisplayMode = "center" | "side" | "full";
@@ -110,7 +112,8 @@ export interface NodePageViewProps {
   onMoveToCollection?: (node: TrackrNode) => void;
   onSurfaceCollection?: (node: TrackrNode, mode: "here" | "root" | "private") => void;
   onQuickCreateInSourceCollection?: (sourceBlockId: number, title: string) => Promise<void>;
-  onToast?: (msg: string) => void;
+  onToast?: (msg: string, canUndo?: boolean, durationMs?: number) => void;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
   blobBaseUrl?: string;
   onUploadFile?: (file: File, nodeId: number) => Promise<Attachment | null>;
   /** Finishes an upload in a page this view no longer shows (or after it closed). */
@@ -263,6 +266,8 @@ export function NodePageView(props: NodePageViewProps) {
       props.onExpandDocBlock?.(blk ?? null);
     },
     get onDropNodesToHostPage() { return props.onDropNodesToHostPage; },
+    get askConfirm() { return props.askConfirm; },
+    get onToast() { return props.onToast; },
     onExitUp: () => {
       if (notesSlotIdx() <= 1 && titleInputEl) {
         setFocusedSlot(0);
@@ -1613,6 +1618,12 @@ export function NodePageView(props: NodePageViewProps) {
         onToggleDefaultTemplate={props.onToggleDefaultTemplate ? () => props.onToggleDefaultTemplate?.(props.node) : undefined}
         shareActions={props.shareActions}
         onDelete={() => void props.onDelete(props.node)}
+        headerControls={{
+          view: Boolean(props.onChangeView),
+          pin: Boolean(props.onTogglePin),
+          model: Boolean(props.onUpdateModels && (props.node.models.length > 0 || !isCanvasPageNode(props.node))),
+          unlock: isPageLocked(),
+        }}
         exportExtra={
           isCanvasPageNode(props.node)
             ? (close) => {
@@ -1808,6 +1819,8 @@ export function NodePageView(props: NodePageViewProps) {
         barRight={renderBarRight()}
         menu={renderMenu()}
         hideTitle={isTitleHidden()}
+        askConfirm={props.askConfirm}
+        onToast={props.onToast}
       />
     );
   }
@@ -1851,6 +1864,8 @@ export function NodePageView(props: NodePageViewProps) {
           props.onUpdateModels ? () => setModelPickerTick((t) => t + 1) : undefined
         }
         onVisibleModelFieldsChange={setPanelVisibleModelFields}
+        onToast={props.onToast}
+        askConfirm={props.askConfirm}
         paneActive={props.paneActive}
       />
     );
@@ -1906,6 +1921,7 @@ export function NodePageView(props: NodePageViewProps) {
           <Loading>
             <ConflictDiffModal
               conflict={info()}
+              askConfirm={props.askConfirm}
               onKeepOriginal={(_orig, copy) => {
                 void props.onDelete(copy);
                 if (info().role === "copy" && info().original) {
@@ -2129,11 +2145,13 @@ export function NodePageView(props: NodePageViewProps) {
       </Show>
 
       <Show when={sectionJumpOpen()}>
-        <SectionJumpModal
-          sections={pageSections()}
-          onJump={jumpToSection}
-          onClose={() => setSectionJumpOpen(false)}
-        />
+        <Loading fallback={null}>
+          <SectionJumpModal
+            sections={pageSections()}
+            onJump={jumpToSection}
+            onClose={() => setSectionJumpOpen(false)}
+          />
+        </Loading>
       </Show>
       {collectionSurface && isCollectionPage(props.node) ? <collectionSurface.Menu /> : null}
       <body.Overlays />

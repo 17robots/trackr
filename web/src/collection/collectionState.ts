@@ -21,9 +21,10 @@ import {
   boardGrouping,
   buildComputedFieldDoc,
   collectColumns,
+  compileCollectionFilterPlan,
   fieldValueOf,
   getCachedNodePropKeys,
-  matchesFilters,
+  matchesCompiledFilters,
   type ExtendedCollectionFieldSpec,
 } from "../collectionEngine";
 import { currentUser } from "../app/access";
@@ -81,7 +82,7 @@ export function createCollectionState(props: CollectionProps) {
   const refs: CollectionRefs = {};
 
   const [openMenu, setOpenMenu] = createSignal<
-    "views" | "newView" | "viewOptions" | "filter" | "sort" | "group" | "properties" | "limit" | "labels" | null
+    "views" | "newView" | "viewOptions" | "filter" | "sort" | "group" | "properties" | "limit" | "labels" | "more" | null
   >(null);
 
   const [collapsedGroups, setCollapsedGroups] = createSignal<Record<string, boolean>>({});
@@ -762,22 +763,19 @@ export function createCollectionState(props: CollectionProps) {
         const form = effectiveModelForm();
         const forms = props.formsByModel;
         const collectionNames = props.collectionNameByNodeId;
+        const previewPlan =
+          activeFilters.length > 0
+            ? compileCollectionFilterPlan(activeFilters, {
+                currentUsername: activeUsername,
+                hostPage,
+              })
+            : null;
         const preview: TrackrNode[] = [];
         for (let i = 0; i < props.nodes.length && preview.length < previewCap; i++) {
           const n = props.nodes[i];
           if (
-            activeFilters.length > 0 &&
-            !matchesFilters(
-              n,
-              activeFilters,
-              pool,
-              form,
-              forms,
-              undefined,
-              collectionNames,
-              activeUsername,
-              hostPage,
-            )
+            previewPlan &&
+            !matchesCompiledFilters(n, previewPlan, pool, form, forms, collectionNames)
           ) {
             continue;
           }
@@ -819,20 +817,17 @@ export function createCollectionState(props: CollectionProps) {
       const form = effectiveModelForm();
       const forms = props.formsByModel;
       const collectionNames = props.collectionNameByNodeId;
+      const filterPlan =
+        cur.filters.length > 0
+          ? compileCollectionFilterPlan(cur.filters, {
+              currentUsername: activeUsername,
+              hostPage,
+            })
+          : null;
       const filtered = props.nodes.filter((n) => {
         if (
-          cur.filters.length > 0 &&
-          !matchesFilters(
-            n,
-            cur.filters,
-            pool,
-            form,
-            forms,
-            undefined,
-            collectionNames,
-            activeUsername,
-            hostPage,
-          )
+          filterPlan &&
+          !matchesCompiledFilters(n, filterPlan, pool, form, forms, collectionNames)
         ) {
           return false;
         }

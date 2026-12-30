@@ -4,15 +4,15 @@ use "core/io"
 use orm "../deps/dyn_orm/orm"
 
 pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
-  const VaultSchemaStamp: i64 = 1827
+  const VaultSchemaStamp: i64 = 1829
   if db.dialect == .Sqlite {
     _ = try orm.exec_sql(db, "PRAGMA foreign_keys = ON")
     _ = try orm.exec_sql(db, "PRAGMA journal_mode = WAL")
     _ = try orm.exec_sql(db, "PRAGMA synchronous = NORMAL")
     _ = try orm.exec_sql(db, "PRAGMA busy_timeout = 5000")
-    // 32 MiB SQLite page cache to avoid thrashing on 10k+ node vaults;
+    // 8 MiB SQLite writer page cache (right-sized for single-vault RSS budget);
     // idle memory is still released periodically via PRAGMA shrink_memory.
-    _ = try orm.exec_sql(db, "PRAGMA cache_size = -32000")
+    _ = try orm.exec_sql(db, "PRAGMA cache_size = -8000")
     _ = try orm.exec_sql(db, "PRAGMA temp_store = MEMORY")
     _ = orm.exec_sql(db, "PRAGMA journal_size_limit = 67108864") catch {}
     // Keep mmap_size = 0 for cross-platform safety (avoids Windows/macOS/network-FS
@@ -263,6 +263,7 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     // Covering / ordering indexes eliminating TEMP B-TREE sorts on bootstrap, node lists, and blocks.
     _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_nodes_ws_id ON nodes(workspace_id, id)") catch {}
     _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_props_ws_node_key ON node_props(workspace_id, node_id, key)") catch {}
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_props_ws_key_val_nocase ON node_props(workspace_id, key, val_text COLLATE NOCASE, node_id)") catch {}
     // Drop exact duplicates of idx_props_ws_key_text / idx_props_ws_key_num from 001_init.sql.
     _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_node_props_ws_key_text") catch {}
     _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_node_props_ws_key_num") catch {}
@@ -291,7 +292,7 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     try ensure_prop_time_triggers(db)
     _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('block_templates')") catch {}
     _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('columns_blocks')") catch {}
-    _ = orm.exec_sql(db, "PRAGMA user_version = 1827") catch {}
+    _ = orm.exec_sql(db, "PRAGMA user_version = 1829") catch {}
     try orm.commit(&tx)
   }
 }

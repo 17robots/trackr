@@ -18,7 +18,12 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { IconChevronDown, IconChevronRight, IconHash, IconSearch, IconX } from "./Icons";
 import { slugifyHeading } from "./MarkdownView";
 import { LocalGraphCanvas } from "./PageExtrasModals";
-import { resolveEffectiveNodeBody, resolveNodeBodyState, useNodeBody } from "./nodeBodyStore";
+import {
+  getNodeBodyStoreVersion,
+  resolveEffectiveNodeBody,
+  resolveNodeBodyState,
+  useNodeBody,
+} from "./nodeBodyStore";
 import { useActiveHeadingSlug } from "./pageScrollStore";
 import { useTheme } from "./theme";
 import {
@@ -189,6 +194,266 @@ function buildWordMatchRegex(term: string): RegExp {
   return new RegExp(`${pre}${esc}${post}`, "i");
 }
 
+const WIKILINK_EXTRACT_RE = /!?\[\[([^\]|#\n]+)(?:#[^\]|\n]+)?(?:\|[^\]\n]+)?\]\]/g;
+const INLINE_TAG_RE = /(?:^|(?<=\s))#([A-Za-z][A-Za-z0-9_/-]*)/g;
+
+function isInspectorWordCode(c: number): boolean {
+  return (
+    (c >= 97 && c <= 122) || // a-z
+    (c >= 65 && c <= 90) || // A-Z
+    (c >= 48 && c <= 57) || // 0-9
+    c === 95 // _
+  );
+}
+
+function extractInspectorWordTokens(text: string, minLen = 2): string[] {
+  const len = text.length;
+  const set = new Set<string>();
+  let i = 0;
+  while (i < len) {
+    while (i < len && !isInspectorWordCode(text.charCodeAt(i))) i += 1;
+    const start = i;
+    let hasUpper = false;
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (!isInspectorWordCode(c)) break;
+      if (c >= 65 && c <= 90) hasUpper = true;
+      i += 1;
+    }
+    if (i - start >= minLen) {
+      const raw = text.slice(start, i);
+      set.add(hasUpper ? raw.toLowerCase() : raw);
+    }
+  }
+  return Array.from(set);
+}
+
+function intersectSortedNums(a: readonly number[], b: readonly number[]): number[] {
+  const out: number[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < a.length && j < b.length) {
+    const av = a[i];
+    const bv = b[j];
+    if (av === bv) {
+      out.push(av);
+      i += 1;
+      j += 1;
+    } else if (av < bv) {
+      i += 1;
+    } else {
+      j += 1;
+    }
+  }
+  return out;
+}
+
+// --- Per-node & per-vault WeakMap caches for inspector backlinks, mentions, and tags ---
+
+const nodeBacklinkTargetsCache = new WeakMap<
+  TrackrNode,
+  { body: string; props: TrackrNode["props"]; targets: string[] }
+>();
+const vaultBacklinkIndexCache = new WeakMap<
+  TrackrNode[],
+  { bodyRev: number; byTarget: Map<string, number[]> }
+>();
+
+function getNodeWikilinkTargets(node: TrackrNode, body: string): string[] {
+  const hit = nodeBacklinkTargetsCache.get(node);
+  if (hit && hit.body === body && hit.props === node.props) return hit.targets;
+
+  const set = new Set<string>();
+  if (body.includes("[[")) {
+    WIKILINK_EXTRACT_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = WIKILINK_EXTRACT_RE.exec(body)) !== null) {
+      const target = m[1].split("^")[0].trim().toLowerCase();
+      if (target) set.add(target);
+    }
+  }
+  if (node.props) {
+    for (const [k, v] of Object.entries(node.props)) {
+      if (k.startsWith("_") || typeof v !== "string" || !v.includes("[[")) continue;
+      WIKILINK_EXTRACT_RE.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = WIKILINK_EXTRACT_RE.exec(v)) !== null) {
+        const target = m[1].split("^")[0].trim().toLowerCase();
+        if (target) set.add(target);
+      }
+    }
+  }
+  const targets = Array.from(set);
+  nodeBacklinkTargetsCache.set(node, { body, props: node.props, targets });
+  return targets;
+}
+
+function getVaultBacklinkIndex(allNodes: TrackrNode[]): Map<string, number[]> {
+  const bodyRev = getNodeBodyStoreVersion();
+  const cached = vaultBacklinkIndexCache.get(allNodes);
+  if (cached && cached.bodyRev === bodyRev) return cached.byTarget;
+
+  const byTarget = new Map<string, number[]>();
+  for (let i = 0; i < allNodes.length; i += 1) {
+    const n = allNodes[i];
+    if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
+    const body = resolveEffectiveNodeBody(n);
+    const targets = getNodeWikilinkTargets(n, body);
+    for (let t = 0; t < targets.length; t += 1) {
+      const key = targets[t];
+      let list = byTarget.get(key);
+      if (!list) {
+        list = [];
+        byTarget.set(key, list);
+      }
+      list.push(i);
+    }
+  }
+  vaultBacklinkIndexCache.set(allNodes, { bodyRev, byTarget });
+  return byTarget;
+}
+
+const nodeIncomingTokensCache = new WeakMap<TrackrNode, { body: string; tokens: string[] }>();
+const vaultIncomingPostingsCache = new WeakMap<
+  TrackrNode[],
+  { bodyRev: number; postings: Map<string, number[]> }
+>();
+
+function getNodeIncomingTokens(node: TrackrNode, body: string): string[] {
+  const hit = nodeIncomingTokensCache.get(node);
+  if (hit && hit.body === body) return hit.tokens;
+  const tokens = extractInspectorWordTokens(body, 2);
+  nodeIncomingTokensCache.set(node, { body, tokens });
+  return tokens;
+}
+
+function getVaultIncomingPostings(allNodes: TrackrNode[]): Map<string, number[]> {
+  const bodyRev = getNodeBodyStoreVersion();
+  const cached = vaultIncomingPostingsCache.get(allNodes);
+  if (cached && cached.bodyRev === bodyRev) return cached.postings;
+
+  const postings = new Map<string, number[]>();
+  for (let i = 0; i < allNodes.length; i += 1) {
+    const n = allNodes[i];
+    if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
+    const body = resolveEffectiveNodeBody(n);
+    if (!body) continue;
+    const tokens = getNodeIncomingTokens(n, body);
+    for (let t = 0; t < tokens.length; t += 1) {
+      const tok = tokens[t];
+      let list = postings.get(tok);
+      if (!list) {
+        list = [];
+        postings.set(tok, list);
+      }
+      list.push(i);
+    }
+  }
+  vaultIncomingPostingsCache.set(allNodes, { bodyRev, postings });
+  return postings;
+}
+
+interface OutgoingNodeEntry {
+  nodeIdx: number;
+  node: TrackrNode;
+  candidates: Array<{ raw: string; lower: string; re: RegExp | null }>;
+}
+
+interface VaultOutgoingMentionIndex {
+  entries: OutgoingNodeEntry[];
+  byFirstWord: Map<string, number[]>;
+  nonWordEntryIndices: number[];
+}
+
+const vaultOutgoingMentionIndexCache = new WeakMap<TrackrNode[], VaultOutgoingMentionIndex>();
+
+function getVaultOutgoingMentionIndex(allNodes: TrackrNode[]): VaultOutgoingMentionIndex {
+  const cached = vaultOutgoingMentionIndexCache.get(allNodes);
+  if (cached) return cached;
+
+  const entries: OutgoingNodeEntry[] = [];
+  const byFirstWord = new Map<string, number[]>();
+  const nonWordEntryIndices: number[] = [];
+
+  for (let i = 0; i < allNodes.length; i += 1) {
+    const other = allNodes[i];
+    if (isTrashedNode(other) || isTemplateNode(other) || isBackingList(other)) continue;
+    const rawCands = [other.title, ...parseNodeAliases(other)]
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 3);
+    if (rawCands.length === 0) continue;
+
+    const entryIdx = entries.length;
+    const candidates = rawCands.map((raw) => ({
+      raw,
+      lower: raw.toLowerCase(),
+      re: null as RegExp | null,
+    }));
+    entries.push({ nodeIdx: i, node: other, candidates });
+
+    const seenWords = new Set<string>();
+    let addedNonWord = false;
+    for (let c = 0; c < candidates.length; c += 1) {
+      const lower = candidates[c].lower;
+      let wordEnd = 0;
+      while (wordEnd < lower.length && isInspectorWordCode(lower.charCodeAt(wordEnd))) {
+        wordEnd += 1;
+      }
+      if (wordEnd >= 1) {
+        const firstWord = lower.slice(0, wordEnd);
+        if (!seenWords.has(firstWord)) {
+          seenWords.add(firstWord);
+          let list = byFirstWord.get(firstWord);
+          if (!list) {
+            list = [];
+            byFirstWord.set(firstWord, list);
+          }
+          list.push(entryIdx);
+        }
+      } else if (!addedNonWord) {
+        addedNonWord = true;
+        nonWordEntryIndices.push(entryIdx);
+      }
+    }
+  }
+
+  const built: VaultOutgoingMentionIndex = { entries, byFirstWord, nonWordEntryIndices };
+  vaultOutgoingMentionIndexCache.set(allNodes, built);
+  return built;
+}
+
+const nodeTagsCache = new WeakMap<
+  TrackrNode,
+  { body: string; props: TrackrNode["props"]; tags: string[] }
+>();
+const vaultTagTreeCache = new WeakMap<TrackrNode[], { bodyRev: number; tree: NestedTagNode[] }>();
+
+function getNodeExtractedTags(node: TrackrNode, body: string): string[] {
+  const hit = nodeTagsCache.get(node);
+  if (hit && hit.body === body && hit.props === node.props) return hit.tags;
+
+  const tags: string[] = [];
+  if (body.includes("#")) {
+    const stripped = body.replace(/```[\s\S]*?```/g, " ").replace(/`[^`\n]+`/g, " ");
+    INLINE_TAG_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = INLINE_TAG_RE.exec(stripped)) !== null) {
+      tags.push(m[1]);
+    }
+  }
+  const rawProp = node.props?.tags ?? node.props?.Tags;
+  if (typeof rawProp === "string" && rawProp.trim()) {
+    for (const tok of rawProp.split(/[,\s]+/)) {
+      const cleaned = tok.replace(/^#+/, "").trim();
+      if (cleaned && /^[A-Za-z][A-Za-z0-9_/-]*$/.test(cleaned)) {
+        tags.push(cleaned);
+      }
+    }
+  }
+  nodeTagsCache.set(node, { body, props: node.props, tags });
+  return tags;
+}
+
 /** Finds all notes linking to `currentNode` (matching title, aliases, or numeric ID) with context snippets per occurrence. */
 export function collectLinkedMentionGroups(
   currentNode: TrackrNode,
@@ -201,19 +466,31 @@ export function collectLinkedMentionGroups(
   );
   if (names.size === 0) return [];
 
-  const groups: LinkedMentionGroup[] = [];
-  const re = /!?\[\[([^\]|#\n]+)(?:#[^\]|\n]+)?(?:\|[^\]\n]+)?\]\]/g;
+  const byTarget = getVaultBacklinkIndex(allNodes);
+  const matchedIndexSet = new Set<number>();
+  for (const name of names) {
+    const list = byTarget.get(name);
+    if (!list) continue;
+    for (let i = 0; i < list.length; i += 1) {
+      matchedIndexSet.add(list[i]);
+    }
+  }
+  if (matchedIndexSet.size === 0) return [];
 
-  for (const n of allNodes) {
+  const sortedIndices = Array.from(matchedIndexSet).sort((a, b) => a - b);
+  const groups: LinkedMentionGroup[] = [];
+
+  for (let idx = 0; idx < sortedIndices.length; idx += 1) {
+    const n = allNodes[sortedIndices[idx]];
     if (n.id === currentNode.id || isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) {
       continue;
     }
     const snippets: string[] = [];
     const body = resolveEffectiveNodeBody(n);
     if (body.includes("[[")) {
-      re.lastIndex = 0;
+      WIKILINK_EXTRACT_RE.lastIndex = 0;
       let m: RegExpExecArray | null;
-      while ((m = re.exec(body)) !== null) {
+      while ((m = WIKILINK_EXTRACT_RE.exec(body)) !== null) {
         const target = m[1].split("^")[0].trim().toLowerCase();
         if (names.has(target)) {
           if (snippets.length < 6) {
@@ -226,9 +503,9 @@ export function collectLinkedMentionGroups(
       for (const [k, v] of Object.entries(n.props)) {
         if (k.startsWith("_") || typeof v !== "string") continue;
         if (v.includes("[[")) {
-          re.lastIndex = 0;
+          WIKILINK_EXTRACT_RE.lastIndex = 0;
           let m: RegExpExecArray | null;
-          while ((m = re.exec(v)) !== null) {
+          while ((m = WIKILINK_EXTRACT_RE.exec(v)) !== null) {
             const target = m[1].split("^")[0].trim().toLowerCase();
             if (names.has(target)) {
               if (snippets.length < 6) {
@@ -259,17 +536,59 @@ export function collectIncomingUnlinkedMentions(
   const candidatePairs = candidates.map((c) => ({
     needleLower: c.toLowerCase(),
     re: buildWordMatchRegex(c),
+    tokens: extractInspectorWordTokens(c, 2),
   }));
 
+  let candidateIndices: number[] | null = null;
+  if (candidatePairs.every((p) => p.tokens.length > 0)) {
+    const postings = getVaultIncomingPostings(allNodes);
+    const perCandIndices: number[][] = [];
+    for (let c = 0; c < candidatePairs.length; c += 1) {
+      const toks = candidatePairs[c].tokens;
+      const lists: number[][] = [];
+      let missing = false;
+      for (let t = 0; t < toks.length; t += 1) {
+        const list = postings.get(toks[t]);
+        if (!list || list.length === 0) {
+          missing = true;
+          break;
+        }
+        lists.push(list);
+      }
+      if (missing) continue;
+      if (lists.length === 1) {
+        perCandIndices.push(lists[0]);
+      } else {
+        lists.sort((a, b) => a.length - b.length);
+        let acc = lists[0];
+        for (let k = 1; k < lists.length && acc.length > 0; k += 1) {
+          acc = intersectSortedNums(acc, lists[k]);
+        }
+        if (acc.length > 0) perCandIndices.push(acc);
+      }
+    }
+    if (perCandIndices.length === 0) return [];
+    if (perCandIndices.length === 1) {
+      candidateIndices = perCandIndices[0];
+    } else {
+      const merged = new Set<number>();
+      for (let i = 0; i < perCandIndices.length; i += 1) {
+        const arr = perCandIndices[i];
+        for (let j = 0; j < arr.length; j += 1) merged.add(arr[j]);
+      }
+      candidateIndices = Array.from(merged).sort((a, b) => a - b);
+    }
+  }
+
   const out: IncomingUnlinkedMention[] = [];
-  for (const n of allNodes) {
+  const scanCount = candidateIndices !== null ? candidateIndices.length : allNodes.length;
+  for (let i = 0; i < scanCount; i += 1) {
+    const n = candidateIndices !== null ? allNodes[candidateIndices[i]] : allNodes[i];
     if (n.id === currentNode.id || isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) {
       continue;
     }
     const body = resolveEffectiveNodeBody(n);
     if (!body) continue;
-    // Fast lowercase substring pre-filter skips >99% of notes before running
-    // maskNonProseRanges()'s 6 global regex passes.
     const bodyLower = body.toLowerCase();
     let matchedCandidates: Array<{ needleLower: string; re: RegExp }> | null = null;
     for (const pair of candidatePairs) {
@@ -308,26 +627,31 @@ export function collectOutgoingUnlinkedMentions(
   if (!body) return [];
   const masked = maskNonProseRanges(body);
   const maskedLower = masked.toLowerCase();
+
+  const index = getVaultOutgoingMentionIndex(allNodes);
+  const bodyWords = extractInspectorWordTokens(masked, 1);
+  const hitEntryIndices = new Set<number>(index.nonWordEntryIndices);
+  for (let w = 0; w < bodyWords.length; w += 1) {
+    const list = index.byFirstWord.get(bodyWords[w]);
+    if (!list) continue;
+    for (let j = 0; j < list.length; j += 1) {
+      hitEntryIndices.add(list[j]);
+    }
+  }
+  if (hitEntryIndices.size === 0) return [];
+
+  const sortedEntryIndices = Array.from(hitEntryIndices).sort((a, b) => a - b);
   const out: OutgoingUnlinkedMention[] = [];
 
-  for (const other of allNodes) {
-    if (
-      other.id === currentNode.id ||
-      alreadyLinkedIds.has(other.id) ||
-      isTrashedNode(other) ||
-      isTemplateNode(other) ||
-      isBackingList(other)
-    ) {
-      continue;
-    }
-    const candidates = [other.title, ...parseNodeAliases(other)]
-      .map((s) => s.trim())
-      .filter((s) => s.length >= 3);
-    for (const cand of candidates) {
-      // Fast lowercase substring check before regex
-      if (!maskedLower.includes(cand.toLowerCase())) continue;
-      const re = buildWordMatchRegex(cand);
-      const m = re.exec(masked);
+  for (let idx = 0; idx < sortedEntryIndices.length; idx += 1) {
+    const entry = index.entries[sortedEntryIndices[idx]];
+    const other = entry.node;
+    if (other.id === currentNode.id || alreadyLinkedIds.has(other.id)) continue;
+    for (let c = 0; c < entry.candidates.length; c += 1) {
+      const cand = entry.candidates[c];
+      if (!maskedLower.includes(cand.lower)) continue;
+      if (cand.re === null) cand.re = buildWordMatchRegex(cand.raw);
+      const m = cand.re.exec(masked);
       if (m && m.index >= 0) {
         const matchedText = body.slice(m.index, m.index + m[0].length);
         out.push({
@@ -345,6 +669,10 @@ export function collectOutgoingUnlinkedMentions(
 
 /** Extracts nested `#parent/child` tags across all active notes and builds a collapsible tag tree with note counts. */
 export function buildNestedTagTree(allNodes: TrackrNode[]): NestedTagNode[] {
+  const bodyRev = getNodeBodyStoreVersion();
+  const cachedTree = vaultTagTreeCache.get(allNodes);
+  if (cachedTree && cachedTree.bodyRev === bodyRev) return cachedTree.tree;
+
   interface MutableNode {
     name: string;
     fullPath: string;
@@ -354,7 +682,6 @@ export function buildNestedTagTree(allNodes: TrackrNode[]): NestedTagNode[] {
   }
 
   const root = new Map<string, MutableNode>();
-  const inlineTagRe = /(?:^|(?<=\s))#([A-Za-z][A-Za-z0-9_/-]*)/g;
 
   const recordTag = (nodeId: number, rawTag: string) => {
     const clean = rawTag.replace(/^#+/, "").replace(/\/+$/, "").trim();
@@ -387,25 +714,13 @@ export function buildNestedTagTree(allNodes: TrackrNode[]): NestedTagNode[] {
     }
   };
 
-  for (const n of allNodes) {
+  for (let i = 0; i < allNodes.length; i += 1) {
+    const n = allNodes[i];
     if (isTrashedNode(n) || isTemplateNode(n) || isBackingList(n)) continue;
     const body = resolveEffectiveNodeBody(n);
-    if (body.includes("#")) {
-      const stripped = body.replace(/```[\s\S]*?```/g, " ").replace(/`[^`\n]+`/g, " ");
-      inlineTagRe.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = inlineTagRe.exec(stripped)) !== null) {
-        recordTag(n.id, m[1]);
-      }
-    }
-    const rawProp = n.props?.tags ?? n.props?.Tags;
-    if (typeof rawProp === "string" && rawProp.trim()) {
-      for (const tok of rawProp.split(/[,\s]+/)) {
-        const cleaned = tok.replace(/^#+/, "").trim();
-        if (cleaned && /^[A-Za-z][A-Za-z0-9_/-]*$/.test(cleaned)) {
-          recordTag(n.id, cleaned);
-        }
-      }
+    const tags = getNodeExtractedTags(n, body);
+    for (let t = 0; t < tags.length; t += 1) {
+      recordTag(n.id, tags[t]);
     }
   }
 
@@ -420,7 +735,9 @@ export function buildNestedTagTree(allNodes: TrackrNode[]): NestedTagNode[] {
       }))
       .sort((a, b) => b.totalCount - a.totalCount || a.name.localeCompare(b.name));
 
-  return freeze(root);
+  const tree = freeze(root);
+  vaultTagTreeCache.set(allNodes, { bodyRev, tree });
+  return tree;
 }
 
 export interface RightInspectorDrawerProps {
@@ -507,6 +824,7 @@ export const RightInspectorDrawer = memo(function RightInspectorDrawer({
   drawerWidthRef.current = drawerWidth;
 
   const [activeTab, setActiveTab] = useState<MobileRightTab>("outline");
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
 
@@ -548,6 +866,7 @@ export const RightInspectorDrawer = memo(function RightInspectorDrawer({
     setAiBusy(false);
     setCommentDraft("");
     setOutlineFilter("");
+    setMoreMenuOpen(false);
     setTagFilter("");
   }, [scopeKey, currentNode?.workspace_id]);
 
@@ -910,65 +1229,156 @@ export const RightInspectorDrawer = memo(function RightInspectorDrawer({
           },
         ]}
       >
-        {/* Header & Horizontally Scrollable Tab Strip */}
-        <View style={[styles.header, { borderBottomColor: theme.border }]}>
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={{ flex: 1 }}
-            contentContainerStyle={styles.tabRow}
-          >
-            {(
-              [
-                { id: "outline", label: "Outline" },
-                { id: "backlinks", label: isLinksTab ? `Links (${linkedMentions.length})` : "Links" },
-                { id: "tags", label: "Tags" },
-                { id: "graph", label: "Graph" },
-                ...(onAskVault ? [{ id: "ai" as MobileRightTab, label: "✦ AI" }] : []),
-                { id: "comments", label: `Notes (${openComments.length})` },
-                { id: "props", label: "Props" },
-              ] as Array<{ id: MobileRightTab; label: string }>
-            ).map((t) => {
-              const active = activeTab === t.id || (t.id === "backlinks" && activeTab === "links");
-              return (
+        {/* Header: 4 Core Tabs (Outline, Links, Comments, AI) + More switcher */}
+        {(() => {
+          const primaryTabs: Array<{ id: MobileRightTab; label: string }> = [
+            { id: "outline", label: "Outline" },
+            { id: "backlinks", label: isLinksTab ? `Links (${linkedMentions.length})` : "Links" },
+            {
+              id: "comments",
+              label: openComments.length > 0 ? `Comments (${openComments.length})` : "Comments",
+            },
+            ...(onAskVault ? [{ id: "ai" as MobileRightTab, label: "✦ AI" }] : []),
+          ];
+          const secondaryTabs: Array<{ id: MobileRightTab; label: string }> = [
+            { id: "tags", label: "Tags" },
+            { id: "graph", label: "Graph" },
+            { id: "props", label: "Props" },
+          ];
+          const activeSecondary = secondaryTabs.find((st) => st.id === activeTab) ?? null;
+          return (
+            <>
+              <View style={[styles.header, { borderBottomColor: theme.border }]}>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={{ flex: 1 }}
+                  contentContainerStyle={styles.tabRow}
+                >
+                  {primaryTabs.map((t) => {
+                    const active =
+                      activeTab === t.id || (t.id === "backlinks" && activeTab === "links");
+                    return (
+                      <Pressable
+                        key={t.id}
+                        accessibilityRole="tab"
+                        accessibilityLabel={t.label}
+                        accessibilityState={{ selected: active }}
+                        hitSlop={4}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setMoreMenuOpen(false);
+                          setActiveTab(t.id);
+                        }}
+                        style={[
+                          styles.tabBtn,
+                          active && { backgroundColor: theme.accentBg },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.tabTxt,
+                            { color: active ? theme.accent : theme.textMuted },
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {t.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      activeSecondary
+                        ? `More inspector tabs (${activeSecondary.label} selected)`
+                        : "More inspector tabs"
+                    }
+                    accessibilityState={{ expanded: moreMenuOpen, selected: Boolean(activeSecondary) }}
+                    hitSlop={4}
+                    onPress={() => {
+                      void Haptics.selectionAsync();
+                      setMoreMenuOpen((open) => !open);
+                    }}
+                    style={[
+                      styles.tabBtn,
+                      styles.moreTabBtn,
+                      (activeSecondary || moreMenuOpen) && { backgroundColor: theme.accentBg },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.tabTxt,
+                        { color: activeSecondary || moreMenuOpen ? theme.accent : theme.textMuted },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {activeSecondary ? activeSecondary.label : "More"}
+                    </Text>
+                    <IconChevronDown
+                      size={11}
+                      color={activeSecondary || moreMenuOpen ? theme.accent : theme.textMuted}
+                    />
+                  </Pressable>
+                </ScrollView>
                 <Pressable
-                  key={t.id}
-                  accessibilityRole="tab"
-                  accessibilityLabel={t.label}
-                  accessibilityState={{ selected: active }}
-                  hitSlop={4}
+                  accessibilityRole="button"
+                  accessibilityLabel="Close inspector drawer"
                   onPress={() => {
-                    void Haptics.selectionAsync();
-                    setActiveTab(t.id);
+                    setMoreMenuOpen(false);
+                    onClose();
                   }}
+                  style={styles.closeBtn}
+                  hitSlop={8}
+                >
+                  <IconX size={16} color={theme.textMuted} />
+                </Pressable>
+              </View>
+
+              {moreMenuOpen && (
+                <View
                   style={[
-                    styles.tabBtn,
-                    active && { backgroundColor: theme.accentBg },
+                    styles.moreSwitcherBar,
+                    { backgroundColor: theme.bg, borderBottomColor: theme.border },
                   ]}
                 >
-                  <Text
-                    style={[
-                      styles.tabTxt,
-                      { color: active ? theme.accent : theme.textMuted },
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {t.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </ScrollView>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Close inspector drawer"
-            onPress={onClose}
-            style={styles.closeBtn}
-            hitSlop={8}
-          >
-            <IconX size={16} color={theme.textMuted} />
-          </Pressable>
-        </View>
+                  {secondaryTabs.map((st) => {
+                    const active = activeTab === st.id;
+                    return (
+                      <Pressable
+                        key={st.id}
+                        accessibilityRole="tab"
+                        accessibilityLabel={st.label}
+                        accessibilityState={{ selected: active }}
+                        onPress={() => {
+                          void Haptics.selectionAsync();
+                          setActiveTab(st.id);
+                          setMoreMenuOpen(false);
+                        }}
+                        style={[
+                          styles.moreSwitcherPill,
+                          {
+                            borderColor: active ? theme.accentBorder : theme.border,
+                            backgroundColor: active ? theme.accentBg : theme.bgInput,
+                          },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.tabTxt,
+                            { color: active ? theme.accent : theme.textSoft },
+                          ]}
+                        >
+                          {st.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              )}
+            </>
+          );
+        })()}
 
         <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent}>
           {activeTab === "outline" && (
@@ -2150,17 +2560,45 @@ const styles = StyleSheet.create({
     paddingRight: 4,
   },
   tabBtn: {
+    minHeight: 32,
     paddingVertical: 6,
     paddingHorizontal: 9,
-    borderRadius: 6,
+    borderRadius: 7,
     alignItems: "center",
+    justifyContent: "center",
+  },
+  moreTabBtn: {
+    flexDirection: "row",
+    gap: 3,
+  },
+  moreSwitcherBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  moreSwitcherPill: {
+    flex: 1,
+    minHeight: 34,
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
   },
   tabTxt: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
   },
   closeBtn: {
-    padding: 6,
+    width: 36,
+    height: 36,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
   },
   body: {
     flex: 1,

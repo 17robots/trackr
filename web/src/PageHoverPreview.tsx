@@ -1,3 +1,4 @@
+import "./styles/04-hover-preview.css";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show, type Accessor } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { buildBreadcrumb, isInternalPropKey, type TrackrNode } from "./api";

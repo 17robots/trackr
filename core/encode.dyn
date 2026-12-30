@@ -113,6 +113,58 @@ pub fn write_node_head(w: *json.Writer, n: Node) {
   write_node_head_opts(w, n, true)
 }
 
+// One node with its models and props using a linear two-pointer cursor over
+// sorted workspace-wide rows (O(N + M + P)), automatically falling back to
+// binary search if a caller passes nodes out of ascending id order.
+pub fn write_node_preloaded_cursor(
+  w: *json.Writer,
+  n: Node,
+  all_models: []const NodeModelRow,
+  all_props: []const NodeProp,
+  mi_cursor: *usize,
+  pi_cursor: *usize,
+  include_body: bool,
+) {
+  json.object_begin(w)
+  write_node_head_opts(w, n, include_body)
+
+  json.key(w, "models")
+  json.array_begin(w)
+  mi := mi_cursor.*
+  if mi > 0 && (mi >= all_models.len || all_models[mi].node_id > n.id) {
+    mi = lower_bound_models(all_models, n.id)
+  } else {
+    for mi < all_models.len && all_models[mi].node_id < n.id {
+      mi += 1
+    }
+  }
+  for mi < all_models.len && all_models[mi].node_id == n.id {
+    json.text(w, all_models[mi].name)
+    mi += 1
+  }
+  mi_cursor.* = mi
+  json.array_end(w)
+
+  json.key(w, "props")
+  json.object_begin(w)
+  pi := pi_cursor.*
+  if pi > 0 && (pi >= all_props.len || all_props[pi].node_id > n.id) {
+    pi = lower_bound_props(all_props, n.id)
+  } else {
+    for pi < all_props.len && all_props[pi].node_id < n.id {
+      pi += 1
+    }
+  }
+  for pi < all_props.len && all_props[pi].node_id == n.id {
+    write_prop_entry(w, all_props[pi])
+    pi += 1
+  }
+  pi_cursor.* = pi
+  json.object_end(w)
+
+  json.object_end(w)
+}
+
 // One node with its models and props, found by binary search in the
 // workspace-wide rows (sorted by node_id).
 pub fn write_node_preloaded_opts(

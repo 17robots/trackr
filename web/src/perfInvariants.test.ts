@@ -744,3 +744,115 @@ describe("Normalized IndexedDB incremental diffing (relayLocalStore & vaultSnaps
     expect(diff.deleteBlockIds).toEqual([2]);
   });
 });
+
+describe("Core 10WH Frontend Perf Invariants (TF-1, TF-2, TF-3)", () => {
+  test("TF-1: compileFilterPlan matches rowHolds/matchesFilters and uses exact civil-day math", async () => {
+    const { compileFilterPlan, daysFromCivil, evalCompiledPlan, factsMatch, fixedClock } =
+      await import("./filterEval");
+    const { compileCollectionFilterPlan, matchesCompiledFilters, matchesFilters } = await import(
+      "./collectionEngine"
+    );
+
+    // Pure integer civil-day math matches Date.UTC across leap years and pre-1970 dates
+    for (const [y, m, d] of [
+      [1969, 12, 31],
+      [1970, 1, 1],
+      [1900, 3, 1],
+      [2000, 2, 29],
+      [2024, 2, 29],
+      [2026, 12, 30],
+      [2100, 3, 1],
+    ] as const) {
+      expect(daysFromCivil(y, m, d)).toBe(Math.floor(Date.UTC(y, m - 1, d) / 86400000));
+    }
+
+    const clock = fixedClock(Date.UTC(2026, 4, 15, 12, 0, 0) / 1000, 0);
+    const filters = [
+      { field: "status", op: "is_any_of" as const, value: "todo, in_progress" },
+      { field: "owner", op: "is" as const, value: "{{user}}" },
+      { field: "due", op: "before" as const, value: "today + 7 days" },
+      { field: "due", op: "after" as const, value: "2026-05-01" },
+    ];
+    const plan = compileCollectionFilterPlan(filters, { clock, currentUsername: "alice", hostPage: null });
+    expect(plan.plan.needsRecurrence).toBe(false);
+
+    const sampleNodes = [
+      mkNode(1, "Match", { props: { status: "todo", owner: "alice", due: "2026-05-18" } }),
+      mkNode(2, "Wrong owner", { props: { status: "todo", owner: "bob", due: "2026-05-18" } }),
+      mkNode(3, "Too late", { props: { status: "in_progress", owner: "alice", due: "2026-05-30" } }),
+      mkNode(4, "Done", { props: { status: "done", owner: "alice", due: "2026-05-16" } }),
+    ];
+    for (const n of sampleNodes) {
+      const a = matchesCompiledFilters(n, plan, sampleNodes);
+      const b = matchesFilters(n, filters, sampleNodes, undefined, undefined, clock, undefined, "alice", null);
+      expect(a).toBe(b);
+    }
+    expect(matchesCompiledFilters(sampleNodes[0], plan, sampleNodes)).toBe(true);
+    expect(matchesCompiledFilters(sampleNodes[1], plan, sampleNodes)).toBe(false);
+
+    const sharedPlan = compileFilterPlan(
+      [{ field: "due", op: "is_today", value: "" }],
+      { clock },
+    );
+    expect(sharedPlan.needsRecurrence).toBe(true);
+    const fact = {
+      id: 1,
+      title: "Recurring",
+      updated_at: "2026-05-15T00:00:00Z",
+      props: { due: "2026-05-08", recurrence: "weekly" },
+    };
+    expect(evalCompiledPlan(sharedPlan, fact)).toBe(
+      factsMatch(fact, [{ field: "due", op: "is_today", value: "" }], clock),
+    );
+    expect(evalCompiledPlan(sharedPlan, fact)).toBe(true);
+  });
+
+  test("TF-2: searchEngine lazy posting index (>1k nodes) preserves substring, infix, phrase, regex, and case-sensitive recall", async () => {
+    const { searchWorkspaceMatches } = await import("./searchEngine");
+    const vault: TrackrNode[] = [];
+    for (let i = 1; i <= 1150; i++) {
+      vault.push(
+        mkNode(i, `Doc ${i}`, {
+          body_md:
+            i === 777
+              ? "Architecture uses HyperspaceEngine with exact \"quantum flux\" routing and 日本語 notes."
+              : i === 888
+                ? "Lowercase hyperspaceengine mention here."
+                : `Routine filler content for entry ${i}.`,
+        }),
+      );
+    }
+
+    // Infix substring inside compound word (0 recall loss)
+    expect(searchWorkspaceMatches(vault, "spaceeng").map((h) => h.node.id).sort((a, b) => a - b)).toEqual([777, 888]);
+    // Case-sensitive exact match
+    expect(searchWorkspaceMatches(vault, "HyperspaceEngine", { caseSensitive: true }).map((h) => h.node.id)).toEqual([777]);
+    // Quoted phrase
+    expect(searchWorkspaceMatches(vault, '"quantum flux"').map((h) => h.node.id)).toEqual([777]);
+    // Non-ASCII fallback
+    expect(searchWorkspaceMatches(vault, "日本語").map((h) => h.node.id)).toEqual([777]);
+    // Regex fallback
+    expect(searchWorkspaceMatches(vault, "/quantum\\s+flux/i").map((h) => h.node.id)).toEqual([777]);
+    // Zero-hit fast path
+    expect(searchWorkspaceMatches(vault, "zzzznotpresent")).toEqual([]);
+  });
+
+  test("TF-3: findUnlinkedMentions posting index matches multi-word titles, aliases, short-token fallback, and respects exclusions", async () => {
+    const { findUnlinkedMentions } = await import("./vaultGraph");
+    const target = mkNode(1, "Quantum Drive", { props: { aliases: "QDrive" } });
+    const shortTokenTarget = mkNode(2, "A B");
+    const notes: TrackrNode[] = [
+      target,
+      shortTokenTarget,
+      mkNode(3, "Already Linked", { body_md: "See [[Quantum Drive]] and `Quantum Drive`." }),
+      mkNode(4, "Plain Mention", { body_md: "We tested the Quantum Drive yesterday." }),
+      mkNode(5, "Alias Mention", { body_md: "Upgrade QDrive firmware soon." }),
+      mkNode(6, "Short Token Mention", { body_md: "Compare A B options carefully." }),
+    ];
+
+    const hits = findUnlinkedMentions(target, notes, 10);
+    expect(hits.map((h) => h.node.id)).toEqual([4, 5]);
+    const shortHits = findUnlinkedMentions(shortTokenTarget, notes, 10);
+    expect(shortHits.map((h) => h.node.id)).toEqual([6]);
+  });
+});

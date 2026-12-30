@@ -213,3 +213,240 @@ fn test_semantic_vec_blob_parity_deferred_patch_and_dirty_flush() {
     testing.expect(leg_hits.len >= 1 && leg_hits[0].node.id == n.id, "legacy vec_hex-only row still scores accurately")
   }
 }
+
+fn abs_f64(x: f64) f64 {
+  if x < 0.0 { return -x }
+  return x
+}
+
+fn test_embedding_matrix_cache_lazy_hit_parity_invalidation_and_eviction() {
+  region r(label: "test.emb_matrix_cache", limit: 64 * 1024 * 1024) {
+    invalidate_embedding_cache(0, 0)
+
+    path := "/tmp/trackr_sem_cache_test.trackr"
+    fs.remove(path) catch {}
+    fs.remove(strings.format("{}-wal", path)) catch {}
+    fs.remove(strings.format("{}-shm", path)) catch {}
+    defer {
+      invalidate_embedding_cache(0, 0)
+      fs.remove(path) catch {}
+      fs.remove(strings.format("{}-wal", path)) catch {}
+      fs.remove(strings.format("{}-shm", path)) catch {}
+    }
+
+    eng := open_sqlite(path) catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer close_engine(eng)
+    reader := open_sqlite_readonly(path, eng.boot_nonce) catch {
+      testing.expect(false, "open_sqlite_readonly failed")
+      return
+    }
+    defer close_engine(reader)
+
+    ws := ensure_workspace(eng, "cachews", "Cache Workspace") catch .{}
+    n1 := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Distributed Consensus Raft",
+      body_md: "Leader election, log replication, quorum commits, and snapshot compaction.",
+    }) catch .{}
+    n2 := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "OAuth Authentication Flow",
+      body_md: "PKCE token exchange, JWT rotation, and credential validation pipeline.",
+    }) catch .{}
+    n3 := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Kubernetes Rolling Deployments",
+      body_md: "Container orchestration, readiness probes, and autoscaling playbooks.",
+    }) catch .{}
+
+    // 1. Lazy load ONLY: opening DB and creating nodes MUST NOT populate cache.
+    testing.expect(!embedding_cache_has(eng.boot_nonce, ws.id), "cache stays empty before first semantic/hybrid search")
+    // FTS-only search must also NOT populate the embedding matrix cache.
+    _ = hybrid_search_nodes(reader, ws.id, "Kubernetes", 10, "fts") catch {}
+    testing.expect(!embedding_cache_has(eng.boot_nonce, ws.id), "fts mode does not populate embedding cache")
+
+    // 2. First semantic search lazily populates cache; subsequent semantic + hybrid searches hit cache.
+    s0 := embedding_cache_stats()
+    sem1 := hybrid_search_nodes(reader, ws.id, "raft quorum leader replication", 10, "semantic") catch []
+    s1 := embedding_cache_stats()
+    testing.expect(embedding_cache_has(eng.boot_nonce, ws.id), "first semantic search lazily populates cache")
+    testing.expect_equal(s1.misses, s0.misses + 1, "first search records 1 cache miss")
+    testing.expect_equal(s1.hits, s0.hits, "first search has 0 cache hits")
+
+    sem2 := hybrid_search_nodes(reader, ws.id, "raft quorum leader replication", 10, "semantic") catch []
+    hyb2 := hybrid_search_nodes(reader, ws.id, "kubernetes container deployment", 10, "hybrid") catch []
+    s2 := embedding_cache_stats()
+    testing.expect_equal(s2.misses, s1.misses, "subsequent searches do not miss cache")
+    testing.expect_equal(s2.hits, s1.hits + 2, "both semantic and hybrid searches hit packed matrix cache")
+
+    // 3. Exact scoring & ranking parity against uncached SQL scan on semantic AND hybrid modes.
+    sem_uncached := hybrid_search_nodes_uncached(reader, ws.id, "raft quorum leader replication", 10, "semantic") catch []
+    testing.expect_equal(sem2.len, sem_uncached.len, "semantic hit count matches uncached SQL scan")
+    for i in 0..sem2.len {
+      testing.expect_equal(sem2[i].node.id, sem_uncached[i].node.id, "semantic rank ID parity")
+      testing.expect(abs_f64(sem2[i].semantic_score - sem_uncached[i].semantic_score) < 1e-12, "semantic score exact parity")
+      testing.expect(abs_f64(sem2[i].score - sem_uncached[i].score) < 1e-12, "semantic fused score exact parity")
+    }
+    hyb_uncached := hybrid_search_nodes_uncached(reader, ws.id, "kubernetes container deployment", 10, "hybrid") catch []
+    testing.expect_equal(hyb2.len, hyb_uncached.len, "hybrid hit count matches uncached SQL scan")
+    for i in 0..hyb2.len {
+      testing.expect_equal(hyb2[i].node.id, hyb_uncached[i].node.id, "hybrid rank ID parity")
+      testing.expect_equal(hyb2[i].fts_rank, hyb_uncached[i].fts_rank, "hybrid fts_rank exact parity")
+      testing.expect(abs_f64(hyb2[i].semantic_score - hyb_uncached[i].semantic_score) < 1e-12, "hybrid semantic_score exact parity")
+      testing.expect(abs_f64(hyb2[i].score - hyb_uncached[i].score) < 1e-12, "hybrid RRF score exact parity")
+    }
+    _ = sem1
+
+    // 4. Invalidation on upsert_node_embedding.
+    upsert_node_embedding(eng, ws.id, n1.id, "Quantum Cryogenics", "Superconducting qubits and dilution refrigerators") catch {}
+    testing.expect(!embedding_cache_has(eng.boot_nonce, ws.id), "upsert_node_embedding invalidates cache")
+    q_hits := hybrid_search_nodes(reader, ws.id, "superconducting qubits cryogenics", 10, "semantic") catch []
+    testing.expect(q_hits.len >= 1 && q_hits[0].node.id == n1.id, "reader sees updated embedding after upsert")
+    testing.expect(embedding_cache_has(eng.boot_nonce, ws.id), "cache repopulated on reader search")
+
+    // 5. Invalidation on trash_items (set_trash_props) and restore_trash (clear_trash_props).
+    step := trash_items(eng, ws.id, [n2.id], [], "test") catch .{}
+    testing.expect(!embedding_cache_has(eng.boot_nonce, ws.id), "trash_items invalidates cache")
+    after_trash := hybrid_search_nodes(reader, ws.id, "oauth pkce jwt credentials", 10, "semantic") catch []
+    for h in after_trash {
+      testing.expect(h.node.id != n2.id, "trashed node absent from semantic search")
+    }
+    testing.expect(embedding_cache_has(eng.boot_nonce, ws.id), "cache repopulated after trash search")
+
+    _ = restore_trash(eng, ws.id, step.stamp, 0, "test") catch {}
+    testing.expect(!embedding_cache_has(eng.boot_nonce, ws.id), "restore_trash invalidates cache")
+    after_restore := hybrid_search_nodes(reader, ws.id, "oauth pkce jwt credentials", 10, "semantic") catch []
+    testing.expect(after_restore.len >= 1 && after_restore[0].node.id == n2.id, "restored node immediately searchable on readonly reader")
+
+    // Flush dirty restored embedding and verify cache invalidates & repopulates cleanly.
+    gate: sq.Gate
+    _ = flush_dirty_embeddings(eng, &gate)
+    testing.expect(!embedding_cache_has(eng.boot_nonce, ws.id), "flush_dirty_embeddings invalidates cache")
+    _ = hybrid_search_nodes(reader, ws.id, "oauth pkce jwt credentials", 10, "semantic") catch {}
+    testing.expect(embedding_cache_has(eng.boot_nonce, ws.id), "cache repopulated after dirty flush")
+
+    // 6. Invalidation on patch_node + reindex + batch_delete_nodes.
+    _ = patch_node(eng, .{
+      update: .{
+        workspace_id: ws.id,
+        id: n3.id,
+        title: orm.some<str>("Vulkan Raytracing Shaders"),
+        body_md: orm.some<str>("BVH acceleration structures, SPIR-V pipelines, and path tracing."),
+      },
+    }) catch {}
+    testing.expect(!embedding_cache_has(eng.boot_nonce, ws.id), "patch_node invalidates cache")
+    reidx := reindex_workspace_embeddings(eng, ws.id) catch -1
+    testing.expect(reidx >= 1, "reindex updated patched node")
+    testing.expect(!embedding_cache_has(eng.boot_nonce, ws.id), "reindex invalidates cache")
+    vk_hits := hybrid_search_nodes(reader, ws.id, "vulkan bvh spir-v raytracing", 10, "semantic") catch []
+    testing.expect(vk_hits.len >= 1 && vk_hits[0].node.id == n3.id, "patched + reindexed node ranks #1")
+    testing.expect(embedding_cache_has(eng.boot_nonce, ws.id), "cache warm before delete")
+
+    _ = batch_delete_nodes(eng, ws.id, [n3.id], "test") catch {}
+    testing.expect(!embedding_cache_has(eng.boot_nonce, ws.id), "batch_delete_nodes invalidates cache")
+    after_del := hybrid_search_nodes(reader, ws.id, "vulkan bvh spir-v raytracing", 10, "semantic") catch []
+    for h in after_del {
+      testing.expect(h.node.id != n3.id, "deleted node excluded after cache invalidation")
+    }
+
+    // 7. LRU cap across > MaxCachedEmbeddingWorkspaces workspaces & idle TTL eviction.
+    ws_ids: [10]i64
+    ws_ids[0] = ws.id
+    for k in 1..10 {
+      wk := ensure_workspace(eng, strings.format("lru-ws-{}", k), strings.format("LRU {}", k)) catch .{}
+      ws_ids[k] = wk.id
+      _ = create_node(eng, .{
+        workspace_id: wk.id,
+        title: strings.format("Telemetry Metric {}", k),
+        body_md: "Prometheus histogram buckets and OpenTelemetry distributed spans.",
+      }) catch {}
+    }
+    for k in 0..10 {
+      _ = hybrid_search_nodes(reader, ws_ids[k], "prometheus opentelemetry spans", 5, "semantic") catch {}
+    }
+    st_lru := embedding_cache_stats()
+    testing.expect(st_lru.entries <= MaxCachedEmbeddingWorkspaces, "cache occupancy bounded by MaxCachedEmbeddingWorkspaces")
+    testing.expect(!embedding_cache_has(eng.boot_nonce, ws_ids[0]), "oldest LRU workspace evicted")
+    testing.expect(!embedding_cache_has(eng.boot_nonce, ws_ids[1]), "second-oldest LRU workspace evicted")
+    testing.expect(embedding_cache_has(eng.boot_nonce, ws_ids[9]), "most recently searched workspace remains cached")
+
+    // 8. delete_workspace invalidates the deleted workspace's slot.
+    delete_workspace(eng, ws_ids[9]) catch {
+      testing.expect(false, "delete_workspace failed")
+      return
+    }
+    testing.expect(!embedding_cache_has(eng.boot_nonce, ws_ids[9]), "delete_workspace evicted deleted workspace slot")
+
+    // 9. Idle TTL eviction drops all remaining cached workspaces cleanly.
+    evicted := evict_idle_embedding_caches(0)
+    testing.expect(evicted > 0, "evict_idle_embedding_caches evicted cached workspaces")
+    st_after_evict := embedding_cache_stats()
+    testing.expect_equal(st_after_evict.entries, 0, "cache entries == 0 after idle eviction")
+    testing.expect_equal(st_after_evict.total_nodes, 0, "cache total_nodes == 0 after idle eviction")
+  }
+}
+
+fn test_restore_unembedded_not_starved_by_higher_id_trashed_nodes() {
+  region r(label: "test.sem_restore_starve", limit: 32 * 1024 * 1024) {
+    invalidate_embedding_cache(0, 0)
+    path := "/tmp/trackr_sem_restore_starve_test.trackr"
+    fs.remove(path) catch {}
+    fs.remove(strings.format("{}-wal", path)) catch {}
+    fs.remove(strings.format("{}-shm", path)) catch {}
+    defer {
+      invalidate_embedding_cache(0, 0)
+      fs.remove(path) catch {}
+      fs.remove(strings.format("{}-wal", path)) catch {}
+      fs.remove(strings.format("{}-shm", path)) catch {}
+    }
+
+    eng := open_sqlite(path) catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer close_engine(eng)
+    reader := open_sqlite_readonly(path, eng.boot_nonce) catch {
+      testing.expect(false, "open_sqlite_readonly failed")
+      return
+    }
+    defer close_engine(reader)
+    ws := ensure_workspace(eng, "restore-starve", "Restore Starve") catch .{}
+
+    // Create baseline live node + target node, then trash target so its embedding row is deleted.
+    _ = create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Baseline Anchor",
+      body_md: "General architecture overview and release notes.",
+    }) catch {}
+    target := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Quasar Restore Target",
+      body_md: "quasarw6r5k0zxq orbital telemetry recovery specification.",
+    }) catch .{}
+    _ = set_trash_props(eng, ws.id, target.id, "2026-12-30T10:00:00Z", "test") catch {}
+
+    // Create and trash 10 HIGHER-ID nodes so 10 unembedded trashed rows sit above target.id.
+    for i in 0..10 {
+      hi := create_node(eng, .{
+        workspace_id: ws.id,
+        title: strings.format("Higher Trashed Noise {}", i),
+        body_md: "Unrelated scratchpad note destined for trash.",
+      }) catch .{}
+      if hi.id > 0 {
+        _ = set_trash_props(eng, ws.id, hi.id, "2026-12-30T10:01:00Z", "test") catch {}
+      }
+    }
+
+    // Restore target (deferred embedding, no background flush yet) and query immediately on readonly reader.
+    _ = clear_trash_props(eng, ws.id, target.id, "test") catch {}
+    hits1 := hybrid_search_nodes(reader, ws.id, "quasarw6r5k0zxq", 10, "semantic") catch []
+    testing.expect(hits1.len >= 1 && hits1[0].node.id == target.id, "restored node found immediately despite 10 higher-ID trashed nodes (1st query)")
+
+    // Repeat on warm cached matrix slot: has_unembedded must NOT have been falsely cached as false.
+    hits2 := hybrid_search_nodes(reader, ws.id, "quasarw6r5k0zxq", 10, "semantic") catch []
+    testing.expect(hits2.len >= 1 && hits2[0].node.id == target.id, "restored node still found on warm cached matrix slot (2nd query)")
+  }
+}

@@ -43,6 +43,7 @@ import {
   IconArrowLeft,
   IconCanvas,
   IconCheck,
+  IconChevronDown,
   IconChevronRight,
   IconDatabase,
   IconEdit,
@@ -50,6 +51,7 @@ import {
   IconGlobe,
   IconLayers,
   IconLock,
+  IconMoreHorizontal,
   IconMove,
   IconPlay,
   IconPlus,
@@ -115,6 +117,9 @@ export type PageSettingsTab =
   | "connections"
   | "reports"
   | "permissions";
+
+type PageSettingsSection = PageSettingsTab | "more";
+type PrimaryMobileTabId = "general" | "publish" | "permissions" | "automations" | "more";
 
 export function getConnectionBadgeStatus(c: Pick<ConnectionInfo, "status" | "has_token" | "auth_kind">): {
   kind: "error" | "connected" | "needs_signin";
@@ -285,16 +290,29 @@ export function PageSettingsModal({
   }, [isVaultOwner, server.mode, server.vaults, server.activeVault]);
   const canManageOwnerSettings = effectiveIsVaultOwner && !isViewer;
 
-  const [section, setSection] = useState<PageSettingsTab>(
+  const [section, setSection] = useState<PageSettingsSection>(
     initialTab === "connections" ? "automations" : initialTab,
   );
+  const [autoAdvancedOpen, setAutoAdvancedOpen] = useState(initialTab === "connections");
   const tabScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const bodyScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const tabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
   const tabBarWidthRef = useRef(0);
 
-  const centerTab = useCallback((tabId: PageSettingsTab, animated = true) => {
-    const layout = tabLayoutsRef.current[tabId];
+  const primaryTabFor = (sec: PageSettingsSection): PrimaryMobileTabId => {
+    if (sec === "models" || sec === "reports" || sec === "import" || sec === "more") return "more";
+    if (sec === "connections") return "automations";
+    return sec;
+  };
+
+  const centerTab = useCallback((tabId: PageSettingsSection, animated = true) => {
+    const primary =
+      tabId === "models" || tabId === "reports" || tabId === "import" || tabId === "more"
+        ? "more"
+        : tabId === "connections"
+          ? "automations"
+          : tabId;
+    const layout = tabLayoutsRef.current[primary];
     if (layout && tabBarWidthRef.current > 0) {
       const targetX = Math.max(0, layout.x - (tabBarWidthRef.current - layout.width) / 2);
       tabScrollRef.current?.scrollTo({ x: targetX, animated });
@@ -302,7 +320,7 @@ export function PageSettingsModal({
   }, []);
 
   const selectSection = useCallback(
-    (next: PageSettingsTab) => {
+    (next: PageSettingsSection) => {
       void Haptics.selectionAsync();
       setSection(next);
       bodyScrollRef.current?.scrollTo({ y: 0, animated: false });
@@ -465,6 +483,7 @@ export function PageSettingsModal({
       setBulkTargetColId("__root__");
       setBulkStatus("");
       setAutoSubTab(initialTab === "connections" ? "connections" : "list");
+      setAutoAdvancedOpen(initialTab === "connections");
       setConnFormOpen(false);
       setActiveConnectionStudioName(null);
       setIntegrationsHubOpen(false);
@@ -1044,20 +1063,19 @@ export function PageSettingsModal({
       ? (directPolicy.row.enabled ? 1 : 0) + (directPolicy.automation.enabled ? 1 : 0)
       : 0;
 
-  const TABS: Array<{
-    id: PageSettingsTab;
+  const PRIMARY_TABS: Array<{
+    id: PrimaryMobileTabId;
     label: string;
     Icon: React.ComponentType<{ size?: number; color?: string }>;
     count?: number;
   }> = [
     { id: "general", label: "General", Icon: IconSliders },
-    { id: "publish", label: "Publish", Icon: IconGlobe },
-    { id: "models", label: "Models", Icon: IconLayers, count: models.length },
-    { id: "import", label: "Import", Icon: IconUpload },
-    { id: "automations", label: "Automations", Icon: IconZap, count: pageAutomations.length },
-    { id: "reports", label: "Reports", Icon: IconFileText, count: pageReports.length },
+    { id: "publish", label: "Sharing", Icon: IconGlobe },
     { id: "permissions", label: "Permissions", Icon: IconLock, count: permCount },
+    { id: "automations", label: "Automations", Icon: IconZap, count: pageAutomations.length },
+    { id: "more", label: "More", Icon: IconMoreHorizontal, count: models.length + pageReports.length },
   ];
+  const activePrimaryTab = primaryTabFor(section);
 
   const handleRename = async () => {
     if (isViewer) return;
@@ -1239,7 +1257,7 @@ export function PageSettingsModal({
           </View>
         </View>
 
-        {/* Horizontal Tab Strip matching Desktop PageSettingsView */}
+        {/* Streamlined Mobile Primary Tab Strip */}
         <View style={[styles.tabsWrap, { borderBottomColor: theme.border }]}>
           <ScrollView
             ref={tabScrollRef}
@@ -1251,17 +1269,19 @@ export function PageSettingsModal({
             }}
             contentContainerStyle={styles.tabsRow}
           >
-            {TABS.map(({ id, label, Icon, count }) => {
-              const active = section === id;
+            {PRIMARY_TABS.map(({ id, label, Icon, count }) => {
+              const active = activePrimaryTab === id;
               return (
                 <Pressable
                   key={id}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: active }}
                   onLayout={(e) => {
                     tabLayoutsRef.current[id] = {
                       x: e.nativeEvent.layout.x,
                       width: e.nativeEvent.layout.width,
                     };
-                    if (id === section) centerTab(id, false);
+                    if (id === activePrimaryTab) centerTab(section, false);
                   }}
                   style={[
                     styles.tabBtn,
@@ -1303,6 +1323,128 @@ export function PageSettingsModal({
           contentContainerStyle={styles.bodyScroll}
           keyboardShouldPersistTaps="handled"
         >
+          {/* ================= MORE / DESKTOP STUDIOS ================= */}
+          {section === "more" && (
+            <View style={styles.stack}>
+              <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
+                <View style={styles.rowBetween}>
+                  <Text style={[styles.cardTitle, { color: theme.text }]}>
+                    Desktop / Advanced Studios
+                  </Text>
+                  <View style={[styles.badge, { backgroundColor: theme.warnBg, borderColor: theme.warn }]}>
+                    <Text style={[styles.badgeTxt, { color: theme.warn }]}>Desktop recommended</Text>
+                  </View>
+                </View>
+                <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                  These advanced builders have many fields and are easiest on a desktop screen, but you can still inspect and tweak them here on mobile.
+                </Text>
+
+                {(
+                  [
+                    {
+                      id: "models" as const,
+                      title: "Models & Field Schemas",
+                      desc: "Define reusable page types, field validation, and computed columns.",
+                      count: models.length,
+                      Icon: IconLayers,
+                      onPress: () => selectSection("models"),
+                    },
+                    {
+                      id: "reports" as const,
+                      title: "Reports Studio",
+                      desc: "Build multi-block PDF, spreadsheet, and Markdown reports from vault data.",
+                      count: pageReports.length,
+                      Icon: IconFileText,
+                      onPress: () => selectSection("reports"),
+                    },
+                    {
+                      id: "import" as const,
+                      title: "Bulk Table Import",
+                      desc: "Paste spreadsheet rows (CSV) or JSON tables to create many pages at once.",
+                      count: undefined,
+                      Icon: IconUpload,
+                      onPress: () => selectSection("import"),
+                    },
+                    {
+                      id: "connections" as const,
+                      title: "Connections, Triggers & Secrets",
+                      desc: "Manage external app sign-ins, webhooks, inputs, outputs, and API secrets.",
+                      count: connections.length + secrets.length,
+                      Icon: IconZap,
+                      onPress: () => {
+                        setAutoAdvancedOpen(true);
+                        setAutoSubTab("connections");
+                        setActiveConnectionStudioName(null);
+                        setIntegrationsHubOpen(false);
+                        selectSection("automations");
+                      },
+                    },
+                  ]
+                ).map((item) => {
+                  const ItemIcon = item.Icon;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      accessibilityRole="button"
+                      accessibilityLabel={item.title}
+                      onPress={item.onPress}
+                      style={[styles.listRow, { borderTopColor: theme.rowSep }]}
+                    >
+                      <View style={{ flex: 1, gap: 4 }}>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                          <ItemIcon size={15} color={theme.accent} />
+                          <Text style={[styles.rowLabel, { color: theme.text, fontWeight: "600" }]}>
+                            {item.title}
+                          </Text>
+                          {item.count !== undefined && item.count > 0 ? (
+                            <View style={[styles.tabBadge, { backgroundColor: theme.pillBg }]}>
+                              <Text style={[styles.tabBadgeTxt, { color: theme.textMuted }]}>
+                                {item.count}
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        <Text style={[styles.hintTxt, { color: theme.textMuted }]}>{item.desc}</Text>
+                      </View>
+                      <IconChevronRight size={16} color={theme.textMuted} />
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+
+          {(section === "models" || section === "reports" || section === "import") && (
+            <View
+              style={[
+                styles.card,
+                {
+                  backgroundColor: theme.bgElevated,
+                  borderColor: theme.border,
+                  paddingVertical: 10,
+                  marginBottom: 12,
+                },
+              ]}
+            >
+              <View style={styles.rowBetween}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Back to Desktop and Advanced Studios"
+                  onPress={() => selectSection("more")}
+                  style={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+                >
+                  <IconArrowLeft size={14} color={theme.accent} />
+                  <Text style={{ fontSize: 13, fontWeight: "600", color: theme.accent }}>
+                    All Desktop Studios
+                  </Text>
+                </Pressable>
+                <View style={[styles.badge, { backgroundColor: theme.warnBg, borderColor: theme.warn }]}>
+                  <Text style={[styles.badgeTxt, { color: theme.warn }]}>Desktop recommended</Text>
+                </View>
+              </View>
+            </View>
+          )}
+
           {/* ================= 1. GENERAL ================= */}
           {section === "general" && (
             <View style={styles.stack}>
@@ -1637,9 +1779,9 @@ export function PageSettingsModal({
           {section === "import" && (
             <View style={styles.stack}>
               <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border }]}>
-                <Text style={[styles.cardTitle, { color: theme.text }]}>Quick CSV / JSON Import</Text>
+                <Text style={[styles.cardTitle, { color: theme.text }]}>Bulk Table Import (CSV / JSON)</Text>
                 <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
-                  Paste a JSON array or CSV with a header row to import rows into {page.title || "this page"}.
+                  Paste spreadsheet rows (CSV) or a JSON list with column headers to import into {page.title || "this page"}.
                 </Text>
 
                 {localCollections.length > 0 && (
@@ -1787,20 +1929,12 @@ export function PageSettingsModal({
           {/* ================= 4. AUTOMATIONS ================= */}
           {section === "automations" && (
             <View style={styles.stack}>
-              {/* Sub-tab bar: Automations | Recipes | Inputs | Outputs | Connections | Secrets */}
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={[styles.rowGap, { marginBottom: 4 }]}
-              >
+              {/* Core mobile-friendly Automations switcher */}
+              <View style={[styles.rowGap, { marginBottom: 2 }]}>
                 {(
                   [
                     { id: "list", label: `Automations (${pageAutomations.length})` },
-                    { id: "recipes", label: `Recipes (${MOBILE_AUTOMATION_RECIPES.length})` },
-                    { id: "inputs", label: `Inputs (${connectionInputs.length})` },
-                    { id: "outputs", label: `Outputs (${connectionOutputs.length})` },
-                    { id: "connections", label: `Connections (${connections.length})` },
-                    { id: "secrets", label: `Secrets (${secrets.length})` },
+                    { id: "recipes", label: `Starter Recipes (${MOBILE_AUTOMATION_RECIPES.length})` },
                   ] as const
                 ).map((t) => {
                   const active = autoSubTab === t.id;
@@ -1817,12 +1951,6 @@ export function PageSettingsModal({
                       onPress={() => {
                         void Haptics.selectionAsync();
                         setAutoSubTab(t.id);
-                        if (t.id === "inputs") setStudioInput({ def: null, open: false });
-                        if (t.id === "outputs") setStudioOutput({ def: null, open: false });
-                        if (t.id === "connections") {
-                          setActiveConnectionStudioName(null);
-                          setIntegrationsHubOpen(false);
-                        }
                       }}
                     >
                       <Text
@@ -1836,7 +1964,96 @@ export function PageSettingsModal({
                     </Pressable>
                   );
                 })}
-              </ScrollView>
+              </View>
+
+              {/* Desktop / Advanced Automation Tools collapsible disclosure */}
+              <View
+                style={[
+                  styles.card,
+                  {
+                    backgroundColor: theme.bgCard,
+                    borderColor: theme.border,
+                    paddingVertical: 10,
+                    paddingHorizontal: 12,
+                    gap: 8,
+                  },
+                ]}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: autoAdvancedOpen }}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    setAutoAdvancedOpen((prev) => !prev);
+                  }}
+                  style={styles.rowBetween}
+                >
+                  <View style={{ flex: 1, gap: 2 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <Text style={{ fontSize: 13, fontWeight: "700", color: theme.text }}>
+                        Desktop / Advanced Automation Tools
+                      </Text>
+                      <View style={[styles.badge, { backgroundColor: theme.warnBg, borderColor: theme.warn }]}>
+                        <Text style={[styles.badgeTxt, { color: theme.warn }]}>Desktop recommended</Text>
+                      </View>
+                    </View>
+                    <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
+                      External app connections, event inputs, action outputs, and API secrets.
+                    </Text>
+                  </View>
+                  {autoAdvancedOpen ? (
+                    <IconChevronDown size={15} color={theme.textMuted} />
+                  ) : (
+                    <IconChevronRight size={15} color={theme.textMuted} />
+                  )}
+                </Pressable>
+
+                {autoAdvancedOpen && (
+                  <View style={[styles.rowGap, { paddingTop: 4 }]}>
+                    {(
+                      [
+                        { id: "connections", label: `Connections (${connections.length})` },
+                        { id: "inputs", label: `Inputs (${connectionInputs.length})` },
+                        { id: "outputs", label: `Outputs (${connectionOutputs.length})` },
+                        { id: "secrets", label: `Secrets (${secrets.length})` },
+                      ] as const
+                    ).map((t) => {
+                      const active = autoSubTab === t.id;
+                      return (
+                        <Pressable
+                          key={t.id}
+                          style={[
+                            styles.outlineBtn,
+                            {
+                              borderColor: active ? theme.accentBorder : theme.border,
+                              backgroundColor: active ? theme.accentBg : theme.bgInput,
+                            },
+                          ]}
+                          onPress={() => {
+                            void Haptics.selectionAsync();
+                            setAutoSubTab(t.id);
+                            if (t.id === "inputs") setStudioInput({ def: null, open: false });
+                            if (t.id === "outputs") setStudioOutput({ def: null, open: false });
+                            if (t.id === "connections") {
+                              setActiveConnectionStudioName(null);
+                              setIntegrationsHubOpen(false);
+                            }
+                          }}
+                        >
+                          <Text
+                            style={[
+                              styles.outlineBtnTxt,
+                              { color: active ? theme.accent : theme.textSoft },
+                            ]}
+                          >
+                            {t.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                )}
+              </View>
 
               {autoSubTab === "recipes" ? (
                 <View style={styles.stack}>
@@ -2365,7 +2582,7 @@ export function PageSettingsModal({
                 <View style={styles.stack}>
                   <View style={styles.rowBetween}>
                     <Text style={[styles.hintTxt, { color: theme.textMuted, flex: 1 }]}>
-                      Home-server OAuth2 &amp; Bearer connections auto-refresh tokens for Outlook, Google, GitHub, and custom APIs.
+                      External app connections automatically refresh sign-in tokens for Outlook, Google, GitHub, and custom APIs.
                     </Text>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                       <Pressable
@@ -2551,9 +2768,9 @@ export function PageSettingsModal({
                               ]}
                             >
                               {ak === "oauth2"
-                                ? "OAuth2"
+                                ? "Sign in (OAuth)"
                                 : ak === "bearer"
-                                  ? "Bearer / PAT"
+                                  ? "Access Token"
                                   : ak === "api_key"
                                     ? "API Key"
                                     : "No Auth (Local AI)"}
@@ -2570,7 +2787,7 @@ export function PageSettingsModal({
                             ]}
                           >
                             <Text style={[styles.hintTxt, { color: theme.textMuted }]}>
-                              OAuth Callback URL (register in your provider app):
+                              Redirect URL (add this in your app settings):
                             </Text>
                             <Pressable
                               onPress={async () => {
@@ -2620,7 +2837,7 @@ export function PageSettingsModal({
                             ]}
                             value={connClientId}
                             onChangeText={setConnClientId}
-                            placeholder="OAuth Client ID"
+                            placeholder="App Client ID"
                             placeholderTextColor={theme.textDim}
                             autoCapitalize="none"
                             keyboardAppearance={theme.mode}
@@ -2632,7 +2849,7 @@ export function PageSettingsModal({
                             ]}
                             value={connClientSecret}
                             onChangeText={setConnClientSecret}
-                            placeholder="OAuth Client Secret (optional for PKCE)"
+                            placeholder="App Secret (optional — leave blank for public apps)"
                             placeholderTextColor={theme.textDim}
                             secureTextEntry
                             autoCapitalize="none"

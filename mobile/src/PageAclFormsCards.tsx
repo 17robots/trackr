@@ -3,6 +3,7 @@ import * as Haptics from "expo-haptics";
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   Share,
   StyleSheet,
@@ -25,6 +26,13 @@ interface AclRule {
   role: AclRole;
   updated_at: string;
 }
+
+const ACL_ROLE_LABELS: Record<AclRole, string> = {
+  view: "Can view",
+  edit: "Can edit",
+  owner: "Owner",
+  none: "No access",
+};
 
 export function MobilePageAclCard({
   server,
@@ -64,24 +72,46 @@ export function MobilePageAclCard({
 
   const isRestricted = rules.some((r) => r.username === "*" && r.role === "none");
 
-  const toggleRestrict = async () => {
+  const executeToggleRestrict = async () => {
     if (!canManage || busy) return;
     setBusy(true);
     try {
       if (isRestricted) {
         const res = await trackrApi.deletePageAclRule(server, wsId, page.id, "*");
         setRules(res.rules ?? []);
-        onNotify?.("Subtree read restriction removed");
+        onNotify?.("Access restriction removed");
       } else {
         const res = await trackrApi.setPageAclRule(server, wsId, page.id, "*", "none");
         setRules(res.rules ?? []);
-        onNotify?.("Subtree restricted to explicit users & owners");
+        onNotify?.("Limited to listed people & owners");
       }
     } catch (e) {
-      onNotify?.(e instanceof Error ? e.message : "Failed to update ACL");
+      onNotify?.(e instanceof Error ? e.message : "Failed to update page access");
     } finally {
       setBusy(false);
     }
+  };
+
+  const toggleRestrict = () => {
+    if (!canManage || busy) return;
+    if (isRestricted) {
+      Alert.alert(
+        "Remove Subtree Restriction?",
+        "Allow workspace members to read this page and its sub-pages using default permissions?",
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Remove Restriction",
+            style: "destructive",
+            onPress: () => {
+              void executeToggleRestrict();
+            },
+          },
+        ],
+      );
+      return;
+    }
+    void executeToggleRestrict();
   };
 
   const addRule = async () => {
@@ -100,18 +130,39 @@ export function MobilePageAclCard({
     }
   };
 
-  const removeRule = async (u: string) => {
+  const executeRemoveRule = async (u: string) => {
     if (!canManage || busy) return;
     setBusy(true);
     try {
       const res = await trackrApi.deletePageAclRule(server, wsId, page.id, u);
       setRules(res.rules ?? []);
-      onNotify?.(`Removed ACL rule for ${u === "*" ? "everyone" : `@${u}`}`);
+      onNotify?.(`Removed access rule for ${u === "*" ? "everyone" : `@${u}`}`);
     } catch (e) {
-      onNotify?.(e instanceof Error ? e.message : "Failed to remove ACL rule");
+      onNotify?.(e instanceof Error ? e.message : "Failed to remove access rule");
     } finally {
       setBusy(false);
     }
+  };
+
+  const removeRule = (u: string) => {
+    if (!canManage || busy) return;
+    const isWildcard = u === "*";
+    Alert.alert(
+      isWildcard ? "Remove Subtree Restriction?" : "Remove Access Rule?",
+      isWildcard
+        ? "Removing this restriction lets workspace members view this page and its sub-pages using default permissions."
+        : `Remove custom access for @${u} on this page?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Remove",
+          style: "destructive",
+          onPress: () => {
+            void executeRemoveRule(u);
+          },
+        },
+      ],
+    );
   };
 
   return (
@@ -119,12 +170,12 @@ export function MobilePageAclCard({
       <View style={styles.rowBetween}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
           <IconLock size={14} color={theme.accent} />
-          <Text style={[styles.cardTitle, { color: theme.text }]}>Subtree Read Access (ACL)</Text>
+          <Text style={[styles.cardTitle, { color: theme.text }]}>Page & Sub-page Access</Text>
         </View>
         {canManage && (
           <Pressable
             disabled={busy}
-            onPress={() => void toggleRestrict()}
+            onPress={toggleRestrict}
             accessibilityRole="button"
             style={({ pressed }) => [
               styles.smallBtn,
@@ -141,14 +192,14 @@ export function MobilePageAclCard({
                 { color: isRestricted ? theme.accent : theme.textSoft },
               ]}
             >
-              {isRestricted ? "Restricted (* = none)" : "Restrict Subtree"}
+              {isRestricted ? "Restricted" : "Limit Access"}
             </Text>
           </Pressable>
         )}
       </View>
 
       <Text style={[styles.hint, { color: theme.textMuted }]}>
-        Restrict reading this page and all descendants to named users (server-enforced on bootstrap, search, and API).
+        Limit who can view this page and its sub-pages to specific people.
       </Text>
 
       {loading && rules.length === 0 ? (
@@ -161,19 +212,21 @@ export function MobilePageAclCard({
               style={[styles.ruleRow, { backgroundColor: theme.bgInput, borderColor: theme.border }]}
             >
               <Text style={[styles.ruleUser, { color: theme.text }]}>
-                {r.username === "*" ? "Everyone (*)" : `@${r.username}`}
+                {r.username === "*" ? "Everyone else" : `@${r.username}`}
               </Text>
               <View style={styles.rowGap}>
-                <Text style={[styles.ruleLevel, { color: theme.accent }]}>{r.role}</Text>
+                <Text style={[styles.ruleLevel, { color: theme.accent }]}>
+                  {ACL_ROLE_LABELS[r.role] ?? r.role}
+                </Text>
                 {canManage && (
                   <Pressable
-                    onPress={() => void removeRule(r.username)}
-                    hitSlop={8}
+                    onPress={() => removeRule(r.username)}
+                    hitSlop={10}
                     accessibilityRole="button"
-                    accessibilityLabel={`Remove ACL rule for ${r.username}`}
+                    accessibilityLabel={`Remove access rule for ${r.username}`}
                     style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
                   >
-                    <IconTrash size={13} color={theme.textMuted} />
+                    <IconTrash size={14} color={theme.textMuted} />
                   </Pressable>
                 )}
               </View>
@@ -182,7 +235,7 @@ export function MobilePageAclCard({
         </View>
       ) : (
         <Text style={[styles.hint, { color: theme.textMuted }]}>
-          No custom ACL rules — inherits parent or workspace default.
+          Uses parent page or workspace default access.
         </Text>
       )}
 
@@ -192,7 +245,7 @@ export function MobilePageAclCard({
             <TextInput
               value={username}
               onChangeText={setUsername}
-              placeholder="Username (or *)"
+              placeholder="Username"
               placeholderTextColor={theme.textMuted}
               autoCapitalize="none"
               style={[
@@ -204,7 +257,7 @@ export function MobilePageAclCard({
               disabled={busy || !username.trim()}
               onPress={() => void addRule()}
               accessibilityRole="button"
-              accessibilityLabel="Add ACL rule"
+              accessibilityLabel="Add access rule"
               style={({ pressed }) => [
                 styles.addBtn,
                 {
@@ -231,8 +284,8 @@ export function MobilePageAclCard({
                   },
                 ]}
               >
-                <Text style={{ fontSize: 11.5, color: role === lvl ? theme.accent : theme.textSoft }}>
-                  {lvl}
+                <Text style={{ fontSize: 12, color: role === lvl ? theme.accent : theme.textSoft }}>
+                  {ACL_ROLE_LABELS[lvl]}
                 </Text>
               </Pressable>
             ))}
@@ -342,7 +395,7 @@ export function MobilePublicFormsCard({
     }
   };
 
-  const deleteForm = async (blockId: number) => {
+  const executeDeleteForm = async (blockId: number) => {
     try {
       await trackrApi.deletePublicForm(server, wsId, blockId);
       setForms((prev) => prev.filter((f) => f.block_id !== blockId));
@@ -352,11 +405,28 @@ export function MobilePublicFormsCard({
     }
   };
 
+  const deleteForm = (form: PublicFormItem) => {
+    Alert.alert(
+      "Delete Public Form?",
+      `Delete "${form.title}"? Existing submissions remain in your collection, but the public intake link (${form.path}) will stop working immediately.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete Form",
+          style: "destructive",
+          onPress: () => {
+            void executeDeleteForm(form.block_id);
+          },
+        },
+      ],
+    );
+  };
+
   return (
     <View style={[styles.card, { backgroundColor: theme.bgCard, borderColor: theme.border, marginTop: 12 }]}>
-      <Text style={[styles.cardTitle, { color: theme.text }]}>Public Intake Forms (/f/:token)</Text>
+      <Text style={[styles.cardTitle, { color: theme.text }]}>Public Intake Forms</Text>
       <Text style={[styles.hint, { color: theme.textMuted }]}>
-        Share an unauthenticated intake link that submits directly into this page&apos;s collection.
+        Share a public link so anyone can submit new items directly into this collection.
       </Text>
 
       {loading && forms.length === 0 ? (
@@ -416,7 +486,7 @@ export function MobilePublicFormsCard({
                 </Pressable>
                 {canEdit && (
                   <Pressable
-                    onPress={() => void deleteForm(f.block_id)}
+                    onPress={() => deleteForm(f)}
                     accessibilityRole="button"
                     accessibilityLabel={`Delete intake form ${f.title}`}
                     style={({ pressed }) => [

@@ -39,6 +39,7 @@ import {
   loadRecentCommandIds,
   orderCommandsWithMru,
   recordRecentCommandId,
+  shouldToggleCommandPaletteModeOnTab,
 } from "./paletteHelpers";
 import {
   entryContainsTerm,
@@ -2097,7 +2098,7 @@ export function CommandPaletteModal(props: {
       props.onClose();
       return;
     }
-    if (e.key === "Tab") {
+    if (shouldToggleCommandPaletteModeOnTab(e, document.activeElement, inputRef)) {
       e.preventDefault();
       e.stopPropagation();
       togglePaletteMode();
@@ -2144,6 +2145,7 @@ export function CommandPaletteModal(props: {
       return;
     }
     if (e.key === "Enter") {
+      if (e.target instanceof HTMLButtonElement) return;
       e.preventDefault();
       const target = list[activeIdx()] ?? list[0];
       if (target) {
@@ -2204,14 +2206,16 @@ export function CommandPaletteModal(props: {
     });
   }
 
-  // Intercept Tab / Shift+Tab in window capture phase BEFORE useDialogA11y's
-  // document-capture focus trap so Shift+Tab toggles Open/Commands cleanly
-  // without bouncing focus to the last button in the dialog.
+  // Only toggle Open/Commands mode on plain Tab while the search input is actively
+  // focused (or via Ctrl+Tab anywhere inside the modal). Shift+Tab and Tab from other
+  // modal controls pass through to useDialogA11y so Save search, Full text, and filter
+  // buttons remain fully keyboard-navigable.
   onSettled(() => {
     const onTabCapture = (e: KeyboardEvent) => {
-      if (e.key !== "Tab" || !dialogRef) return;
+      if (!dialogRef) return;
       const modals = document.querySelectorAll('[aria-modal="true"]');
       if (modals.length > 0 && modals[modals.length - 1] !== dialogRef) return;
+      if (!shouldToggleCommandPaletteModeOnTab(e, document.activeElement, inputRef)) return;
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();
@@ -2267,7 +2271,7 @@ export function CommandPaletteModal(props: {
           <button
             type="button"
             class="cmd-mode-pill"
-            title="Switch between Quick Open and Commands (Tab)"
+            title="Switch between Quick Open and Commands (Tab in search or Ctrl+Tab)"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
               togglePaletteMode();

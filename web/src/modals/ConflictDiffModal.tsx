@@ -1,5 +1,6 @@
+import "../styles/07-modals.css";
 import "../styles/07-modals-lazy.css";
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type { TrackrNode } from "../api";
 import { IconX } from "../Icons";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
@@ -36,6 +37,12 @@ export interface ConflictDiffModalProps {
   ) => void;
   onOpenOther: (target: TrackrNode) => void;
   onClose: () => void;
+  askConfirm?: (opts: {
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    danger?: boolean;
+  }) => Promise<boolean>;
 }
 
 export function ConflictDiffModal(props: ConflictDiffModalProps) {
@@ -44,7 +51,28 @@ export function ConflictDiffModal(props: ConflictDiffModalProps) {
   const [hunkChoices, setHunkChoices] = createSignal<Record<number, HunkChoice>>({});
   const [fieldChoices, setFieldChoices] = createSignal<Record<string, FieldChoice>>({});
   let dialogRef: HTMLDivElement | undefined;
-  useDialogA11y(() => dialogRef);
+  const isDirty = () =>
+    Object.keys(hunkChoices()).length > 0 || Object.keys(fieldChoices()).length > 0;
+  let closingPrompt = false;
+  async function requestClose() {
+    if (closingPrompt) return;
+    if (isDirty() && props.askConfirm) {
+      closingPrompt = true;
+      try {
+        const ok = await props.askConfirm({
+          title: "Discard conflict resolution?",
+          message: "You have unsaved merge selections in this conflict. Discard them and close?",
+          confirmLabel: "Discard",
+          danger: true,
+        });
+        if (!ok) return;
+      } finally {
+        closingPrompt = false;
+      }
+    }
+    props.onClose();
+  }
+  useDialogA11y(() => dialogRef, { onEscape: () => void requestClose() });
   const original = () => props.conflict.original;
   const copy = () => props.conflict.copy;
   const isOfflineConflict = () =>
@@ -124,19 +152,8 @@ export function ConflictDiffModal(props: ConflictDiffModalProps) {
     props.onClose();
   }
 
-  onSettled(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        props.onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  });
-
   return (
-    <div class="modal-backdrop" {...backdropCloser(props.onClose)}>
+    <div class="modal-backdrop" {...backdropCloser(() => void requestClose())}>
       <div
         ref={dialogRef}
         class="modal conflict-diff-modal"
@@ -155,7 +172,7 @@ export function ConflictDiffModal(props: ConflictDiffModalProps) {
               <strong>{props.conflict.source}</strong>
             </div>
           </div>
-          <button type="button" class="icon-btn" onClick={props.onClose} aria-label="Close">
+          <button type="button" class="icon-btn" onClick={() => void requestClose()} aria-label="Close">
             <IconX size={14} />
           </button>
         </div>
@@ -511,7 +528,7 @@ export function ConflictDiffModal(props: ConflictDiffModalProps) {
           <Show
             when={original()}
             fallback={
-              <button type="button" class="btn primary" onClick={props.onClose}>
+              <button type="button" class="btn primary" onClick={() => void requestClose()}>
                 Close
               </button>
             }

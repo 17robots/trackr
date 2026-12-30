@@ -2,6 +2,8 @@
 // account in one step (optionally signing in inline), used by the vault switcher
 // and Settings. Keeps `.vault-add-server-form` and `.vault-add-server-url` intact.
 
+import "../styles/02-vault-switcher.css";
+import "../styles/02-login-screen.css";
 import { Show, createSignal } from "solid-js";
 import { newServerOrigin, saveServerToken, serverCall } from "../servers";
 import { IconCloud } from "../Icons";
@@ -65,7 +67,17 @@ export function AddServerForm(props: AddServerFormProps) {
 
   return (
     <>
-      <form class="vault-inline-form vault-add-server-form" onSubmit={(e) => void submit(e)}>
+      <form
+        class="vault-inline-form vault-add-server-form"
+        onSubmit={(e) => void submit(e)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && props.onDone) {
+            e.preventDefault();
+            e.stopPropagation();
+            props.onDone();
+          }
+        }}
+      >
         <input
           class="input compact vault-add-server-url"
           placeholder="Server URL (e.g. https://cloud.trackr.app or Tailscale URL)"

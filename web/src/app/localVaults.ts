@@ -142,6 +142,27 @@ export function removeLocalDeviceVault(id: string): void {
   }
 }
 
+/** Picks the next vault URL to switch to after removing an active local vault, or "" for a fresh empty state. */
+export function selectFallbackVaultAfterLocalRemoval(opts: {
+  removedUrl: string;
+  remainingLocalVaults: ReadonlyArray<{ url: string }>;
+  savedVaults: ReadonlyArray<{ url: string }>;
+  hostOrigin?: string;
+}): string {
+  const removedNorm = normUrl(opts.removedUrl).toLowerCase();
+  const nextLocal = opts.remainingLocalVaults.find(
+    (v) => normUrl(v.url) && normUrl(v.url).toLowerCase() !== removedNorm,
+  );
+  if (nextLocal) return normUrl(nextLocal.url);
+  const nextSaved = opts.savedVaults.find(
+    (v) => normUrl(v.url) && normUrl(v.url).toLowerCase() !== removedNorm,
+  );
+  if (nextSaved) return normUrl(nextSaved.url);
+  const host = normUrl(opts.hostOrigin);
+  if (host && host.toLowerCase() !== removedNorm) return host;
+  return "";
+}
+
 export function listMobileOfflineVaults(): Record<string, MobileOfflineMeta> {
   try {
     const raw = localStorage.getItem(MOBILE_OFFLINE_KEY);

@@ -1,5 +1,6 @@
 // Bootstrap, nodes, query, blocks, templates, search, events, and presence HTTP routes.
 
+use "core/compress/gzip"
 use "core/io"
 use "core/mem"
 use "core/parse"
@@ -38,212 +39,580 @@ fn canonical_bootstrap_body_mode(mode: str) str {
   return "1"
 }
 
-fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp, preferred_ws_id: i64) !io.IoErr {
-  region req_reg(label: "server.send_bootstrap_for_workspace", limit: 128 * 1024 * 1024) {
-    body_mode := query_include_bodies_mode(req)
-    mode_tag := canonical_bootstrap_body_mode(body_mode)
-    workspaces: []const core.Workspace
-    ws_id: i64 = 0
-    models: []const core.Model
-    nodes: []const core.Node
-    body_omitted: []const bool
-    all_models: []const core.NodeModelRow
-    all_props: []const core.NodeProp
-    blocks: []const core.ContainerBlock
-    attachment_node_ids: []const i64
-    event_seq: i64 = 0
-    meta_sig: str = ""
-    forms_json: str = "{}"
-    max_body_bytes: i64 = -1
-    load_err: i64 = 0
-    not_modified := false
-    boot_etag: str = ""
-    inm := strings.trim(http.header(req.raw[..req.header_length], "If-None-Match") catch "")
-    // Run workspaces + ETag version check + heavy workspace scan on the concurrent
-    // WAL reader pool inside an explicit scope so the reader slot is released BEFORE
-    // JSON encoding, gzip compression, and socket writes.
+const MaxCachedBootstrapBytes: usize = 16 * 1024 * 1024
+
+nocopy struct BootstrapCacheState {
+  mem: region,
+  mem_init: bool,
+  boot_nonce: u64,
+  ws_id: i64,
+  is_default_ws: bool,
+  mode_tag_buf: [8]u8,
+  mode_tag_len: usize,
+  acl_user_buf: [128]u8,
+  acl_user_len: usize,
+  mut_epoch: u64,
+  data_version: i64,
+  etag_buf: [192]u8,
+  etag_len: usize,
+  raw_body: str,
+  gzip_body: []const u8,
+}
+
+bootstrap_cache: core.RwLocked<BootstrapCacheState>
+
+fn clear_bootstrap_cache_for_vault(boot_nonce: u64) {
+  st := core.rw_write(&bootstrap_cache)
+  defer core.rw_write_unlock(&bootstrap_cache)
+  if st.etag_len == 0 || (boot_nonce != 0 && st.boot_nonce != boot_nonce) { return }
+  st.etag_len = 0
+  st.boot_nonce = 0
+  st.ws_id = 0
+  st.is_default_ws = false
+  st.mode_tag_len = 0
+  st.acl_user_len = 0
+  st.mut_epoch = 0
+  st.data_version = -1
+  st.raw_body = ""
+  st.gzip_body = []
+  if st.mem_init {
+    #clear(&st.mem)
+  }
+}
+
+fn etag_matches_inm(inm: str, etag: str) bool {
+  if inm.len == 0 || etag.len == 0 { return false }
+  if inm == etag { return true }
+  if inm.len == etag.len + 2 && inm[0] == 'W' && inm[1] == '/' && inm[2..] == etag {
+    return true
+  }
+  return false
+}
+
+fn bootstrap_cache_lookup(
+  etag: str,
+  wants_gzip: bool,
+  raw_out: *str,
+  gz_out: *[]const u8,
+) bool in region {
+  raw_out.* = ""
+  gz_out.* = []
+  if etag.len == 0 || etag.len > 192 { return false }
+  st := core.rw_read(&bootstrap_cache)
+  defer core.rw_read_unlock(&bootstrap_cache)
+  if st.etag_len != etag.len { return false }
+  cached_etag := #cast(str, st.etag_buf[..st.etag_len])
+  if cached_etag != etag { return false }
+  if wants_gzip && st.gzip_body.len > 0 {
+    gz_out.* = mem.clone(st.gzip_body)
+    return true
+  }
+  if st.raw_body.len > 0 {
+    raw_out.* = mem.clone(st.raw_body)
+    return true
+  }
+  return false
+}
+
+fn bootstrap_cache_store(
+  boot_nonce: u64,
+  ws_id: i64,
+  is_default_ws: bool,
+  mode_tag: str,
+  acl_user: str,
+  mut_epoch: u64,
+  data_version: i64,
+  etag: str,
+  raw_body: str,
+  gz_body: []const u8,
+) {
+  if etag.len == 0 || etag.len > 192 { return }
+  if raw_body.len == 0 || raw_body.len > MaxCachedBootstrapBytes { return }
+  st := core.rw_write(&bootstrap_cache)
+  defer core.rw_write_unlock(&bootstrap_cache)
+  if !st.mem_init {
+    st.mem = region(label: "server.boot_cache", limit: 36 * 1024 * 1024)
+    st.mem_init = true
+  } else {
+    #clear(&st.mem)
+  }
+  st.boot_nonce = boot_nonce
+  st.ws_id = ws_id
+  st.is_default_ws = is_default_ws
+  st.mode_tag_len = slice.copy(st.mode_tag_buf[..], mode_tag)
+  st.acl_user_len = slice.copy(st.acl_user_buf[..], acl_user)
+  st.mut_epoch = mut_epoch
+  st.data_version = data_version
+  st.etag_len = slice.copy(st.etag_buf[..], etag)
+  in st.mem {
+    st.raw_body = mem.clone(raw_body)
+    if gz_body.len > 0 {
+      st.gzip_body = mem.clone(gz_body)
+    } else {
+      st.gzip_body = []
+    }
+  }
+}
+
+fn send_bootstrap_304(res: *http.Response, boot_etag: str) !io.IoErr {
+  headers_304: [8]http.Header
+  headers_304[0] = .{ name: "ETag", value: boot_etag }
+  headers_304[1] = .{ name: "Cache-Control", value: "no-cache" }
+  n304 := add_cors_headers(headers_304[..], 2)
+  try http.respond(res, "", .{
+    status: 304,
+    content_type: "",
+    headers: headers_304[..n304],
+  })
+}
+
+fn send_bootstrap_cached_200(res: *http.Response, boot_etag: str, body: []const u8, is_gzip: bool) !io.IoErr {
+  headers_hit: [9]http.Header
+  headers_hit[0] = .{ name: "ETag", value: boot_etag }
+  headers_hit[1] = .{ name: "Cache-Control", value: "no-cache" }
+  nhit := add_cors_headers(headers_hit[..], 2)
+  if is_gzip && body.len > 0 {
+    headers_hit[2] = .{ name: "Vary", value: "Origin, Accept-Encoding" }
+    headers_hit[nhit] = .{ name: "Content-Encoding", value: "gzip" }
+    nhit += 1
+    try http.respond(res, body, .{
+      status: 200,
+      content_type: "application/json",
+      headers: headers_hit[..nhit],
+    })
+    return
+  }
+  try http.respond(res, body, .{
+    status: 200,
+    content_type: "application/json",
+    headers: headers_hit[..nhit],
+  })
+}
+
+// Reader-pool-free fast path for 304 ETag and warm gzip/raw bootstrap cache hits.
+// Validates in-process writes via atomic mutation_epoch (~1ns) and external SQLite
+// writes via the dedicated 64 KiB meta_reader PRAGMA data_version (~1.5us), then
+// reads bootstrap_cache under shared rw_read (100% parallel across all epoll workers).
+fn try_serve_bootstrap_fast_path(
+  res: *http.Response,
+  app: *ServerApp,
+  preferred_ws_id: i64,
+  mode_tag: str,
+  inm: str,
+) bool !io.IoErr {
+  if app == nil || app.engine == nil { return false }
+  fdv := fast_data_version(app)
+  if !fdv.ok { return false }
+  mut_epoch := core.engine_mutation_epoch(app.engine)
+  acl_user := ""
+  if !caller_has_unrestricted_read() { acl_user = current_vault_username() }
+
+  // 1. Zero-allocation check for 304 ETag hit (never even opens a heap region!).
+  matched := false
+  is_304 := false
+  etag_local: [192]u8
+  etag_len: usize = 0
+  {
+    st := core.rw_read(&bootstrap_cache)
+    defer core.rw_read_unlock(&bootstrap_cache)
+    if st.etag_len > 0 &&
+      st.boot_nonce == app.engine.boot_nonce &&
+      st.mut_epoch == mut_epoch &&
+      st.data_version == fdv.dv {
+      ws_ok := (preferred_ws_id <= 0 && st.is_default_ws) || (preferred_ws_id > 0 && st.ws_id == preferred_ws_id)
+      cached_mode := #cast(str, st.mode_tag_buf[..st.mode_tag_len])
+      cached_acl := #cast(str, st.acl_user_buf[..st.acl_user_len])
+      if ws_ok && cached_mode == mode_tag && cached_acl == acl_user {
+        cached_etag := #cast(str, st.etag_buf[..st.etag_len])
+        if etag_matches_inm(inm, cached_etag) {
+          etag_len = slice.copy(etag_local[..], cached_etag)
+          matched = true
+          is_304 = true
+        } else if (req_accepts_gzip && st.gzip_body.len > 0) || st.raw_body.len > 0 {
+          matched = true
+        }
+      }
+    }
+  }
+  if !matched { return false }
+  if is_304 {
+    try send_bootstrap_304(res, #cast(str, etag_local[..etag_len]))
+    return true
+  }
+
+  // 2. Warm 200 OK hit: clone body under shared rw_read (parallel across workers),
+  //    release rw_read BEFORE writing to socket so slow peers never block writers.
+  region hit_reg(label: "server.boot_fast_hit", limit: 24 * 1024 * 1024) {
+    hit_ok := false
+    hit_gz := false
+    hit_body: []const u8
+    hit_etag_len: usize = 0
     {
-      rlease := acquire_reader(app)
-      defer release_reader(rlease)
-      reng := rlease.engine
+      st := core.rw_read(&bootstrap_cache)
+      defer core.rw_read_unlock(&bootstrap_cache)
+      if st.etag_len > 0 &&
+        st.boot_nonce == app.engine.boot_nonce &&
+        st.mut_epoch == mut_epoch &&
+        st.data_version == fdv.dv {
+        ws_ok := (preferred_ws_id <= 0 && st.is_default_ws) || (preferred_ws_id > 0 && st.ws_id == preferred_ws_id)
+        cached_mode := #cast(str, st.mode_tag_buf[..st.mode_tag_len])
+        cached_acl := #cast(str, st.acl_user_buf[..st.acl_user_len])
+        if ws_ok && cached_mode == mode_tag && cached_acl == acl_user {
+          hit_etag_len = slice.copy(etag_local[..], st.etag_buf[..st.etag_len])
+          if req_accepts_gzip && st.gzip_body.len > 0 {
+            hit_body = mem.clone(st.gzip_body)
+            hit_gz = true
+            hit_ok = true
+          } else if st.raw_body.len > 0 {
+            hit_body = #cast([]const u8, mem.clone(st.raw_body))
+            hit_gz = false
+            hit_ok = true
+          }
+        }
+      }
+    }
+    if !hit_ok { return false }
+    try send_bootstrap_cached_200(res, #cast(str, etag_local[..hit_etag_len]), hit_body, hit_gz)
+    return true
+  }
+}
+
+struct BootstrapBuilt {
+  status: u16,
+  body: []const u8,
+  is_gzip: bool,
+  etag: str,
+  use_respond_gzip: bool,
+}
+
+fn build_bootstrap_miss(
+  app: *ServerApp,
+  preferred_ws_id: i64,
+  body_mode: str,
+  inm: str,
+  accepts_gzip: bool,
+) BootstrapBuilt in region {
+  mode_tag := canonical_bootstrap_body_mode(body_mode)
+  fdv_before := fast_data_version(app)
+  mut_before := core.engine_mutation_epoch(app.engine)
+  acl_user := ""
+  if !caller_has_unrestricted_read() { acl_user = current_vault_username() }
+
+  workspaces: []const core.Workspace
+  ws_id: i64 = 0
+  is_default_ws := false
+  models: []const core.Model
+  nodes: []const core.Node
+  body_omitted: []const bool
+  all_models: []const core.NodeModelRow
+  all_props: []const core.NodeProp
+  blocks: []const core.ContainerBlock
+  attachment_node_ids: []const i64
+  event_seq: i64 = 0
+  meta_sig: str = ""
+  forms_json: str = "{}"
+  max_body_bytes: i64 = -1
+  load_err: i64 = 0
+  not_modified := false
+  cache_hit := false
+  cached_raw: str = ""
+  cached_gz: []const u8
+  boot_etag: str = ""
+  boot_nonce: u64 = 0
+  {
+    rlease := acquire_reader(app)
+    defer release_reader(rlease)
+    reng := rlease.engine
+    for _ in 0..1 {
+      workspaces = core.list_workspaces(reng) catch {
+        load_err = 1
+        break
+      }
+    }
+    if load_err == 0 {
+      if preferred_ws_id > 0 {
+        for ws in workspaces {
+          if ws.id == preferred_ws_id {
+            ws_id = ws.id
+            break
+          }
+        }
+      }
+      if ws_id == 0 && workspaces.len > 0 {
+        ws_id = workspaces[0].id
+      }
+      if workspaces.len > 0 && ws_id == workspaces[0].id {
+        is_default_ws = true
+      }
+      ver := core.db_mutation_version(reng)
+      boot_nonce = ver.boot_nonce
+      mut_epoch := core.engine_mutation_epoch(app.engine)
+      boot_etag = strings.format(
+        "\"bs-{}-{x}-{}-{}-{}-{}-{}-{}\"",
+        Version,
+        ver.boot_nonce,
+        ws_id,
+        mode_tag,
+        ver.data_version,
+        ver.total_changes,
+        mut_epoch,
+        acl_user,
+      )
+      if etag_matches_inm(inm, boot_etag) {
+        not_modified = true
+      } else {
+        cache_hit = bootstrap_cache_lookup(boot_etag, accepts_gzip, &cached_raw, &cached_gz)
+      }
+    }
+    if load_err == 0 && !not_modified && !cache_hit && ws_id > 0 {
+      event_seq = core.latest_event_seq(reng, ws_id) catch 0
+      meta_sig = core.workspace_meta_sig(reng, ws_id)
+      models = core.list_models(reng, ws_id) catch []
+      max_body_bytes = resolve_sql_body_limit(reng, ws_id, body_mode)
+      if models.len > 0 {
+        forms_json = core.workspace_model_forms_json(reng, ws_id, models)
+      }
+      cap_bytes: i64 = 0
+      if max_body_bytes > 0 { cap_bytes = max_body_bytes }
+      res_nodes := core.NodesWithOmitted{}
       for _ in 0..1 {
-        workspaces = core.list_workspaces(reng) catch {
-          load_err = 1
+        res_nodes = core.query_collection_with_omitted( reng, .{
+          workspace_id: ws_id,
+          scope: .Global,
+          omit_bodies: max_body_bytes == 0,
+          max_body_bytes: cap_bytes,
+          limit: core.NoLimit,
+        }) catch {
+          load_err = 2
           break
         }
       }
       if load_err == 0 {
-        if preferred_ws_id > 0 {
-          for ws in workspaces {
-            if ws.id == preferred_ws_id {
-              ws_id = ws.id
-              break
-            }
+        filtered := filter_nodes_with_omitted_by_acl(reng, ws_id, res_nodes.nodes, res_nodes.body_omitted)
+        nodes = filtered.nodes
+        body_omitted = filtered.body_omitted
+        if nodes.len > 0 {
+          if caller_has_unrestricted_read() || nodes.len == res_nodes.nodes.len {
+            all_models = core.list_workspace_node_models(reng, ws_id) catch []
+            all_props = core.list_workspace_props_compact(reng, ws_id) catch []
+          } else {
+            all_models = core.list_node_models_for_nodes(reng, ws_id, nodes) catch []
+            all_props = core.list_props_for_nodes(reng, ws_id, nodes) catch []
           }
-        }
-        if ws_id == 0 && workspaces.len > 0 {
-          ws_id = workspaces[0].id
-        }
-        // Check If-None-Match against SQLite's data_version + Engine's atomic mutation_epoch
-        // BEFORE querying models, nodes, props, blocks, or serializing bootstrap JSON.
-        ver := core.db_mutation_version(reng)
-        mut_epoch := core.engine_mutation_epoch(app.engine)
-        acl_user := ""
-        if !caller_has_unrestricted_read() { acl_user = current_vault_username() }
-        boot_etag = strings.format(
-          "\"bs-{}-{x}-{}-{}-{}-{}-{}-{}\"",
-          Version,
-          ver.boot_nonce,
-          ws_id,
-          mode_tag,
-          ver.data_version,
-          ver.total_changes,
-          mut_epoch,
-          acl_user,
-        )
-        if inm.len > 0 && (inm == boot_etag || inm == strings.format("W/{}", boot_etag)) {
-          not_modified = true
-        }
-      }
-      if load_err == 0 && !not_modified && ws_id > 0 {
-        event_seq = core.latest_event_seq(reng, ws_id) catch 0
-        meta_sig = core.workspace_meta_sig(reng, ws_id)
-        models = core.list_models(reng, ws_id) catch []
-        max_body_bytes = resolve_sql_body_limit(reng, ws_id, body_mode)
-        if models.len > 0 {
-          forms_json = core.workspace_model_forms_json(reng, ws_id, models)
-        }
-        cap_bytes: i64 = 0
-        if max_body_bytes > 0 { cap_bytes = max_body_bytes }
-        res_nodes := core.NodesWithOmitted{}
-        for _ in 0..1 {
-          res_nodes = core.query_collection_with_omitted( reng, .{
-            workspace_id: ws_id,
-            scope: .Global,
-            omit_bodies: max_body_bytes == 0,
-            max_body_bytes: cap_bytes,
-            limit: core.NoLimit,
-          }) catch {
-            load_err = 2
-            break
-          }
-        }
-        if load_err == 0 {
-          filtered := filter_nodes_with_omitted_by_acl(reng, ws_id, res_nodes.nodes, res_nodes.body_omitted)
-          nodes = filtered.nodes
-          body_omitted = filtered.body_omitted
-          if nodes.len > 0 {
-            if caller_has_unrestricted_read() || nodes.len == res_nodes.nodes.len {
-              all_models = core.list_workspace_node_models(reng, ws_id) catch []
-              all_props = core.list_workspace_props(reng, ws_id) catch []
+          raw_att_ids := core.list_workspace_attachment_node_ids(reng, ws_id) catch []
+          if raw_att_ids.len > 0 {
+            if caller_has_unrestricted_read() {
+              attachment_node_ids = raw_att_ids
             } else {
-              all_models = core.list_node_models_for_nodes(reng, ws_id, nodes) catch []
-              all_props = core.list_props_for_nodes(reng, ws_id, nodes) catch []
-            }
-            raw_att_ids := core.list_workspace_attachment_node_ids(reng, ws_id) catch []
-            if raw_att_ids.len > 0 {
-              if caller_has_unrestricted_read() {
-                attachment_node_ids = raw_att_ids
-              } else {
-                allowed_ids: map[i64]bool
-                defer #clear(&allowed_ids)
-                #reserve(&allowed_ids, nodes.len)
-                for n in nodes {
-                  #set(&allowed_ids, n.id, true)
-                }
-                kept_att: [..]i64
-                #reserve(&kept_att, raw_att_ids.len)
-                for aid in raw_att_ids {
-                  if aid in allowed_ids {
-                    #push(&kept_att, aid)
-                  }
-                }
-                attachment_node_ids = kept_att[..]
+              allowed_ids: map[i64]bool
+              defer #clear(&allowed_ids)
+              #reserve(&allowed_ids, nodes.len)
+              for n in nodes {
+                #set(&allowed_ids, n.id, true)
               }
+              kept_att: [..]i64
+              #reserve(&kept_att, raw_att_ids.len)
+              for aid in raw_att_ids {
+                if aid in allowed_ids {
+                  #push(&kept_att, aid)
+                }
+              }
+              attachment_node_ids = kept_att[..]
             }
           }
-          raw_blocks := core.list_all_blocks(reng, ws_id) catch []
-          blocks = filter_blocks_by_acl(reng, ws_id, raw_blocks)
         }
+        raw_blocks := core.list_all_blocks(reng, ws_id) catch []
+        blocks = filter_blocks_by_acl(reng, ws_id, raw_blocks)
       }
     }
-    if load_err == 1 {
-      try send_json(res, 500, encode_error("failed to list workspaces"))
+  }
+  if load_err == 1 {
+    return .{ status: 500, body: #cast([]const u8, encode_error("failed to list workspaces")) }
+  }
+  if load_err == 2 {
+    return .{ status: 500, body: #cast([]const u8, encode_error("failed to query nodes")) }
+  }
+  if not_modified {
+    return .{ status: 304, etag: boot_etag }
+  }
+  if cache_hit {
+    if accepts_gzip && cached_gz.len > 0 {
+      return .{ status: 200, body: cached_gz, is_gzip: true, etag: boot_etag }
+    }
+    return .{ status: 200, body: #cast([]const u8, cached_raw), is_gzip: false, etag: boot_etag }
+  }
+  payload := encode_bootstrap_preloaded_with_forms_json(
+    Version,
+    workspaces,
+    ws_id,
+    models,
+    forms_json,
+    nodes,
+    all_models,
+    all_props,
+    blocks,
+    attachment_node_ids,
+    event_seq,
+    meta_sig,
+    max_body_bytes,
+    body_omitted,
+  )
+  if payload == EncodeFailed {
+    return .{ status: 500, body: #cast([]const u8, EncodeFailed) }
+  }
+  if payload.len <= MaxCachedBootstrapBytes {
+    gz_bytes: []const u8
+    if payload.len >= 1024 {
+      gz_bytes = gzip.compress(#cast([]const u8, payload), 1)
+    }
+    store_dv: i64 = -1
+    if fdv_before.ok && core.engine_mutation_epoch(app.engine) == mut_before {
+      fdv_after := fast_data_version(app)
+      if fdv_after.ok && fdv_after.dv == fdv_before.dv {
+        store_dv = fdv_before.dv
+      }
+    }
+    bootstrap_cache_store(boot_nonce, ws_id, is_default_ws, mode_tag, acl_user, mut_before, store_dv, boot_etag, payload, gz_bytes)
+    if accepts_gzip && gz_bytes.len > 0 {
+      return .{ status: 200, body: gz_bytes, is_gzip: true, etag: boot_etag }
+    }
+    return .{ status: 200, body: #cast([]const u8, payload), is_gzip: false, etag: boot_etag }
+  }
+  return .{
+    status: 200,
+    body: #cast([]const u8, payload),
+    is_gzip: false,
+    etag: boot_etag,
+    use_respond_gzip: accepts_gzip && payload.len >= 1024,
+  }
+}
+
+struct BootstrapMissJob {
+  meta: AsyncJobMeta,
+  preferred_ws_id: i64,
+  body_mode_buf: [32]u8,
+  body_mode_len: usize,
+  inm_buf: [192]u8,
+  inm_len: usize,
+}
+
+fn run_bootstrap_miss_job(job: *BootstrapMissJob) {
+  apply_pool_vault_tls(&job.meta)
+  defer reset_vault_caller()
+  region work_reg(label: "server.bootstrap_job", limit: 128 * 1024 * 1024) {
+    body_mode := #cast(str, job.body_mode_buf[..job.body_mode_len])
+    inm := #cast(str, job.inm_buf[..job.inm_len])
+    built := build_bootstrap_miss(job.meta.app, job.preferred_ws_id, body_mode, inm, job.meta.accepts_gzip)
+    job.meta.result_slot = publish_async_result(built.status, built.body, built.is_gzip, built.etag)
+  }
+}
+
+fn finish_bootstrap_miss_job(res: *http.Response, req: *const http.Request, job: *BootstrapMissJob) !io.IoErr {
+  apply_worker_http_tls(&job.meta, req)
+  defer clear_worker_http_tls()
+  region fin_reg(label: "server.bootstrap_finish", limit: 32 * 1024 * 1024) {
+    taken := take_and_release_async_result(job.meta.result_slot)
+    if !taken.ok {
+      try send_json(res, 500, encode_error("bootstrap failed"))
       return
     }
-    if load_err == 2 {
-      try send_json(res, 500, encode_error("failed to query nodes"))
+    if taken.status == 304 {
+      try send_bootstrap_304(res, taken.etag)
       return
     }
-    if not_modified {
-      headers_304: [8]http.Header
-      headers_304[0] = .{ name: "ETag", value: boot_etag }
-      headers_304[1] = .{ name: "Cache-Control", value: "no-cache" }
-      n304 := add_cors_headers(headers_304[..], 2)
-      try http.respond(res, "", .{
-        status: 304,
-        content_type: "",
-        headers: headers_304[..n304],
-      })
+    if taken.status != 200 {
+      try send_json(res, taken.status, #cast(str, taken.body))
       return
     }
-    payload := encode_bootstrap_preloaded_with_forms_json(
-      Version,
-      workspaces,
-      ws_id,
-      models,
-      forms_json,
-      nodes,
-      all_models,
-      all_props,
-      blocks,
-      attachment_node_ids,
-      event_seq,
-      meta_sig,
-      max_body_bytes,
-      body_omitted,
-    )
-    if payload != EncodeFailed {
-      headers_ok: [8]http.Header
-      headers_ok[0] = .{ name: "ETag", value: boot_etag }
+    if !taken.is_gzip && req_accepts_gzip && current_req != nil && taken.body.len > MaxCachedBootstrapBytes {
+      headers_ok: [9]http.Header
+      headers_ok[0] = .{ name: "ETag", value: taken.etag }
       headers_ok[1] = .{ name: "Cache-Control", value: "no-cache" }
       nok := add_cors_headers(headers_ok[..], 2)
-      if req_accepts_gzip && current_req != nil && payload.len >= 1024 {
-        try evented.respond_gzip(res, current_req, payload, .{
-          status: 200,
-          content_type: "application/json",
-          headers: headers_ok[..nok],
-        })
-        return
-      }
-      try http.respond_str(res, payload, .{
+      headers_ok[2] = .{ name: "Vary", value: "Origin, Accept-Encoding" }
+      try evented.respond_gzip(res, current_req, taken.body, .{
         status: 200,
         content_type: "application/json",
         headers: headers_ok[..nok],
       })
       return
     }
-    try send_json(res, 200, payload)
+    try send_bootstrap_cached_200(res, taken.etag, taken.body, taken.is_gzip)
+  }
+}
+
+fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp, preferred_ws_id: i64) !io.IoErr {
+  bm_buf: [32]u8
+  body_mode := http.query_or(req, "include_bodies", bm_buf[..], "1") catch "1"
+  mode_tag := canonical_bootstrap_body_mode(body_mode)
+  inm := strings.trim(http.header(req.raw[..req.header_length], "If-None-Match") catch "")
+
+  // Fast path: serve 304 ETag & warm gzip/raw cache hits directly inline on the
+  // epoll worker without touching the SQLite reader pool.
+  if try try_serve_bootstrap_fast_path(res, app, preferred_ws_id, mode_tag, inm) {
+    return
+  }
+
+  // Slow path (cold cache miss / post-write rebuild): offload off the epoll loop
+  // onto the server's bounded job pool so sibling keep-alive clients never stall.
+  if inm.len <= 192 {
+    job := evented.job<BootstrapMissJob>(res)
+    if job != nil {
+      job.meta = capture_async_meta(app)
+      job.preferred_ws_id = preferred_ws_id
+      job.body_mode_len = slice.copy(job.body_mode_buf[..], body_mode)
+      job.inm_len = slice.copy(job.inm_buf[..], inm)
+      offloaded := true
+      evented.run<BootstrapMissJob>(res, job, run_bootstrap_miss_job, finish_bootstrap_miss_job) catch {
+        offloaded = false
+      }
+      if offloaded { return }
+    }
+  }
+
+  // Synchronous inline fallback (unit tests, non-evented responses, or saturated pool).
+  region req_reg(label: "server.send_bootstrap_for_workspace", limit: 128 * 1024 * 1024) {
+    built := build_bootstrap_miss(app, preferred_ws_id, body_mode, inm, req_accepts_gzip)
+    if built.status == 304 {
+      try send_bootstrap_304(res, built.etag)
+      return
+    }
+    if built.status != 200 {
+      try send_json(res, built.status, #cast(str, built.body))
+      return
+    }
+    if built.use_respond_gzip && current_req != nil {
+      headers_ok: [9]http.Header
+      headers_ok[0] = .{ name: "ETag", value: built.etag }
+      headers_ok[1] = .{ name: "Cache-Control", value: "no-cache" }
+      nok := add_cors_headers(headers_ok[..], 2)
+      headers_ok[2] = .{ name: "Vary", value: "Origin, Accept-Encoding" }
+      try evented.respond_gzip(res, current_req, built.body, .{
+        status: 200,
+        content_type: "application/json",
+        headers: headers_ok[..nok],
+      })
+      return
+    }
+    try send_bootstrap_cached_200(res, built.etag, built.body, built.is_gzip)
   }
 }
 
 fn handle_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region req_reg(label: "server.bootstrap", limit: 128 * 1024 * 1024) {
-    buf := #alloc_many(u8, 64)
-    raw_ws := http.query_or(req, "ws", buf, "0") catch "0"
-    ws_id := parse.value<i64>(raw_ws) catch 0
-    try send_bootstrap_for_workspace(res, req, app, ws_id)
-  }
+  buf: [64]u8
+  raw_ws := http.query_or(req, "ws", buf[..], "0") catch "0"
+  ws_id := parse.value<i64>(raw_ws) catch 0
+  try send_bootstrap_for_workspace(res, req, app, ws_id)
 }
 
 fn handle_workspace_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region req_reg(label: "server.workspace_bootstrap", limit: 128 * 1024 * 1024) {
-    ws_id := parse_id_param(req, "ws") catch {
+  ws_id := parse_id_param(req, "ws") catch {
+    region err_reg(label: "server.ws_boot_err", limit: 64 * 1024) {
       try send_json(res, 400, encode_error("invalid workspace id"))
-      return
     }
-    try send_bootstrap_for_workspace(res, req, app, ws_id)
+    return
   }
+  try send_bootstrap_for_workspace(res, req, app, ws_id)
 }
 
 fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
@@ -284,8 +653,13 @@ fn handle_list_nodes(res: *http.Response, req: *const http.Request, app: *Server
         nodes = filtered.nodes
         body_omitted = filtered.body_omitted
         if nodes.len > 0 {
-          all_models = core.list_node_models_for_nodes(reng, ws_id, nodes) catch []
-          all_props = core.list_props_for_nodes(reng, ws_id, nodes) catch []
+          if caller_has_unrestricted_read() || nodes.len == res_nodes.nodes.len {
+            all_models = core.list_workspace_node_models(reng, ws_id) catch []
+            all_props = core.list_workspace_props_compact(reng, ws_id) catch []
+          } else {
+            all_models = core.list_node_models_for_nodes(reng, ws_id, nodes) catch []
+            all_props = core.list_props_for_nodes(reng, ws_id, nodes) catch []
+          }
         }
       }
     }
@@ -1096,63 +1470,124 @@ fn encode_collection_query_result(r: *const core.BlockCollectionQueryResult, omi
   return finish_or_fail(&w)
 }
 
-// Server-side collection query: filters, substring search, sorting, group
-// aggregations, and cursor/offset pagination executed on the WAL reader pool.
-fn handle_collection_query(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region req_reg(label: "server.collection_query", limit: 64 * 1024 * 1024) {
-    ws_id := parse_id_param(req, "ws") catch {
-      try send_json(res, 400, encode_error("invalid workspace id"))
-      return
-    }
-    bid := parse_id_param(req, "bid") catch {
-      try send_json(res, 400, encode_error("invalid block id"))
-      return
-    }
-    doc := json.parse_borrowed_bytes(req.body) catch err {
-      try send_json_parse_err(res, err)
-      return
-    }
-    filters := core.parse_filters(json.object_get(doc, "filters"))
-    search := json.get<str>(doc, "search") catch ""
-    sort_field := json.get<str>(doc, "sort_field") catch ""
-    sort_desc := json.get<bool>(doc, "sort_desc") catch false
-    group_by := json.get<str>(doc, "group_by") catch ""
-    agg_field := json.get<str>(doc, "agg_field") catch ""
-    offset := json.get<i64>(doc, "offset") catch 0
-    limit := json.get<i64>(doc, "limit") catch core.CollectionQueryDefaultLimit
-    omit_body := json.get<bool>(doc, "omit_body") catch true
+struct JsonJobBuilt {
+  status: u16,
+  body: str,
+}
 
-    result := core.BlockCollectionQueryResult{}
-    found := true
-    {
-      rlease := acquire_reader(app)
-      defer release_reader(rlease)
-      for _ in 0..1 {
-        result = core.run_block_collection_query(rlease.engine, .{
-          workspace_id: ws_id,
-          block_id: bid,
-          filters: filters,
-          search: search,
-          sort_field: sort_field,
-          sort_desc: sort_desc,
-          group_by: group_by,
-          agg_field: agg_field,
-          offset: offset,
-          limit: limit,
-          omit_body: omit_body,
-          viewer_username: current_vault_username(),
-          unrestricted_read: caller_has_unrestricted_read(),
-        }) catch {
-          found = false
-          break
-        }
+fn execute_collection_query_json(app: *ServerApp, ws_id: i64, bid: i64, req_body: []const u8) JsonJobBuilt in region {
+  doc := json.parse_borrowed_bytes(req_body) catch err {
+    if err == .TooLarge(_) {
+      return .{ status: 413, body: encode_error("payload too large") }
+    }
+    return .{ status: 400, body: encode_error("invalid JSON body") }
+  }
+  filters := core.parse_filters(json.object_get(doc, "filters"))
+  search := json.get<str>(doc, "search") catch ""
+  sort_field := json.get<str>(doc, "sort_field") catch ""
+  sort_desc := json.get<bool>(doc, "sort_desc") catch false
+  group_by := json.get<str>(doc, "group_by") catch ""
+  agg_field := json.get<str>(doc, "agg_field") catch ""
+  offset := json.get<i64>(doc, "offset") catch 0
+  limit := json.get<i64>(doc, "limit") catch core.CollectionQueryDefaultLimit
+  omit_body := json.get<bool>(doc, "omit_body") catch true
+
+  result := core.BlockCollectionQueryResult{}
+  found := true
+  {
+    rlease := acquire_reader(app)
+    defer release_reader(rlease)
+    for _ in 0..1 {
+      result = core.run_block_collection_query(rlease.engine, .{
+        workspace_id: ws_id,
+        block_id: bid,
+        filters: filters,
+        search: search,
+        sort_field: sort_field,
+        sort_desc: sort_desc,
+        group_by: group_by,
+        agg_field: agg_field,
+        offset: offset,
+        limit: limit,
+        omit_body: omit_body,
+        viewer_username: current_vault_username(),
+        unrestricted_read: caller_has_unrestricted_read(),
+      }) catch {
+        found = false
+        break
       }
     }
-    if !found {
-      try send_json(res, 404, encode_error("collection not found"))
+  }
+  if !found {
+    return .{ status: 404, body: encode_error("collection not found") }
+  }
+  return .{ status: 200, body: encode_collection_query_result(&result, omit_body) }
+}
+
+struct CollectionQueryJob {
+  meta: AsyncJobMeta,
+  ws_id: i64,
+  bid: i64,
+  req_body: []const u8,
+}
+
+fn run_collection_query_job(job: *CollectionQueryJob) {
+  apply_pool_vault_tls(&job.meta)
+  defer reset_vault_caller()
+  region work_reg(label: "server.collection_query_job", limit: 64 * 1024 * 1024) {
+    built := execute_collection_query_json(job.meta.app, job.ws_id, job.bid, job.req_body)
+    job.meta.result_slot = publish_async_result(built.status, #cast([]const u8, built.body), false, "")
+  }
+}
+
+fn finish_json_async_job(res: *http.Response, req: *const http.Request, meta: *const AsyncJobMeta) !io.IoErr {
+  apply_worker_http_tls(meta, req)
+  defer clear_worker_http_tls()
+  region fin_reg(label: "server.async_json_finish", limit: 32 * 1024 * 1024) {
+    taken := take_and_release_async_result(meta.result_slot)
+    if !taken.ok {
+      try send_json(res, 500, encode_error("request failed"))
       return
     }
-    try send_json(res, 200, encode_collection_query_result(&result, omit_body))
+    try send_json(res, taken.status, #cast(str, taken.body))
+  }
+}
+
+fn finish_collection_query_job(res: *http.Response, req: *const http.Request, job: *CollectionQueryJob) !io.IoErr {
+  try finish_json_async_job(res, req, &job.meta)
+}
+
+// Server-side collection query: filters, substring search, sorting, group
+// aggregations, and cursor/offset pagination executed on the WAL reader pool
+// via evented.run() so slow scans never block epoll worker loops.
+fn handle_collection_query(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
+  ws_id := parse_id_param(req, "ws") catch {
+    region err_reg(label: "server.col_q_err", limit: 64 * 1024) {
+      try send_json(res, 400, encode_error("invalid workspace id"))
+    }
+    return
+  }
+  bid := parse_id_param(req, "bid") catch {
+    region err_reg(label: "server.col_q_err", limit: 64 * 1024) {
+      try send_json(res, 400, encode_error("invalid block id"))
+    }
+    return
+  }
+  job := evented.job<CollectionQueryJob>(res)
+  if job != nil {
+    job.meta = capture_async_meta(app)
+    job.ws_id = ws_id
+    job.bid = bid
+    job.req_body = req.body
+    offloaded := true
+    evented.run<CollectionQueryJob>(res, job, run_collection_query_job, finish_collection_query_job) catch {
+      offloaded = false
+    }
+    if offloaded { return }
+  }
+  region req_reg(label: "server.collection_query", limit: 64 * 1024 * 1024) {
+    built := execute_collection_query_json(app, ws_id, bid, req.body)
+    try send_json(res, built.status, built.body)
   }
 }
 
@@ -1277,63 +1712,135 @@ fn handle_promote_block(res: *http.Response, req: *const http.Request, app: *Ser
   }
 }
 
+fn execute_search_nodes_with_reader(reng: *core.Engine, ws_id: i64, q: str, limit: i64, mode: str) JsonJobBuilt in region {
+  nodes: []const core.Node
+  all_models: []const core.NodeModelRow
+  all_props: []const core.NodeProp
+  ok := true
+  for _ in 0..1 {
+    if mode == "hybrid" || mode == "semantic" {
+      hits := core.hybrid_search_nodes(reng, ws_id, q, limit, mode) catch {
+        ok = false
+        break
+      }
+      hnodes: [..]core.Node
+      for h in hits { #push(&hnodes, h.node) }
+      nodes = hnodes[..]
+    } else {
+      nodes = core.search_nodes(reng, ws_id, q, limit) catch {
+        ok = false
+        break
+      }
+    }
+  }
+  if ok {
+    filtered := filter_nodes_with_omitted_by_acl(reng, ws_id, nodes, [])
+    nodes = filtered.nodes
+  }
+  if ok && nodes.len > 0 {
+    all_models = core.list_node_models_for_nodes(reng, ws_id, nodes) catch []
+    all_props = core.list_props_for_nodes(reng, ws_id, nodes) catch []
+  }
+  if !ok {
+    return .{ status: 500, body: encode_error("search failed") }
+  }
+  return .{ status: 200, body: encode_nodes_preloaded_opts(nodes, all_models, all_props, -1) }
+}
+
+fn execute_search_nodes_json(app: *ServerApp, ws_id: i64, q: str, limit: i64, mode: str) JsonJobBuilt in region {
+  rlease := acquire_reader(app)
+  defer release_reader(rlease)
+  return execute_search_nodes_with_reader(rlease.engine, ws_id, q, limit, mode)
+}
+
+struct SearchNodesJob {
+  meta: AsyncJobMeta,
+  ws_id: i64,
+  limit: i64,
+  q_buf: [1024]u8,
+  q_len: usize,
+  mode_buf: [32]u8,
+  mode_len: usize,
+}
+
+fn run_search_nodes_job(job: *SearchNodesJob) {
+  apply_pool_vault_tls(&job.meta)
+  defer reset_vault_caller()
+  region work_reg(label: "server.search_nodes_job", limit: 64 * 1024 * 1024) {
+    q := #cast(str, job.q_buf[..job.q_len])
+    mode := #cast(str, job.mode_buf[..job.mode_len])
+    built := execute_search_nodes_json(job.meta.app, job.ws_id, q, job.limit, mode)
+    job.meta.result_slot = publish_async_result(built.status, #cast([]const u8, built.body), false, "")
+  }
+}
+
+fn finish_search_nodes_job(res: *http.Response, req: *const http.Request, job: *SearchNodesJob) !io.IoErr {
+  try finish_json_async_job(res, req, &job.meta)
+}
+
 fn handle_search_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  region req_reg(label: "server.search_nodes", limit: 64 * 1024 * 1024) {
-    ws_id := parse_id_param(req, "ws") catch {
+  ws_id := parse_id_param(req, "ws") catch {
+    region err_reg(label: "server.search_err", limit: 64 * 1024) {
       try send_json(res, 400, encode_error("invalid workspace id"))
+    }
+    return
+  }
+  qbuf: [1024]u8
+  q := http.query_or(req, "q", qbuf[..], "") catch ""
+  lbuf: [64]u8
+  lstr := http.query_or(req, "limit", lbuf[..], "50") catch "50"
+  limit := parse.value<i64>(lstr) catch 50
+  mbuf: [32]u8
+  mode := http.query_or(req, "mode", mbuf[..], "fts") catch "fts"
+
+  // Fast-path isolation for warm cached semantic matrix hits: when a spare reader
+  // slot is immediately available (non-blocking), answer directly without queueing
+  // behind slow calendar.ics / collection queries in the FIFO job pool.
+  if mode == "semantic" && app != nil && app.engine != nil && core.embedding_cache_has(app.engine.boot_nonce, ws_id) {
+    fast_lease := try_acquire_reader_nonblocking(app)
+    if fast_lease.engine != nil {
+      region sem_fast_reg(label: "server.search_semantic_fast", limit: 16 * 1024 * 1024) {
+        built := execute_search_nodes_with_reader(fast_lease.engine, ws_id, q, limit, mode)
+        release_reader(fast_lease)
+        try send_json(res, built.status, built.body)
+      }
       return
     }
-    qbuf: [1024]u8
-    q := http.query_or(req, "q", qbuf[..], "") catch ""
-    lbuf: [64]u8
-    lstr := http.query_or(req, "limit", lbuf[..], "50") catch "50"
-    limit := parse.value<i64>(lstr) catch 50
-    mbuf: [32]u8
-    mode := http.query_or(req, "mode", mbuf[..], "fts") catch "fts"
-    nodes: []const core.Node
-    all_models: []const core.NodeModelRow
-    all_props: []const core.NodeProp
-    ok := true
-    {
-      rlease := acquire_reader(app)
-      defer release_reader(rlease)
-      reng := rlease.engine
-      for _ in 0..1 {
-        if mode == "hybrid" || mode == "semantic" {
-          hits := core.hybrid_search_nodes(reng, ws_id, q, limit, mode) catch {
-            ok = false
-            break
-          }
-          hnodes: [..]core.Node
-          for h in hits { #push(&hnodes, h.node) }
-          nodes = hnodes[..]
-        } else {
-          nodes = core.search_nodes(reng, ws_id, q, limit) catch {
-            ok = false
-            break
-          }
-        }
-      }
-      if ok {
-        filtered := filter_nodes_with_omitted_by_acl(reng, ws_id, nodes, [])
-        nodes = filtered.nodes
-      }
-      if ok && nodes.len > 0 {
-        all_models = core.list_node_models_for_nodes(reng, ws_id, nodes) catch []
-        all_props = core.list_props_for_nodes(reng, ws_id, nodes) catch []
-      }
+  }
+
+  job := evented.job<SearchNodesJob>(res)
+  if job != nil {
+    job.meta = capture_async_meta(app)
+    job.ws_id = ws_id
+    job.limit = limit
+    job.q_len = slice.copy(job.q_buf[..], q)
+    job.mode_len = slice.copy(job.mode_buf[..], mode)
+    offloaded := true
+    evented.run<SearchNodesJob>(res, job, run_search_nodes_job, finish_search_nodes_job) catch {
+      offloaded = false
     }
-    if !ok {
-      try send_json(res, 500, encode_error("search failed"))
-      return
-    }
-    try send_json(res, 200, encode_nodes_preloaded_opts(nodes, all_models, all_props, -1))
+    if offloaded { return }
+  }
+  region req_reg(label: "server.search_nodes", limit: 64 * 1024 * 1024) {
+    built := execute_search_nodes_json(app, ws_id, q, limit, mode)
+    try send_json(res, built.status, built.body)
   }
 }
 
 // Batch create/patch up to 200 nodes in a single HTTP round-trip for fast
 // agent/CLI workflows. Each item in `ops` specifies `op: "create" | "patch"`.
 const MaxBatchMutateOps: usize = 200
+
+struct BatchOutcome {
+  idx: usize,
+  op: str,
+  has_id: bool,
+  id: i64,
+  ok: bool,
+  err: str,
+  node: core.Node,
+  inline_json: str,
+}
 
 fn handle_batch_mutate_nodes(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region req_reg(label: "server.batch_mutate_nodes", limit: 32 * 1024 * 1024) {
@@ -1366,28 +1873,69 @@ fn handle_batch_mutate_nodes(res: *http.Response, req: *const http.Request, app:
 
     actor := request_actor(req)
     caller_user := current_vault_username()
-    out_b := strings.make_builder(256 + op_count * 256)
-    strings.push(&out_b, "{\"results\":[")
     ok_count: usize = 0
     err_count: usize = 0
-    idx: usize = 0
+
+    // Detect if any target node id is patched more than once in the same batch;
+    // when all targets are distinct (the common case), batch-load post-read models
+    // & props once after the loop instead of 2 queries per op.
+    has_dup_patch_id := false
+    {
+      seen_patch: map[i64]bool
+      defer #clear(&seen_patch)
+      scan_op := ops_val.first
+      for scan_op != nil {
+        op_s := json.get<str>(scan_op, "op") catch ""
+        if op_s == "patch" || op_s == "update" {
+          pid := json.get<i64>(scan_op, "id") catch 0
+          if pid > 0 {
+            if pid in seen_patch {
+              has_dup_patch_id = true
+              break
+            }
+            #set(&seen_patch, pid, true)
+          }
+        }
+        scan_op = scan_op.next
+      }
+    }
+
+    outcomes: [..]BatchOutcome
+    #reserve(&outcomes, op_count)
+    ok_nodes: [..]core.Node
+    if !has_dup_patch_id { #reserve(&ok_nodes, op_count) }
+    batch_models: []core.NodeModelRow
+    batch_props: []core.NodeProp
+    commit_err := false
 
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       core.prime_workspace_perm_flags(app.engine, ws_id)
 
+      outer_tx := core.EngineTx{}
+      outer_tx_open := false
+      for _ in 0..1 {
+        outer_tx = core.begin_outer_tx(app.engine) catch { break }
+        outer_tx_open = outer_tx.open
+      }
+      defer {
+        if outer_tx_open {
+          core.rollback_outer_tx_if_open(app.engine, &outer_tx)
+        }
+      }
+
+      idx: usize = 0
       next_op := ops_val.first
       for next_op != nil {
         item := next_op
         next_op = next_op.next
-        if idx > 0 { strings.push(&out_b, ",") }
         op_name := json.get<str>(item, "op") catch ""
         if op_name == "create" {
           title := json.get<str>(item, "title") catch ""
           if strings.trim(title).len == 0 {
             err_count += 1
-            strings.push_format(&out_b, "{{\"index\":{},\"op\":\"create\",\"ok\":false,\"error\":\"title is required\"}}", idx)
+            #push(&outcomes, .{ idx: idx, op: "create", ok: false, err: "title is required" })
             idx += 1
             continue
           }
@@ -1410,7 +1958,7 @@ fn handle_batch_mutate_nodes(res: *http.Response, req: *const http.Request, app:
           }
           if op_err.len > 0 {
             err_count += 1
-            strings.push_format(&out_b, "{{\"index\":{},\"op\":\"create\",\"ok\":false,\"error\":{}}}", idx, json.write_string(op_err))
+            #push(&outcomes, .{ idx: idx, op: "create", ok: false, err: op_err })
           } else {
             create_props := props
             if perm.owner_field.len > 0 {
@@ -1424,6 +1972,13 @@ fn handle_batch_mutate_nodes(res: *http.Response, req: *const http.Request, app:
                 val_dcf: caller_user,
               })
               create_props = stamped[..]
+            }
+            sp_ok := false
+            if outer_tx_open {
+              for _ in 0..1 {
+                core.savepoint_begin(app.engine, "sp_batch_op") catch { break }
+                sp_ok = true
+              }
             }
             made := core.MadePage{}
             created_ok := true
@@ -1445,22 +2000,29 @@ fn handle_batch_mutate_nodes(res: *http.Response, req: *const http.Request, app:
               }
             }
             if !created_ok {
+              if sp_ok { core.savepoint_rollback(app.engine, "sp_batch_op") }
               msg := core.last_error(app.engine)
               if msg.len == 0 { msg = "failed to create node" }
               err_count += 1
-              strings.push_format(&out_b, "{{\"index\":{},\"op\":\"create\",\"ok\":false,\"error\":{}}}", idx, json.write_string(msg))
+              #push(&outcomes, .{ idx: idx, op: "create", ok: false, err: mem.clone(msg) })
             } else {
+              if sp_ok { core.savepoint_release(app.engine, "sp_batch_op") catch {} }
               ok_count += 1
-              nm := core.list_node_models(app.engine, made.node.id) catch []
-              np := core.list_props(app.engine, made.node.id) catch []
-              strings.push_format(&out_b, "{{\"index\":{},\"op\":\"create\",\"ok\":true,\"node\":{}}}", idx, encode_node_parts(made.node, nm, np))
+              if has_dup_patch_id {
+                nm := core.list_node_models(app.engine, made.node.id) catch []
+                np := core.list_props(app.engine, made.node.id) catch []
+                #push(&outcomes, .{ idx: idx, op: "create", ok: true, node: made.node, inline_json: encode_node_parts(made.node, nm, np) })
+              } else {
+                #push(&ok_nodes, made.node)
+                #push(&outcomes, .{ idx: idx, op: "create", ok: true, node: made.node })
+              }
             }
           }
         } else if op_name == "patch" || op_name == "update" {
           node_id := json.get<i64>(item, "id") catch 0
           if node_id <= 0 {
             err_count += 1
-            strings.push_format(&out_b, "{{\"index\":{},\"op\":\"patch\",\"ok\":false,\"error\":\"id is required\"}}", idx)
+            #push(&outcomes, .{ idx: idx, op: "patch", ok: false, err: "id is required" })
             idx += 1
             continue
           }
@@ -1496,8 +2058,15 @@ fn handle_batch_mutate_nodes(res: *http.Response, req: *const http.Request, app:
           }
           if perm_err.len > 0 {
             err_count += 1
-            strings.push_format(&out_b, "{{\"index\":{},\"op\":\"patch\",\"id\":{},\"ok\":false,\"error\":{}}}", idx, node_id, json.write_string(perm_err))
+            #push(&outcomes, .{ idx: idx, op: "patch", has_id: true, id: node_id, ok: false, err: perm_err })
           } else {
+            sp_ok := false
+            if outer_tx_open {
+              for _ in 0..1 {
+                core.savepoint_begin(app.engine, "sp_batch_op") catch { break }
+                sp_ok = true
+              }
+            }
             patched := core.Node{}
             patched_ok := true
             for _ in 0..1 {
@@ -1513,22 +2082,98 @@ fn handle_batch_mutate_nodes(res: *http.Response, req: *const http.Request, app:
               }
             }
             if !patched_ok {
+              if sp_ok { core.savepoint_rollback(app.engine, "sp_batch_op") }
               msg := core.last_error(app.engine)
               if msg.len == 0 { msg = "node not found" }
               err_count += 1
-              strings.push_format(&out_b, "{{\"index\":{},\"op\":\"patch\",\"id\":{},\"ok\":false,\"error\":{}}}", idx, node_id, json.write_string(msg))
+              #push(&outcomes, .{ idx: idx, op: "patch", has_id: true, id: node_id, ok: false, err: mem.clone(msg) })
             } else {
+              if sp_ok { core.savepoint_release(app.engine, "sp_batch_op") catch {} }
               ok_count += 1
-              nm := core.list_node_models(app.engine, patched.id) catch []
-              np := core.list_props(app.engine, patched.id) catch []
-              strings.push_format(&out_b, "{{\"index\":{},\"op\":\"patch\",\"id\":{},\"ok\":true,\"node\":{}}}", idx, patched.id, encode_node_parts(patched, nm, np))
+              if has_dup_patch_id {
+                nm := core.list_node_models(app.engine, patched.id) catch []
+                np := core.list_props(app.engine, patched.id) catch []
+                #push(&outcomes, .{ idx: idx, op: "patch", has_id: true, id: patched.id, ok: true, node: patched, inline_json: encode_node_parts(patched, nm, np) })
+              } else {
+                #push(&ok_nodes, patched)
+                #push(&outcomes, .{ idx: idx, op: "patch", has_id: true, id: patched.id, ok: true, node: patched })
+              }
             }
           }
         } else {
           err_count += 1
-          strings.push_format(&out_b, "{{\"index\":{},\"op\":{},\"ok\":false,\"error\":\"unsupported op (use create or patch)\"}}", idx, json.write_string(op_name))
+          #push(&outcomes, .{ idx: idx, op: op_name, ok: false, err: "unsupported op (use create or patch)" })
         }
         idx += 1
+      }
+
+      if outer_tx_open {
+        for _ in 0..1 {
+          core.commit_outer_tx(app.engine, &outer_tx) catch {
+            commit_err = true
+            break
+          }
+          outer_tx_open = false
+        }
+      }
+      if !commit_err && !has_dup_patch_id && ok_nodes.len > 0 {
+        batch_models = core.list_node_models_for_nodes(app.engine, ws_id, ok_nodes[..]) catch []
+        batch_props = core.list_props_for_nodes(app.engine, ws_id, ok_nodes[..]) catch []
+      }
+    }
+
+    if commit_err {
+      try send_json(res, 500, encode_error("failed to commit batch transaction"))
+      return
+    }
+
+    out_b := strings.make_builder(256 + op_count * 256)
+    strings.push(&out_b, "{\"results\":[")
+    for oi in 0..outcomes.len {
+      oc := outcomes[oi]
+      if oi > 0 { strings.push(&out_b, ",") }
+      if !oc.ok {
+        if oc.has_id {
+          strings.push_format(&out_b, "{{\"index\":{},\"op\":{},\"id\":{},\"ok\":false,\"error\":{}}}", oc.idx, json.write_string(oc.op), oc.id, json.write_string(oc.err))
+        } else {
+          strings.push_format(&out_b, "{{\"index\":{},\"op\":{},\"ok\":false,\"error\":{}}}", oc.idx, json.write_string(oc.op), json.write_string(oc.err))
+        }
+      } else {
+        njson := oc.inline_json
+        if njson.len == 0 {
+          w_size := core.node_json_size(oc.node) + 512
+          // Estimate extra space for this node's models & props via binary search in batch arrays.
+          m_lo: usize = 0
+          m_hi: usize = batch_models.len
+          for m_lo < m_hi {
+            mid := m_lo + (m_hi - m_lo) / 2
+            if batch_models[mid].node_id < oc.node.id { m_lo = mid + 1 } else { m_hi = mid }
+          }
+          m_end := m_lo
+          for m_end < batch_models.len && batch_models[m_end].node_id == oc.node.id {
+            w_size += jsize(batch_models[m_end].name)
+            m_end += 1
+          }
+          p_lo: usize = 0
+          p_hi: usize = batch_props.len
+          for p_lo < p_hi {
+            mid := p_lo + (p_hi - p_lo) / 2
+            if batch_props[mid].node_id < oc.node.id { p_lo = mid + 1 } else { p_hi = mid }
+          }
+          p_end := p_lo
+          for p_end < batch_props.len && batch_props[p_end].node_id == oc.node.id {
+            w_size += core.prop_json_size(batch_props[p_end])
+            p_end += 1
+          }
+          nw := json.writer(#alloc_many(u8, w_size))
+          core.write_node_preloaded_opts(&nw, oc.node, batch_models[m_lo..m_end], batch_props[p_lo..p_end], true)
+          njson = finish_or_fail(&nw)
+        }
+        if oc.has_id {
+          strings.push_format(&out_b, "{{\"index\":{},\"op\":{},\"id\":{},\"ok\":true,\"node\":{}}}", oc.idx, json.write_string(oc.op), oc.id, njson)
+        } else {
+          strings.push_format(&out_b, "{{\"index\":{},\"op\":{},\"ok\":true,\"node\":{}}}", oc.idx, json.write_string(oc.op), njson)
+        }
       }
     }
 

@@ -163,15 +163,25 @@ export function SettingsModal({
   const [renameWsDraft, setRenameWsDraft] = useState("");
   const [wsBusy, setWsBusy] = useState(false);
   const [settingsTab, setSettingsTab] = useState<
-    "appearance" | "integrations" | "publish" | "workspaces" | "servers" | "storage"
+    "appearance" | "account" | "storage" | "workspaces" | "servers" | "publish" | "integrations"
   >("appearance");
   const tabScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const bodyScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const tabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
   const tabBarWidthRef = useRef(0);
+  const deferTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (deferTimerRef.current) {
+        clearTimeout(deferTimerRef.current);
+        deferTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const selectSettingsTab = (
-    next: "appearance" | "integrations" | "publish" | "workspaces" | "servers" | "storage",
+    next: "appearance" | "account" | "storage" | "workspaces" | "servers" | "publish" | "integrations",
   ) => {
     void Haptics.selectionAsync();
     setSettingsTab(next);
@@ -183,9 +193,18 @@ export function SettingsModal({
     }
   };
 
+  // Defer modal-to-modal handoffs on iOS so the closing <Modal> finishes dismissing before opening the next one.
   const closeThen = (fn: () => void) => {
     onClose();
-    fn();
+    if (Platform.OS === "ios") {
+      if (deferTimerRef.current) clearTimeout(deferTimerRef.current);
+      deferTimerRef.current = setTimeout(() => {
+        deferTimerRef.current = null;
+        fn();
+      }, 260);
+    } else {
+      fn();
+    }
   };
 
   const refreshCacheStats = () => {
@@ -232,7 +251,7 @@ export function SettingsModal({
   };
 
   // UX-07: Only clear read-only offline caches here; never wipe unsynced offline mutations!
-  const handleClearCache = async () => {
+  const executeClearCache = async () => {
     const n = await clearOfflineCache();
     refreshCacheStats();
     onCacheCleared();
@@ -244,6 +263,31 @@ export function SettingsModal({
     Alert.alert(
       "Offline Cache Cleared",
       `Removed ${n} cached file${n === 1 ? "" : "s"}.${preservedNote}`,
+    );
+  };
+
+  const handleClearCache = () => {
+    const sizeNote =
+      cacheStats.totalBytes !== undefined
+        ? `${formatCacheBytes(cacheStats.totalBytes)} (${cacheStats.fileCount} file${cacheStats.fileCount === 1 ? "" : "s"})`
+        : `${cacheStats.fileCount} cached file${cacheStats.fileCount === 1 ? "" : "s"}`;
+    const unsyncedNote =
+      pendingOfflineCount > 0
+        ? `\n\nYour ${pendingOfflineCount} unsynced offline edit${pendingOfflineCount === 1 ? "" : "s"} will be kept, but cached offline page copies will need to be re-downloaded when online.`
+        : "\n\nDownloaded offline page copies and images will need a network connection to reload.";
+    Alert.alert(
+      "Clear Offline Cache?",
+      `Remove ${sizeNote} of cached offline copies from this device?${unsyncedNote}`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Clear Cache",
+          style: "destructive",
+          onPress: () => {
+            void executeClearCache();
+          },
+        },
+      ],
     );
   };
 
@@ -364,11 +408,12 @@ export function SettingsModal({
         {(
           [
             { id: "appearance", label: "Appearance", Icon: IconSliders },
-            { id: "publish", label: "Publish", Icon: IconGlobe },
-            { id: "integrations", label: "Integrations", Icon: IconZap },
+            { id: "account", label: "Account", Icon: IconShield },
+            { id: "storage", label: "Storage", Icon: IconDownload },
             { id: "workspaces", label: "Workspaces", Icon: IconDatabase },
             { id: "servers", label: "Servers", Icon: IconServer },
-            { id: "storage", label: "Storage", Icon: IconShield },
+            { id: "publish", label: "Publish", Icon: IconGlobe },
+            { id: "integrations", label: "Integrations", Icon: IconZap },
           ] as const
         ).map((tab) => {
           const active = settingsTab === tab.id;
@@ -628,7 +673,7 @@ export function SettingsModal({
                 Daily Notes
               </Text>
               <Text style={{ fontSize: 12, color: theme.textMuted, marginTop: 2 }}>
-                Show Daily note buttons in the bottom bar, new tab screen, and command palette.
+                Show Daily note shortcuts on the new tab screen and in the command palette.
               </Text>
             </View>
             <Switch
@@ -1121,165 +1166,249 @@ export function SettingsModal({
         </View>
         )}
 
-        {/* Storage & Session */}
+        {/* Account & Sign Out (top-level tab) */}
+        {settingsTab === "account" && (
+        <>
+          <View style={styles.section}>
+            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>ACCOUNT &amp; SESSION</Text>
+            <View style={[styles.card, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+              {activeServer ? (
+                <>
+                  <View
+                    style={[
+                      styles.listRow,
+                      { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.rowSep },
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.dot,
+                        { backgroundColor: connected ? theme.ok : theme.warn },
+                      ]}
+                    />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <Text style={[styles.rowTxt, { color: theme.text }]} numberOfLines={1}>
+                        {activeServer.username ? `@${activeServer.username}` : activeServer.name}
+                      </Text>
+                      <Text style={[styles.rowSub, { color: theme.textMuted }]} numberOfLines={1}>
+                        {activeServer.name}
+                        {activeServer.activeVaultTitle ? ` · ${activeServer.activeVaultTitle}` : ""}
+                        {connected ? " · Connected" : " · Offline"}
+                      </Text>
+                    </View>
+                  </View>
+
+                  {onOpenServerAdmin && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Server Accounts, Vaults and Backups"
+                      style={styles.listRow}
+                      onPress={() => {
+                        void Haptics.selectionAsync();
+                        closeThen(onOpenServerAdmin);
+                      }}
+                    >
+                      <IconShield size={15} color={theme.accent} />
+                      <View style={{ flex: 1 }}>
+                        <Text style={[styles.rowTxt, { color: theme.text }]}>
+                          Server Accounts, Vaults &amp; Backups
+                        </Text>
+                        <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                          Password, email, sessions, devices, API keys, members &amp; backups
+                        </Text>
+                      </View>
+                    </Pressable>
+                  )}
+                </>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Connect to a server"
+                  style={styles.listRow}
+                  onPress={() => closeThen(onAddServer)}
+                >
+                  <IconServer size={15} color={theme.accent} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.rowTxt, { color: theme.text }]}>Connect to a Server</Text>
+                    <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                      Sign in to sync your notes across devices
+                    </Text>
+                  </View>
+                </Pressable>
+              )}
+            </View>
+          </View>
+
+          {activeServer && (
+            <View style={styles.section}>
+              <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>SIGN OUT</Text>
+              <View style={[styles.card, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Sign out of ${activeServer.name}`}
+                  style={styles.listRow}
+                  onPress={() => {
+                    const totalUnsynced = Math.max(pendingOfflineCount, totalServerPendingCount);
+                    const unsyncedWarning =
+                      totalUnsynced > 0
+                        ? `\n\nWarning: ${totalUnsynced} unsynced offline edit${totalUnsynced === 1 ? "" : "s"} across this server will be permanently discarded.`
+                        : "";
+                    Alert.alert(
+                      "Sign Out & Remove Server",
+                      `Disconnect from ${activeServer.name} and clear its offline cache?${unsyncedWarning}`,
+                      [
+                        { text: "Cancel", style: "cancel" },
+                        {
+                          text: "Sign Out",
+                          style: "destructive",
+                          onPress: () => {
+                            onRemoveServer(activeServer.id);
+                            onClose();
+                          },
+                        },
+                      ],
+                    );
+                  }}
+                >
+                  <IconLogout size={15} color={theme.err} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.rowTxt, { color: theme.err }]}>
+                      Sign Out of {activeServer.name}
+                    </Text>
+                    <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                      Disconnect this device and remove local cached data for this server
+                    </Text>
+                  </View>
+                </Pressable>
+              </View>
+            </View>
+          )}
+        </>
+        )}
+
+        {/* Storage & Offline Sync */}
         {settingsTab === "storage" && (
-        <View style={styles.section}>
-          <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
-            ADMIN, STORAGE &amp; SESSION
-          </Text>
-          <View style={[styles.card, { backgroundColor: theme.bg, borderColor: theme.border }]}>
-            {onOpenServerAdmin && activeServer && (
-              <Pressable
-                style={[
-                  styles.listRow,
-                  { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.rowSep },
-                ]}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  closeThen(onOpenServerAdmin);
-                }}
-              >
-                <IconShield size={15} color={theme.accent} />
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.rowTxt, { color: theme.text }]}>
-                    Server Accounts, Vaults &amp; Backups
-                  </Text>
-                  <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                    Password, email, sessions, devices, API keys, members &amp; backups
-                  </Text>
+        <>
+          <View style={styles.section}>
+            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+              OFFLINE SYNC &amp; DOWNLOAD
+            </Text>
+            <View style={[styles.card, { backgroundColor: theme.bg, borderColor: theme.border }]}>
+              {onDownloadVaultOffline && activeServer && activeServer.activeUrl !== "local://device" ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Download full vault for offline reading"
+                  disabled={downloadingOffline || !connected}
+                  style={[
+                    styles.listRow,
+                    totalServerPendingCount > pendingOfflineCount && onSyncAllVaults
+                      ? {
+                          borderBottomWidth: StyleSheet.hairlineWidth,
+                          borderBottomColor: theme.rowSep,
+                          opacity: !connected ? 0.5 : 1,
+                        }
+                      : { opacity: !connected ? 0.5 : 1 },
+                  ]}
+                  onPress={() => void handleDownloadOffline()}
+                >
+                  {downloadingOffline ? (
+                    <ActivityIndicator size="small" color={theme.accent} />
+                  ) : (
+                    <IconDownload size={15} color={theme.accent} />
+                  )}
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.rowTxt, { color: theme.text }]}>
+                      {downloadingOffline ? "Downloading Vault…" : "Download Vault for Offline"}
+                    </Text>
+                    <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                      {offlineDownloadMsg ||
+                        "Cache all page bodies on this device for full offline reading and search"}
+                    </Text>
+                  </View>
+                </Pressable>
+              ) : (
+                <View style={styles.listRow}>
+                  <IconDownload size={15} color={theme.textMuted} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.rowTxt, { color: theme.text }]}>Local Device Storage</Text>
+                    <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                      Notes in this vault are stored directly on this device.
+                    </Text>
+                  </View>
                 </View>
-              </Pressable>
-            )}
-            {onDownloadVaultOffline && activeServer && activeServer.activeUrl !== "local://device" && (
+              )}
+
+              {totalServerPendingCount > pendingOfflineCount && onSyncAllVaults && (
+                <Pressable
+                  style={styles.listRow}
+                  onPress={() => {
+                    void Haptics.selectionAsync();
+                    onSyncAllVaults();
+                  }}
+                >
+                  <IconRefresh size={15} color={theme.warn} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.rowTxt, { color: theme.text }]}>
+                      Sync Other Vaults ({totalServerPendingCount - pendingOfflineCount} pending)
+                    </Text>
+                    <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                      Flush queued offline edits waiting in other vaults on this server
+                    </Text>
+                  </View>
+                </Pressable>
+              )}
+            </View>
+          </View>
+
+          <View style={styles.section}>
+            <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
+              CACHE MAINTENANCE
+            </Text>
+            <View style={[styles.card, { backgroundColor: theme.bg, borderColor: theme.border }]}>
               <Pressable
                 accessibilityRole="button"
-                accessibilityLabel="Download full vault for offline reading"
-                disabled={downloadingOffline || !connected}
+                accessibilityLabel="Clear offline cache"
                 style={[
                   styles.listRow,
-                  {
+                  pendingOfflineCount > 0 && {
                     borderBottomWidth: StyleSheet.hairlineWidth,
                     borderBottomColor: theme.rowSep,
-                    opacity: !connected ? 0.5 : 1,
                   },
                 ]}
-                onPress={() => void handleDownloadOffline()}
+                onPress={handleClearCache}
               >
-                {downloadingOffline ? (
-                  <ActivityIndicator size="small" color={theme.accent} />
-                ) : (
-                  <IconDownload size={15} color={theme.accent} />
-                )}
+                <IconTrash size={15} color={theme.warn} />
                 <View style={{ flex: 1 }}>
-                  <Text style={[styles.rowTxt, { color: theme.text }]}>
-                    {downloadingOffline ? "Downloading Vault…" : "Download Vault for Offline"}
-                  </Text>
+                  <Text style={[styles.rowTxt, { color: theme.text }]}>Clear Offline Cache</Text>
                   <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                    {offlineDownloadMsg ||
-                      "Cache all page bodies on this device for full offline reading and search"}
+                    {cacheStats.totalBytes !== undefined
+                      ? `${formatCacheBytes(cacheStats.totalBytes)} · ${cacheStats.fileCount} file${cacheStats.fileCount === 1 ? "" : "s"}${
+                          cacheStats.imageCount ? ` (${cacheStats.imageCount} img)` : ""
+                        } · asks before clearing · keeps unsynced edits`
+                      : `${cacheStats.fileCount} cached file${cacheStats.fileCount === 1 ? "" : "s"} on device · asks before clearing · keeps unsynced edits`}
                   </Text>
                 </View>
               </Pressable>
-            )}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Clear offline cache"
-              style={[
-                styles.listRow,
-                { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.rowSep },
-              ]}
-              onPress={() => void handleClearCache()}
-            >
-              <IconTrash size={15} color={theme.textSoft} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.rowTxt, { color: theme.text }]}>Clear Offline Cache</Text>
-                <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                  {cacheStats.totalBytes !== undefined
-                    ? `${formatCacheBytes(cacheStats.totalBytes)} · ${cacheStats.fileCount} file${cacheStats.fileCount === 1 ? "" : "s"}${
-                        cacheStats.imageCount ? ` (${cacheStats.imageCount} img)` : ""
-                      } · keeps unsynced edits`
-                    : `${cacheStats.fileCount} cached file${cacheStats.fileCount === 1 ? "" : "s"} on device · keeps unsynced edits`}
-                </Text>
-              </View>
-            </Pressable>
 
-            {pendingOfflineCount > 0 && (
-              <Pressable
-                style={[
-                  styles.listRow,
-                  { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.rowSep },
-                ]}
-                onPress={handleDiscardPendingEdits}
-              >
-                <IconTrash size={15} color={theme.err} />
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.rowTxt, { color: theme.err }]}>
-                    Discard Unsynced Offline Edits ({pendingOfflineCount})
-                  </Text>
-                  <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                    Only discards queued edits in the active vault &amp; workspace
-                  </Text>
-                </View>
-              </Pressable>
-            )}
-
-            {totalServerPendingCount > pendingOfflineCount && onSyncAllVaults && (
-              <Pressable
-                style={[
-                  styles.listRow,
-                  { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.rowSep },
-                ]}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  onSyncAllVaults();
-                }}
-              >
-                <IconRefresh size={15} color={theme.warn} />
-                <View style={{ flex: 1 }}>
-                  <Text style={[styles.rowTxt, { color: theme.text }]}>
-                    Sync Other Vaults ({totalServerPendingCount - pendingOfflineCount} pending)
-                  </Text>
-                  <Text style={[styles.rowSub, { color: theme.textMuted }]}>
-                    Flush queued offline edits waiting in other vaults on this server
-                  </Text>
-                </View>
-              </Pressable>
-            )}
-
-            {activeServer && (
-              <Pressable
-                style={styles.listRow}
-                onPress={() => {
-                  const totalUnsynced = Math.max(pendingOfflineCount, totalServerPendingCount);
-                  const unsyncedWarning =
-                    totalUnsynced > 0
-                      ? `\n\nWarning: ${totalUnsynced} unsynced offline edit${totalUnsynced === 1 ? "" : "s"} across this server will be permanently discarded.`
-                      : "";
-                  Alert.alert(
-                    "Sign Out & Remove Server",
-                    `Disconnect from ${activeServer.name} and clear its offline cache?${unsyncedWarning}`,
-                    [
-                      { text: "Cancel", style: "cancel" },
-                      {
-                        text: "Sign Out",
-                        style: "destructive",
-                        onPress: () => {
-                          onRemoveServer(activeServer.id);
-                          onClose();
-                        },
-                      },
-                    ],
-                  );
-                }}
-              >
-                <IconLogout size={15} color={theme.err} />
-                <Text style={[styles.rowTxt, { color: theme.err }]}>
-                  Sign Out of {activeServer.name}
-                </Text>
-              </Pressable>
-            )}
+              {pendingOfflineCount > 0 && (
+                <Pressable
+                  style={styles.listRow}
+                  onPress={handleDiscardPendingEdits}
+                >
+                  <IconTrash size={15} color={theme.err} />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.rowTxt, { color: theme.err }]}>
+                      Discard Unsynced Offline Edits ({pendingOfflineCount})
+                    </Text>
+                    <Text style={[styles.rowSub, { color: theme.textMuted }]}>
+                      Only discards queued edits in the active vault &amp; workspace
+                    </Text>
+                  </View>
+                </Pressable>
+              )}
+            </View>
           </View>
-        </View>
+        </>
         )}
       </ScrollView>
     </BottomSheet>

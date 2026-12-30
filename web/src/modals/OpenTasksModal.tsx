@@ -1,3 +1,4 @@
+import "../styles/05-dashboard-blocks.css";
 import "../styles/07-modals-lazy.css";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { TrackrNode } from "../api";

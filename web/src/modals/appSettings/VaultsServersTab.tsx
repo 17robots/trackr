@@ -210,12 +210,15 @@ export function VaultsServersTab(props: VaultsServersTabProps) {
         </div>
       </Show>
 
-      <Show when={props.connected && props.showItem("vaults", "workspaces vault create rename delete switch")}>
+      <Show when={props.connected && props.showItem("vaults", "workspaces partitions spaces vault create rename delete switch")}>
         <div class="field">
           <label>
-            <span>Workspaces in this vault</span>
+            <span>Vault Partitions</span>
             <span class="muted">{props.serverWorkspaces.length} total</span>
           </label>
+          <div class="muted" style="font-size: 11.5px; margin-bottom: 6px">
+            Separate partitions inside this vault, each with its own pages and collections.
+          </div>
           <div style="display: flex; flex-direction: column; gap: 4px">
             <For each={props.serverWorkspaces}>
               {(w) => {
@@ -334,7 +337,7 @@ export function VaultsServersTab(props: VaultsServersTabProps) {
             <input
               class="input compact"
               style="flex: 1"
-              placeholder="New workspace name (e.g. Work, Personal)..."
+              placeholder="New partition name (e.g. Work, Personal)..."
               value={newWorkspaceName()}
               onInput={(e) => setNewWorkspaceName(e.currentTarget.value)}
             />
@@ -343,7 +346,7 @@ export function VaultsServersTab(props: VaultsServersTabProps) {
               class="btn compact primary"
               disabled={!newWorkspaceName().trim()}
             >
-              + Create Workspace
+              + Create Partition
             </button>
           </form>
         </div>

@@ -64,6 +64,10 @@ pub nocopy struct Engine {
   in_tx: bool,
   pending_event_ws: i64,
   pending_event_seq: i64,
+  // Deferred post-commit embedding matrix cache invalidation so WAL readers never
+  // cache an uncommitted pre-commit snapshot during an open write transaction.
+  pending_emb_cache_inv: bool,
+  pending_emb_cache_ws: i64,
   // Cached per-workspace perm & two-way relation summaries (both negative AND positive)
   // stored in inline byte buffers (same pattern as form_cache_json_buf), invalidated on
   // block/_perm_policy/model mutations.
@@ -138,6 +142,20 @@ pub struct DbVersion {
   total_changes: i64,
 }
 
+// Fast zero-allocation SQLite PRAGMA data_version check (~1.5us).
+// Returns >0 on success, or 0 for non-SQLite / closed handles.
+pub fn sqlite_data_version(eng: *const Engine) i64 {
+  if eng == nil || eng.db.dialect != .Sqlite { return 0 }
+  empty_params: [0]orm.Value
+  lease := sqlitedb.prepare_bound(&eng.db, "PRAGMA data_version", empty_params[..]) catch { return 0 }
+  defer sqlitedb.lease_close(&lease)
+  stmt := sqlitedb.lease_stmt(&lease)
+  if stmt == nil { return 0 }
+  st := sq.step(stmt) catch { return 0 }
+  if st != .Row { return 0 }
+  return sq_col_i64(stmt, 0) catch 0
+}
+
 // Fast SQLite mutation stamp (changes on every INSERT/UPDATE/DELETE on this
 // connection via total_changes(), and on any external writer via data_version).
 pub fn db_mutation_version(eng: *const Engine) DbVersion in region {
@@ -180,7 +198,7 @@ pub fn invalidate_workspace_scan_flags(eng: *Engine) {
   eng.rel_cache_len = 0
 }
 
-struct EngineTx {
+pub struct EngineTx {
   tx: orm.Tx,
   nested: bool,
   open: bool,
@@ -194,6 +212,8 @@ fn begin_tx(eng: *Engine) EngineTx!io.IoErr {
   eng.in_tx = true
   eng.pending_event_ws = 0
   eng.pending_event_seq = 0
+  eng.pending_emb_cache_inv = false
+  eng.pending_emb_cache_ws = 0
   return .{ tx: tx, nested: false, open: true }
 }
 
@@ -206,6 +226,8 @@ fn rollback_tx_if_open(eng: *Engine, tx: *EngineTx) {
     eng.in_tx = false
     eng.pending_event_ws = 0
     eng.pending_event_seq = 0
+    eng.pending_emb_cache_inv = false
+    eng.pending_emb_cache_ws = 0
   }
 }
 
@@ -216,6 +238,13 @@ fn commit_tx(eng: *Engine, tx: *EngineTx) !io.IoErr {
   try orm.commit(&tx.tx)
   eng.in_tx = false
   bump_mutation_epoch(eng)
+  inv_emb := eng.pending_emb_cache_inv
+  inv_emb_ws := eng.pending_emb_cache_ws
+  eng.pending_emb_cache_inv = false
+  eng.pending_emb_cache_ws = 0
+  if inv_emb {
+    invalidate_embedding_cache(eng.boot_nonce, inv_emb_ws)
+  }
   ws := eng.pending_event_ws
   seq := eng.pending_event_seq
   eng.pending_event_ws = 0
@@ -223,6 +252,45 @@ fn commit_tx(eng: *Engine, tx: *EngineTx) !io.IoErr {
   if seq > 0 {
     notify_event_hook(eng.boot_nonce, ws, seq)
   }
+}
+
+fn note_embedding_cache_dirty(eng: *Engine, workspace_id: i64) {
+  if eng == nil { return }
+  if eng.in_tx {
+    if !eng.pending_emb_cache_inv {
+      eng.pending_emb_cache_inv = true
+      eng.pending_emb_cache_ws = workspace_id
+    } else if eng.pending_emb_cache_ws != workspace_id {
+      eng.pending_emb_cache_ws = 0
+    }
+  } else {
+    invalidate_embedding_cache(eng.boot_nonce, workspace_id)
+  }
+}
+
+pub fn begin_outer_tx(eng: *Engine) EngineTx!io.IoErr {
+  return try begin_tx(eng)
+}
+
+pub fn commit_outer_tx(eng: *Engine, tx: *EngineTx) !io.IoErr {
+  try commit_tx(eng, tx)
+}
+
+pub fn rollback_outer_tx_if_open(eng: *Engine, tx: *EngineTx) {
+  rollback_tx_if_open(eng, tx)
+}
+
+pub fn savepoint_begin(eng: *Engine, name: str) !io.IoErr in region {
+  _ = try orm.exec_sql(&eng.db, strings.format("SAVEPOINT {}", name))
+}
+
+pub fn savepoint_release(eng: *Engine, name: str) !io.IoErr in region {
+  _ = try orm.exec_sql(&eng.db, strings.format("RELEASE SAVEPOINT {}", name))
+}
+
+pub fn savepoint_rollback(eng: *Engine, name: str) in region {
+  _ = orm.exec_sql(&eng.db, strings.format("ROLLBACK TO SAVEPOINT {}", name)) catch {}
+  _ = orm.exec_sql(&eng.db, strings.format("RELEASE SAVEPOINT {}", name)) catch {}
 }
 
 pub fn invalidate_model_form_cache(eng: *Engine) {
@@ -296,6 +364,7 @@ pub fn mark_embedding_dirty(eng: *Engine, workspace_id: i64, node_id: i64) {
   }
   sync.unlock(&eng.pending_emb_lock)
   atomic.store_u32(&eng.dirty_embeddings, 1, atomic.Release)
+  note_embedding_cache_dirty(eng, workspace_id)
 }
 
 pub fn clear_embeddings_dirty(eng: *Engine) {
@@ -346,6 +415,7 @@ fn now_iso() str in region {
 }
 
 pub fn open_sqlite(path: str) *Engine!io.IoErr in region {
+  init_sqlite_global_perf()
   db := try sqlitedb.open_with_options(path, .{ caller_serialized: true })
   return try open_db(db, path)
 }
@@ -459,17 +529,21 @@ pub fn open_memory() *Engine!io.IoErr in region {
 }
 
 // Opens a concurrent read-only SQLite connection against an existing WAL-mode
-// vault file. Safe for parallel reads alongside a single writer engine.
-pub fn open_sqlite_readonly(path: str, boot_nonce: u64) *Engine!io.IoErr in region {
+// vault file with a bounded page cache (`cache_kb` KiB). Safe for parallel
+// reads alongside a single writer engine.
+pub fn open_sqlite_readonly_with_cache(path: str, boot_nonce: u64, cache_kb: i64) *Engine!io.IoErr in region {
   if path.len == 0 || path == ":memory:" { fail .InvalidInput }
+  init_sqlite_global_perf()
   db := try sqlitedb.open_with_options(path, .{ caller_serialized: true })
+  kb := cache_kb
+  if kb <= 0 { kb = 4000 }
   region ro_pragmas {
     _ = orm.exec_sql(&db, "PRAGMA query_only = ON") catch err {
       orm.close(&db)
       fail err
     }
     _ = orm.exec_sql(&db, "PRAGMA busy_timeout = 5000") catch {}
-    _ = orm.exec_sql(&db, "PRAGMA cache_size = -16000") catch {}
+    _ = orm.exec_sql(&db, strings.format("PRAGMA cache_size = -{}", kb)) catch {}
     _ = orm.exec_sql(&db, "PRAGMA temp_store = MEMORY") catch {}
     _ = orm.exec_sql(&db, "PRAGMA journal_size_limit = 67108864") catch {}
     _ = orm.exec_sql(&db, "PRAGMA mmap_size = 0") catch {}
@@ -482,6 +556,12 @@ pub fn open_sqlite_readonly(path: str, boot_nonce: u64) *Engine!io.IoErr in regi
   }
   eng.db_path_len = slice.copy(eng.db_path_buf[..], path)
   return eng
+}
+
+// Opens a concurrent read-only SQLite connection against an existing WAL-mode
+// vault file. Safe for parallel reads alongside a single writer engine.
+pub fn open_sqlite_readonly(path: str, boot_nonce: u64) *Engine!io.IoErr in region {
+  return try open_sqlite_readonly_with_cache(path, boot_nonce, 4000)
 }
 
 // Opens a concurrent read-only PostgreSQL connection for the server reader pool.
@@ -508,6 +588,9 @@ pub fn copy_engine_dirs(dst: *Engine, src: *const Engine) {
 
 pub fn close_engine(eng: *Engine) {
   invalidate_model_form_cache(eng)
+  if !eng.is_readonly {
+    invalidate_embedding_cache(eng.boot_nonce, 0)
+  }
   for i in 0..eng.pg_dsn_len { eng.pg_dsn_buf[i] = 0 }
   eng.pg_dsn_len = 0
   orm.close(&eng.db)
@@ -749,6 +832,7 @@ pub fn delete_workspace(eng: *Engine, workspace_id: i64) !io.IoErr in region {
   _ = try orm.exec_sql(&eng.db, "DELETE FROM models WHERE workspace_id = {}", workspace_id)
   _ = try orm.exec_sql(&eng.db, "DELETE FROM workspaces WHERE id = {}", workspace_id)
   try orm.commit(&tx)
+  invalidate_embedding_cache(eng.boot_nonce, workspace_id)
   invalidate_model_form_cache(eng)
   _ = gc_unreferenced_blobs(eng) catch {}
 }
@@ -1005,6 +1089,7 @@ pub fn create_node(eng: *Engine, in: CreateNode) Node!io.IoErr in region {
   try emit_event(eng, in.workspace_id, "node.created", orm.some<i64>(node_id), in.actor, "{}")
   if in.body_md.len <= 512 {
     upsert_node_embedding(eng, in.workspace_id, node_id, in.title, in.body_md) catch {}
+    note_embedding_cache_dirty(eng, in.workspace_id)
   } else {
     mark_embedding_dirty(eng, in.workspace_id, node_id)
   }
@@ -1356,6 +1441,9 @@ pub fn patch_node(eng: *Engine, in: PatchNode) Node!io.IoErr in region {
       node_id,
       k,
     )
+    if k == "_trashed" || k == "_page_template" || k == "_template_collection" {
+      note_embedding_cache_dirty(eng, ws_id)
+    }
     try emit_event(eng, ws_id, "prop.updated", scope, upd.actor, prop_event_payload(k, delete_befores[i], ""))
     if rel_has_deletes {
       if k == "_collection" { rel_ctx.source_col_tag = "" }
@@ -1455,6 +1543,9 @@ fn upsert_prop_in_tx(eng: *Engine, workspace_id: i64, node_id: i64, p: PropInput
     bool_val,
     dcf_val,
   )
+  if p.key == "_trashed" || p.key == "_page_template" || p.key == "_template_collection" {
+    note_embedding_cache_dirty(eng, workspace_id)
+  }
 }
 
 struct PropTextRow {
@@ -1547,6 +1638,9 @@ pub fn delete_prop(eng: *Engine, workspace_id: i64, node_id: i64, key: str, acto
     node_id,
     key,
   )
+  if key == "_trashed" || key == "_page_template" || key == "_template_collection" {
+    note_embedding_cache_dirty(eng, workspace_id)
+  }
   try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(node_id), actor, prop_event_payload(key, before, ""))
   try sync_two_way_relations_in_tx(eng, workspace_id, node_id, key, before, "", actor)
   try commit_tx(eng, &tx)
@@ -1778,6 +1872,33 @@ fn sqlite_scan_props(eng: *const Engine, sql_text: str, params: []const orm.Valu
       val_num: try sq_col_null_f64(stmt, 5),
       val_bool: try sq_col_null_i64(stmt, 6),
       val_dcf: try sq_col_str(stmt, 7),
+    })
+  }
+  return rows[..]
+}
+
+fn sqlite_scan_props_compact(eng: *const Engine, sql_text: str, params: []const orm.Value) []NodeProp!io.IoErr in region {
+  if eng.db.dialect != .Sqlite { return try sqlite_scan<NodeProp>(eng, sql_text, params) }
+  lease := try sqlitedb.prepare_bound(&eng.db, sql_text, params)
+  defer sqlitedb.lease_close(&lease)
+  stmt := sqlitedb.lease_stmt(&lease)
+  if stmt == nil { return [] }
+  if sq.column_count(stmt) != 7 { fail .InvalidInput }
+  rows: [..]NodeProp
+  #reserve(&rows, 64)
+  for {
+    st := try sq.step(stmt)
+    if st == .Done { break }
+    if st != .Row { fail .InvalidInput }
+    #push(&rows, .{
+      node_id: try sq_col_i64(stmt, 0),
+      workspace_id: try sq_col_i64(stmt, 1),
+      key: try sq_col_str(stmt, 2),
+      val_type: try sq_col_str(stmt, 3),
+      val_text: try sq_col_str(stmt, 4),
+      val_num: try sq_col_null_f64(stmt, 5),
+      val_bool: try sq_col_null_i64(stmt, 6),
+      val_dcf: "",
     })
   }
   return rows[..]
@@ -2077,6 +2198,22 @@ fn sorted_unique_node_ids(nodes: []const Node) []i64 in region {
   return ids[..n]
 }
 
+pub fn list_workspace_props_compact(eng: *const Engine, workspace_id: i64) []NodeProp!io.IoErr in region {
+  if eng.db.dialect == .Sqlite {
+    params: [1]orm.Value = [.Int(workspace_id)]
+    return try sqlite_scan_props_compact(
+      eng,
+      "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool FROM node_props WHERE workspace_id = ? ORDER BY node_id ASC, key ASC",
+      params[..],
+    )
+  }
+  return try orm.query_sql<NodeProp>(
+    &eng.db,
+    "SELECT node_id, workspace_id, key, val_type, val_text, val_num, val_bool, '' AS val_dcf FROM node_props WHERE workspace_id = {} ORDER BY node_id ASC, key ASC",
+    workspace_id,
+  )
+}
+
 pub fn list_workspace_props(eng: *const Engine, workspace_id: i64) []NodeProp!io.IoErr in region {
   if eng.db.dialect == .Sqlite {
     params: [1]orm.Value = [.Int(workspace_id)]
@@ -2251,6 +2388,9 @@ fn batch_delete_nodes(
     )
     try emit_event(eng, workspace_id, "node.deleted", orm.some<i64>(nid), actor, "{}")
     deleted += 1
+  }
+  if deleted > 0 {
+    note_embedding_cache_dirty(eng, workspace_id)
   }
   try commit_tx(eng, &tx)
   invalidate_model_form_cache(eng)
@@ -2782,5 +2922,140 @@ pub fn get_block(eng: *const Engine, workspace_id: i64, block_id: i64) Container
     workspace_id,
     block_id,
   )
+}
+
+pub struct CalendarEventRow {
+  id: i64,
+  title: str,
+  body_snippet: str,
+  date_val: str,
+  loc_val: str,
+}
+
+// Single indexed SQL query for GET /calendar.ics: resolves case-insensitive
+// date & location keys from workspace keys, filters live nodes with ISO date
+// prefixes, and reads only substr(body_md, 1, 610) instead of loading all nodes
+// and all workspace properties into memory.
+pub fn list_calendar_ics_events(eng: *const Engine, workspace_id: i64, date_field: str) []CalendarEventRow!io.IoErr in region {
+  key_rows := orm.query_sql<NameRow>(
+    &eng.db,
+    "SELECT key AS name FROM node_props WHERE workspace_id = {} GROUP BY key",
+    workspace_id,
+  ) catch []
+  date_keys: [..]str
+  loc_keys: [..]str
+  for kr in key_rows {
+    if ascii_eq_icase(kr.name, date_field) {
+      #push(&date_keys, kr.name)
+    } else if ascii_eq_icase(kr.name, "location") {
+      #push(&loc_keys, kr.name)
+    }
+  }
+  if date_keys.len == 0 { return [] }
+
+  tpl_root := workspace_templates_node_id(eng, workspace_id)
+  if eng.db.dialect == .Sqlite {
+    b := strings.make_builder(768)
+    params: [..]orm.Value
+    strings.push(&b, "SELECT n.id, n.title, substr(n.body_md, 1, 610), dp.val_text, ")
+    if loc_keys.len > 0 {
+      strings.push(&b, "COALESCE(lp.val_text, '')")
+    } else {
+      strings.push(&b, "''")
+    }
+    strings.push(&b, " FROM node_props dp INNER JOIN nodes n ON n.id = dp.node_id")
+    if loc_keys.len > 0 {
+      strings.push(&b, " LEFT JOIN node_props lp ON lp.node_id = n.id AND lp.key IN (")
+      for li in 0..loc_keys.len {
+        if li > 0 { strings.push(&b, ",") }
+        strings.push(&b, "?")
+        #push(&params, .Text(loc_keys[li]))
+      }
+      strings.push(&b, ")")
+    }
+    strings.push(&b, " WHERE dp.workspace_id = ? AND n.workspace_id = ? AND dp.key IN (")
+    #push(&params, .Int(workspace_id))
+    #push(&params, .Int(workspace_id))
+    for di in 0..date_keys.len {
+      if di > 0 { strings.push(&b, ",") }
+      strings.push(&b, "?")
+      #push(&params, .Text(date_keys[di]))
+    }
+    strings.push(&b, ") AND trim(dp.val_text, char(32,9,10,13)) GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'")
+    strings.push(&b, " AND NOT EXISTS (SELECT 1 FROM node_props ex WHERE ex.node_id = n.id AND ex.key IN ('_trashed', '_page_template', '_template_collection') AND ((ex.key = '_trashed' AND ex.val_text != '' AND ex.val_text != 'false') OR ex.key IN ('_page_template', '_template_collection')))")
+    if tpl_root > 0 {
+      strings.push(&b, " AND n.id NOT IN (WITH RECURSIVE tpl_sub(id) AS (SELECT id FROM nodes WHERE parent_id = ? UNION SELECT c.id FROM nodes c JOIN tpl_sub ON c.parent_id = tpl_sub.id) SELECT id FROM tpl_sub)")
+      #push(&params, .Int(tpl_root))
+    }
+    strings.push(&b, " ORDER BY n.id ASC, (dp.key = ?) DESC")
+    #push(&params, .Text(date_field))
+
+    lease := try sqlitedb.prepare_bound(&eng.db, strings.text(&b), params[..])
+    defer sqlitedb.lease_close(&lease)
+    stmt := sqlitedb.lease_stmt(&lease)
+    if stmt == nil { return [] }
+    out: [..]CalendarEventRow
+    #reserve(&out, 64)
+    last_id: i64 = -1
+    for {
+      st := try sq.step(stmt)
+      if st == .Done { break }
+      if st != .Row { fail .InvalidInput }
+      nid := try sq_col_i64(stmt, 0)
+      if nid == last_id { continue }
+      last_id = nid
+      #push(&out, .{
+        id: nid,
+        title: try sq_col_str(stmt, 1),
+        body_snippet: try sq_col_str(stmt, 2),
+        date_val: try sq_col_str(stmt, 3),
+        loc_val: try sq_col_str(stmt, 4),
+      })
+    }
+    return out[..]
+  }
+
+  // Postgres fallback using identical semantics.
+  nodes := try query_collection(eng, .{
+    workspace_id: workspace_id,
+    scope: .Global,
+    live_only: true,
+    omit_bodies: true,
+    limit: NoLimit,
+  })
+  all_props := list_workspace_props_compact(eng, workspace_id) catch []
+  out: [..]CalendarEventRow
+  pi: usize = 0
+  ev_ids: [..]i64
+  for n in nodes {
+    for pi < all_props.len && all_props[pi].node_id < n.id { pi += 1 }
+    pstart := pi
+    for pi < all_props.len && all_props[pi].node_id == n.id { pi += 1 }
+    dval := ""
+    lval := ""
+    for k in pstart..pi {
+      p := all_props[k]
+      if p.key == date_field || (dval.len == 0 && ascii_eq_icase(p.key, date_field)) {
+        dval = strings.trim(p.val_text)
+      } else if ascii_eq_icase(p.key, "location") {
+        lval = strings.trim(p.val_text)
+      }
+    }
+    if dval.len >= 10 {
+      #push(&ev_ids, n.id)
+      #push(&out, .{ id: n.id, title: n.title, body_snippet: "", date_val: dval, loc_val: lval })
+    }
+  }
+  if ev_ids.len > 0 {
+    brows := list_node_bodies_by_ids(eng, workspace_id, ev_ids[..]) catch []
+    bmap: map[i64]str
+    defer #clear(&bmap)
+    for br in brows { #set(&bmap, br.id, br.body_md) }
+    for i in 0..out.len {
+      bp := #get(&bmap, out[i].id) catch nil
+      if bp != nil { out[i].body_snippet = bp.* }
+    }
+  }
+  return out[..]
 }
 

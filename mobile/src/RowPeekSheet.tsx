@@ -1,7 +1,8 @@
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Platform,
   Pressable,
   ScrollView,
@@ -209,7 +210,15 @@ export function RowPeekSheet({
   }, [rawRow, bodyStoreEntry]);
   const [titleDraft, setTitleDraft] = useState("");
   const [bodyDraft, setBodyDraft] = useState("");
+  const [initialBodyDraft, setInitialBodyDraft] = useState("");
   const [editingBody, setEditingBody] = useState(false);
+  const [propDrafts, setPropDrafts] = useState<Record<string, string>>({});
+  const propDraftsRef = useRef<Record<string, string>>({});
+  propDraftsRef.current = propDrafts;
+  const bodySelectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [programmaticBodySel, setProgrammaticBodySel] = useState<
+    { start: number; end: number } | undefined
+  >(undefined);
   const [propsExpandedOverride, setPropsExpandedOverride] = useState<boolean | null>(null);
   const [showEmptyProps, setShowEmptyProps] = useState(false);
   const [backlinksExpanded, setBacklinksExpanded] = useState(false);
@@ -227,7 +236,12 @@ export function RowPeekSheet({
     if (!row) return;
     setTitleDraft(row.title || "");
     setBodyDraft("");
+    setInitialBodyDraft("");
     setEditingBody(false);
+    propDraftsRef.current = {};
+    setPropDrafts({});
+    bodySelectionRef.current = { start: 0, end: 0 };
+    setProgrammaticBodySel(undefined);
     setPropsExpandedOverride(null);
     setShowEmptyProps(false);
     setBacklinksExpanded(false);
@@ -308,6 +322,58 @@ export function RowPeekSheet({
     ? [...primaryFields, ...hiddenEmptyFields]
     : primaryFields;
 
+  const commitPropField = (field: PeekFieldSpec, explicitText?: string) => {
+    if (!row || !canEdit) return;
+    const hasDraft =
+      explicitText !== undefined ||
+      Object.prototype.hasOwnProperty.call(propDraftsRef.current, field.name);
+    if (!hasDraft) return;
+    const nextRaw = explicitText !== undefined ? explicitText : propDraftsRef.current[field.name];
+    const trimmed = nextRaw.trim();
+    const rawVal = row.props?.[field.name];
+    const cur = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : "";
+    if (Object.prototype.hasOwnProperty.call(propDraftsRef.current, field.name)) {
+      const nextMap = { ...propDraftsRef.current };
+      delete nextMap[field.name];
+      propDraftsRef.current = nextMap;
+      setPropDrafts(nextMap);
+    }
+    if (trimmed === cur) return;
+    const typed: PropValue | null = !trimmed
+      ? null
+      : field.kind === "number" && !Number.isNaN(Number(trimmed))
+        ? Number(trimmed)
+        : trimmed;
+    onUpdateRowProps(row, { [field.name]: typed });
+  };
+
+  const commitDirtyProps = () => {
+    if (!row || !canEdit) return;
+    const drafts = propDraftsRef.current;
+    const keys = Object.keys(drafts);
+    if (keys.length === 0) return;
+    const patch: Record<string, PropValue | null> = {};
+    let hasChanges = false;
+    for (const name of keys) {
+      const field = fields.find((f) => f.name === name);
+      const trimmed = drafts[name].trim();
+      const rawVal = row.props?.[name];
+      const cur = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : "";
+      if (trimmed === cur) continue;
+      patch[name] = !trimmed
+        ? null
+        : field?.kind === "number" && !Number.isNaN(Number(trimmed))
+          ? Number(trimmed)
+          : trimmed;
+      hasChanges = true;
+    }
+    propDraftsRef.current = {};
+    setPropDrafts({});
+    if (hasChanges) {
+      onUpdateRowProps(row, patch);
+    }
+  };
+
   const commitTitleIfDirty = () => {
     if (!row || !canEdit || !onUpdateRow) return;
     const next = titleDraft.trim();
@@ -326,6 +392,7 @@ export function RowPeekSheet({
   };
 
   const handleClose = () => {
+    commitDirtyProps();
     commitTitleIfDirty();
     commitBodyIfEditing();
     setSelectPickerField(null);
@@ -334,6 +401,7 @@ export function RowPeekSheet({
   };
 
   const closePeekAndRun = (fn: () => void) => {
+    commitDirtyProps();
     commitTitleIfDirty();
     commitBodyIfEditing();
     setSelectPickerField(null);
@@ -348,6 +416,7 @@ export function RowPeekSheet({
 
   const stepSibling = (delta: -1 | 1) => {
     if (siblingIdx < 0 || !siblingRows || !onSelectSibling) return;
+    commitDirtyProps();
     commitTitleIfDirty();
     commitBodyIfEditing();
     const next = siblingRows[(siblingIdx + delta + siblingRows.length) % siblingRows.length];
@@ -362,8 +431,35 @@ export function RowPeekSheet({
     void Haptics.selectionAsync();
     const rawBody = row.body_md || "";
     const hasEmbeds = (peekBodyFlow?.ownedBlocks.length ?? 0) > 0;
-    setBodyDraft(hasEmbeds ? stripAllEmbedMarkers(rawBody) : rawBody);
+    const initial = hasEmbeds ? stripAllEmbedMarkers(rawBody) : rawBody;
+    setBodyDraft(initial);
+    setInitialBodyDraft(initial);
+    bodySelectionRef.current = { start: initial.length, end: initial.length };
+    setProgrammaticBodySel(undefined);
     setEditingBody(true);
+  };
+
+  const handleCancelBodyEdit = () => {
+    void Haptics.selectionAsync();
+    if (bodyDraft !== initialBodyDraft) {
+      Alert.alert(
+        "Discard changes?",
+        "You have unsaved edits to this note's body.",
+        [
+          { text: "Keep Editing", style: "cancel" },
+          {
+            text: "Discard",
+            style: "destructive",
+            onPress: () => {
+              setBodyDraft(initialBodyDraft);
+              setEditingBody(false);
+            },
+          },
+        ],
+      );
+      return;
+    }
+    setEditingBody(false);
   };
 
   const handleToggleTask = (realLine: number) => {
@@ -375,12 +471,24 @@ export function RowPeekSheet({
     }
   };
 
-  const appendMarkdownSnippet = (snippet: string) => {
+  const insertMarkdownAtCursor = (before: string, after = "") => {
     void Haptics.selectionAsync();
     setBodyDraft((prev) => {
-      if (!prev) return snippet;
-      const sep = prev.endsWith("\n") ? "" : "\n";
-      return `${prev}${sep}${snippet}`;
+      const len = prev.length;
+      const rawStart = bodySelectionRef.current.start;
+      const rawEnd = bodySelectionRef.current.end;
+      const start = Math.max(0, Math.min(len, Math.min(rawStart, rawEnd)));
+      const end = Math.max(start, Math.min(len, Math.max(rawStart, rawEnd)));
+      const selected = prev.slice(start, end);
+      const isLinePrefix = after === "" && (before === "- [ ] " || before === "## ");
+      const needsLeadingNewline = isLinePrefix && start > 0 && prev[start - 1] !== "\n";
+      const prefix = needsLeadingNewline ? `\n${before}` : before;
+      const next = `${prev.slice(0, start)}${prefix}${selected}${after}${prev.slice(end)}`;
+      const nextCursor = start + prefix.length + selected.length;
+      const nextSel = { start: nextCursor, end: nextCursor };
+      bodySelectionRef.current = nextSel;
+      setProgrammaticBodySel(nextSel);
+      return next;
     });
   };
 
@@ -984,12 +1092,21 @@ export function RowPeekSheet({
       );
     }
 
+    const basePropStr = rawVal !== undefined && rawVal !== null ? String(rawVal) : "";
+    const controlledPropVal = Object.prototype.hasOwnProperty.call(propDrafts, f.name)
+      ? propDrafts[f.name]
+      : basePropStr;
+
     return (
       <TextInput
-        key={`peek-${row.id}-${f.name}-${String(rawVal ?? "")}`}
+        key={`peek-${row.id}-${f.name}`}
         editable={canEdit}
         style={[styles.propTextInput, { color: theme.text }]}
-        defaultValue={rawVal !== undefined && rawVal !== null ? String(rawVal) : ""}
+        value={controlledPropVal}
+        onChangeText={(text) => {
+          propDraftsRef.current = { ...propDraftsRef.current, [f.name]: text };
+          setPropDrafts((prev) => ({ ...prev, [f.name]: text }));
+        }}
         keyboardType={
           f.kind === "number"
             ? Platform.OS === "ios"
@@ -1001,17 +1118,9 @@ export function RowPeekSheet({
         placeholder="Empty"
         placeholderTextColor={theme.textDim}
         returnKeyType="done"
-        onEndEditing={(e) => {
-          const trimmed = e.nativeEvent.text.trim();
-          const cur = rawVal !== undefined && rawVal !== null ? String(rawVal) : "";
-          if (trimmed === cur) return;
-          const typed: PropValue | null = !trimmed
-            ? null
-            : f.kind === "number" && !Number.isNaN(Number(trimmed))
-              ? Number(trimmed)
-              : trimmed;
-          onUpdateRowProps(row, { [f.name]: typed });
-        }}
+        onBlur={() => commitPropField(f)}
+        onEndEditing={(e) => commitPropField(f, e.nativeEvent.text)}
+        onSubmitEditing={(e) => commitPropField(f, e.nativeEvent.text)}
       />
     );
   };
@@ -1186,21 +1295,21 @@ export function RowPeekSheet({
                       <Pressable
                         hitSlop={4}
                         style={[styles.mdChip, { backgroundColor: theme.surfaceHover }]}
-                        onPress={() => appendMarkdownSnippet("- [ ] ")}
+                        onPress={() => insertMarkdownAtCursor("- [ ] ")}
                       >
                         <Text style={[styles.mdChipTxt, { color: theme.textSoft }]}>- [ ]</Text>
                       </Pressable>
                       <Pressable
                         hitSlop={4}
                         style={[styles.mdChip, { backgroundColor: theme.surfaceHover }]}
-                        onPress={() => appendMarkdownSnippet("## ")}
+                        onPress={() => insertMarkdownAtCursor("## ")}
                       >
                         <Text style={[styles.mdChipTxt, { color: theme.textSoft }]}>H2</Text>
                       </Pressable>
                       <Pressable
                         hitSlop={4}
                         style={[styles.mdChip, { backgroundColor: theme.surfaceHover }]}
-                        onPress={() => appendMarkdownSnippet("[[")}
+                        onPress={() => insertMarkdownAtCursor("[[", "]]")}
                       >
                         <Text style={[styles.mdChipTxt, { color: theme.textSoft }]}>[[]]</Text>
                       </Pressable>
@@ -1208,10 +1317,7 @@ export function RowPeekSheet({
                     <View style={styles.editActions}>
                       <Pressable
                         hitSlop={6}
-                        onPress={() => {
-                          void Haptics.selectionAsync();
-                          setEditingBody(false);
-                        }}
+                        onPress={handleCancelBodyEdit}
                       >
                         <Text style={{ fontSize: 12.5, color: theme.textMuted }}>Cancel</Text>
                       </Pressable>
@@ -1242,6 +1348,11 @@ export function RowPeekSheet({
                     multiline
                     textAlignVertical="top"
                     value={bodyDraft}
+                    selection={programmaticBodySel}
+                    onSelectionChange={(e) => {
+                      bodySelectionRef.current = e.nativeEvent.selection;
+                      if (programmaticBodySel) setProgrammaticBodySel(undefined);
+                    }}
                     onChangeText={setBodyDraft}
                     placeholder="Write in Markdown…"
                     placeholderTextColor={theme.textDim}

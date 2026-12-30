@@ -183,6 +183,106 @@ fn export_write_tracked_text(
   }
 }
 
+struct DeltaEventRow {
+  event_type: str,
+  node_id: orm.Null<i64>,
+  payload_json: str,
+}
+
+fn is_structural_prop_key(k: str) bool {
+  return k == "_trashed" || k == "_collection" || k == "_page_template" || k == "_backing_list"
+}
+
+fn try_export_workspace_delta(
+  snap_eng: *const Engine,
+  workspace_id: i64,
+  dir_path: str,
+  since_seq: i64,
+  out_snap_seq: *i64,
+  out_fp_delta: *u64,
+  out_report: *SyncReport,
+) bool in region {
+  if since_seq <= 0 || is_symlink_path(dir_path) { return false }
+  snap_seq := latest_event_seq(snap_eng, workspace_id) catch { return false }
+  if snap_seq <= since_seq {
+    if out_snap_seq != nil { out_snap_seq.* = snap_seq }
+    out_report.* = .{}
+    return true
+  }
+  evs := orm.query_sql<DeltaEventRow>(
+    &snap_eng.db,
+    "SELECT event_type, node_id, payload_json FROM events_log WHERE workspace_id = {} AND seq > {} ORDER BY seq ASC LIMIT 257",
+    workspace_id,
+    since_seq,
+  ) catch { return false }
+  if evs.len == 0 || evs.len > 256 { return false }
+
+  changed_ids: [..]i64
+  seen_ids: map[i64]bool
+  defer #clear(&seen_ids)
+  for ev in evs {
+    if !ev.node_id.valid || ev.node_id.value <= 0 { return false }
+    if ev.event_type == "node.updated" {
+      if ev.payload_json != "{\"body_only\":true}" { return false }
+    } else if ev.event_type == "prop.updated" {
+      // Parse property key from payload_json; structural props require full export.
+      doc := json.parse_borrowed(ev.payload_json) catch { return false }
+      pkey := json.get<str>(doc, "key") catch ""
+      if pkey.len == 0 || is_structural_prop_key(pkey) { return false }
+    } else {
+      return false
+    }
+    nid := ev.node_id.value
+    if !(nid in seen_ids) {
+      #set(&seen_ids, nid, true)
+      #push(&changed_ids, nid)
+    }
+  }
+  if changed_ids.len == 0 { return false }
+
+  manifest := load_mirror_manifest_full(dir_path)
+  defer clear_mirror_manifest_full(&manifest)
+  if !manifest.loaded || manifest.node_paths.len == 0 { return false }
+  for nid in changed_ids[..] {
+    if !(nid in manifest.node_paths) { return false }
+  }
+
+  changed_nodes := list_nodes_by_ids(snap_eng, workspace_id, changed_ids[..]) catch { return false }
+  if changed_nodes.len != changed_ids.len { return false }
+  for n in changed_nodes {
+    if n.view_mode == "collection" || n.view_mode == "canvas" { return false }
+  }
+  changed_models := list_node_models_for_nodes(snap_eng, workspace_id, changed_nodes) catch { return false }
+  changed_props := list_props_for_nodes(snap_eng, workspace_id, changed_nodes) catch { return false }
+
+  report := SyncReport{}
+  for n in changed_nodes {
+    rp := #get(&manifest.node_paths, n.id) catch nil
+    if rp == nil || rp.*.len == 0 { return false }
+    mrel := rp.*
+    fname := strings.format("{}/{}", dir_path, mrel)
+    md_text := format_node_markdown(n, changed_models, changed_props)
+    export_write_tracked_text(dir_path, mrel, fname, md_text, out_fp_delta, &report) catch { return false }
+    mh := sha256_hex(md_text)
+    #set(&manifest.file_hashes, mrel, mh)
+    report.nodes_exported += 1
+  }
+
+  write_mirror_manifest_with_nodes(
+    dir_path,
+    snap_seq,
+    manifest.file_order[..],
+    &manifest.file_hashes,
+    manifest.dir_order[..],
+    manifest.node_path_order[..],
+    &manifest.node_paths,
+  ) catch {}
+
+  if out_snap_seq != nil { out_snap_seq.* = snap_seq }
+  out_report.* = report
+  return true
+}
+
 fn export_workspace_dir_opt(
   eng: *const Engine,
   gate: *sq.Gate,
@@ -192,34 +292,75 @@ fn export_workspace_dir_opt(
   out_fp_delta: *u64,
   strip_layout: bool,
 ) SyncReport!io.IoErr {
+  return try export_workspace_dir_opt_since(eng, gate, workspace_id, dir_path, out_snap_seq, out_fp_delta, strip_layout, 0)
+}
+
+fn export_workspace_dir_opt_since(
+  eng: *const Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  dir_path: str,
+  out_snap_seq: *i64,
+  out_fp_delta: *u64,
+  strip_layout: bool,
+  since_seq: i64,
+) SyncReport!io.IoErr {
   if out_fp_delta != nil { out_fp_delta.* = 0 }
   region work {
-    // Snapshot all DB state into `work` before doing any disk I/O so `gate`
+    // Open a dedicated WAL reader connection when backed by on-disk SQLite so
+    // mirror snapshots and delta exports never hold `db_gate` or stall writes.
+    snap_eng: *const Engine = eng
+    ro: *Engine = nil
+    if gate != nil && eng.db.dialect == .Sqlite {
+      src_path := db_path(eng)
+      if src_path.len > 0 && src_path != ":memory:" {
+        ro = open_sqlite_readonly(src_path, eng.boot_nonce) catch nil
+        if ro != nil {
+          copy_engine_dirs(ro, eng)
+          snap_eng = ro
+        }
+      }
+    }
+    defer {
+      if ro != nil { close_engine(ro) }
+    }
+
+    // Fast path: incremental delta export when only non-structural node body/prop
+    // edits occurred since `since_seq`.
+    if since_seq > 0 && !strip_layout {
+      delta_rep := SyncReport{}
+      if ro == nil && gate != nil { sq.checkout(gate) }
+      used_delta := try_export_workspace_delta(snap_eng, workspace_id, dir_path, since_seq, out_snap_seq, out_fp_delta, &delta_rep)
+      if ro == nil && gate != nil { sq.checkin(gate) }
+      if used_delta { return delta_rep }
+    }
+
+    // Full snapshot all DB state into `work` before doing any disk I/O so `gate`
     // is never held across filesystem writes.
-    if gate != nil { sq.checkout(gate) }
-    snap_seq := latest_event_seq(eng, workspace_id) catch 0
-    bp := export_blueprint_dcf(eng, workspace_id) catch err {
-      if gate != nil { sq.checkin(gate) }
+    if ro == nil && gate != nil { sq.checkout(gate) }
+    snap_seq := latest_event_seq(snap_eng, workspace_id) catch 0
+    bp := export_blueprint_dcf(snap_eng, workspace_id) catch err {
+      if ro == nil && gate != nil { sq.checkin(gate) }
       fail err
     }
-    origin_str := workspace_origin(eng, workspace_id)
-    models := list_models(eng, workspace_id) catch err {
-      if gate != nil { sq.checkin(gate) }
+    origin_str := workspace_origin(snap_eng, workspace_id)
+    models := list_models(snap_eng, workspace_id) catch err {
+      if ro == nil && gate != nil { sq.checkin(gate) }
       fail err
     }
-    nodes := query_collection(eng, .{
+    nodes := query_collection(snap_eng, .{
       workspace_id: workspace_id,
       scope: .Global,
       limit: NoLimit,
     }) catch err {
-      if gate != nil { sq.checkin(gate) }
+      if ro == nil && gate != nil { sq.checkin(gate) }
       fail err
     }
-    all_models := list_workspace_node_models(eng, workspace_id) catch []
-    all_props := list_workspace_props(eng, workspace_id) catch []
-    all_blocks := list_all_blocks(eng, workspace_id) catch []
-    atts := list_attachments(eng, workspace_id, orm.none<i64>()) catch []
-    if gate != nil { sq.checkin(gate) }
+    all_models := list_workspace_node_models(snap_eng, workspace_id) catch []
+    all_props := list_workspace_props(snap_eng, workspace_id) catch []
+    all_blocks := list_all_blocks(snap_eng, workspace_id) catch []
+    atts := list_attachments(snap_eng, workspace_id, orm.none<i64>()) catch []
+    if ro == nil && gate != nil { sq.checkin(gate) }
     if out_snap_seq != nil { out_snap_seq.* = snap_seq }
 
     if is_symlink_path(dir_path) { fail .PermissionDenied }
@@ -234,8 +375,12 @@ fn export_workspace_dir_opt(
     exported_file_order: [..]str
     exported_dirs: map[str]bool
     exported_dir_order: [..]str
+    node_paths: map[i64]str
+    node_path_order: [..]i64
     #reserve(&exported_files, nodes.len + models.len + atts.len + 4)
     #reserve(&exported_dirs, nodes.len + 4)
+    #reserve(&node_paths, nodes.len)
+    #reserve(&node_path_order, nodes.len)
 
     // 1. Export hidden metadata into .trackr/ (zero visible plumbing files in user folders!)
     region scratch(from: &work) {
@@ -420,8 +565,11 @@ fn export_workspace_dir_opt(
           try export_write_tracked_text(dir_path, mrel, fname, md_text, out_fp_delta, &report)
           mh := sha256_hex(md_text)
           in work {
-            if !(mrel in exported_files) { #push(&exported_file_order, mem.clone(mrel)) }
-            #set(&exported_files, mem.clone(mrel), mem.clone(mh))
+            mrel_owned := mem.clone(mrel)
+            if !(mrel in exported_files) { #push(&exported_file_order, mrel_owned) }
+            #set(&exported_files, mrel_owned, mem.clone(mh))
+            if !(n.id in node_paths) { #push(&node_path_order, n.id) }
+            #set(&node_paths, n.id, mrel_owned)
           }
           report.nodes_exported += 1
         }
@@ -531,7 +679,7 @@ fn export_workspace_dir_opt(
     //    deletions) and save the updated manifest.
     region manifest_scratch(from: &work) {
       prune_stale_mirror_entries(dir_path, &exported_files, &exported_dirs, out_fp_delta)
-      write_mirror_manifest(dir_path, exported_file_order[..], &exported_files, exported_dir_order[..]) catch {}
+      write_mirror_manifest_with_nodes(dir_path, snap_seq, exported_file_order[..], &exported_files, exported_dir_order[..], node_path_order[..], &node_paths) catch {}
     }
 
     return report

@@ -1,3 +1,5 @@
+import "../styles/02-vault-switcher.css";
+import "../styles/02-login-screen.css";
 import "../styles/08-settings.css";
 import { For, Show, createEffect, createSignal, createUniqueId } from "solid-js";
 import type {

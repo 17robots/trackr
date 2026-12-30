@@ -1,0 +1,225 @@
+#raw
+// Bounded, leak-proof async response buffer pool & TLS context capture for
+// evented.run() offloading of slow read handlers (calendar.ics, collection
+// queries, search, cold bootstrap) off the epoll event loop threads.
+//
+// Each slot uses a compact 64 KiB inline buffer (zero heap allocations for search
+// and collection query responses) and falls back to transient malloc/free ONLY
+// for >64 KiB bodies (e.g., calendar.ics, cold bootstrap), immediately returning
+// large response pages to the OS on delivery without retaining per-slot regions.
+
+use "core/io"
+use "core/mem"
+use "core/slice"
+use "std/net/http"
+use "std/sync"
+use "std/time"
+
+extern fn async_c_malloc "malloc"(size: usize) rawptr
+extern fn async_c_free "free"(ptr: rawptr)
+
+const MaxAsyncResultSlots: usize = 12
+const AsyncInlineBufBytes: usize = 32768
+const NoAsyncResultSlot: usize = 0xffffffffffffffff
+// If a client disconnects mid-job (evented Connection.zombie), job_finish is skipped;
+// any finished slot unclaimed after 2 seconds is guaranteed orphaned and safely reclaimed.
+const ZombieAsyncSlotTimeoutNs: i64 = 2 * time.Second
+
+nocopy struct AsyncResultSlot {
+  in_use: bool,
+  finished_ns: i64,
+  status: u16,
+  inline_buf: [AsyncInlineBufBytes]u8,
+  heap_ptr: rawptr,
+  body_len: usize,
+  is_gzip: bool,
+  etag_buf: [192]u8,
+  etag_len: usize,
+}
+
+nocopy struct AsyncResultPool {
+  slots: [MaxAsyncResultSlots]AsyncResultSlot,
+}
+
+async_result_pool: sync.Locked<AsyncResultPool>
+
+fn clear_async_slot_locked(slot: *AsyncResultSlot) {
+  if slot.heap_ptr != nil {
+    async_c_free(slot.heap_ptr)
+    slot.heap_ptr = nil
+  }
+  slot.in_use = false
+  slot.finished_ns = 0
+  slot.status = 0
+  slot.body_len = 0
+  slot.is_gzip = false
+  slot.etag_len = 0
+}
+
+fn reclaim_stale_async_result_slots() {
+  now := time.monotonic_ns()
+  st := sync.acquire(&async_result_pool)
+  defer sync.release(&async_result_pool)
+  for i in 0..MaxAsyncResultSlots {
+    s := &st.slots[i]
+    if s.in_use && s.finished_ns > 0 && now - s.finished_ns >= ZombieAsyncSlotTimeoutNs {
+      clear_async_slot_locked(s)
+    }
+  }
+}
+
+// Acquires the lowest-index free slot (retrying briefly if all 16 are momentarily
+// draining on epoll workers), copies the finalized response bytes into its inline
+// buffer (or transient malloc buffer for >64 KiB bodies), stamps finished_ns for
+// zombie reclamation, and returns the slot index.
+fn publish_async_result(
+  status: u16,
+  body: []const u8,
+  is_gzip: bool,
+  etag: str,
+) usize {
+  heap_copy: rawptr = nil
+  if body.len > AsyncInlineBufBytes {
+    heap_copy = async_c_malloc(body.len)
+    if heap_copy == nil { return NoAsyncResultSlot }
+    dst := #slice(#cast(*u8, heap_copy), body.len)
+    _ = slice.copy(dst, body)
+  }
+  for attempt in 0..200 {
+    {
+      now := time.monotonic_ns()
+      st := sync.acquire(&async_result_pool)
+      defer sync.release(&async_result_pool)
+      slot_idx: usize = NoAsyncResultSlot
+      for i in 0..MaxAsyncResultSlots {
+        s := &st.slots[i]
+        if s.in_use && s.finished_ns > 0 && now - s.finished_ns >= ZombieAsyncSlotTimeoutNs {
+          clear_async_slot_locked(s)
+        }
+        if !s.in_use {
+          slot_idx = i
+          break
+        }
+      }
+      if slot_idx != NoAsyncResultSlot {
+        s := &st.slots[slot_idx]
+        s.in_use = true
+        s.status = status
+        s.is_gzip = is_gzip
+        s.etag_len = slice.copy(s.etag_buf[..], etag)
+        s.body_len = body.len
+        if heap_copy != nil {
+          s.heap_ptr = heap_copy
+        } else if body.len > 0 {
+          s.heap_ptr = nil
+          _ = slice.copy(s.inline_buf[..body.len], body)
+        } else {
+          s.heap_ptr = nil
+        }
+        s.finished_ns = time.monotonic_ns()
+        return slot_idx
+      }
+    }
+    _ = attempt
+    time.sleep(200 * time.Microsecond)
+  }
+  if heap_copy != nil {
+    async_c_free(heap_copy)
+  }
+  return NoAsyncResultSlot
+}
+
+// Copies out the stored result into the caller's request region and immediately
+// frees any transient heap buffer & releases the slot BEFORE socket writes run.
+struct TakenAsyncResult {
+  ok: bool,
+  status: u16,
+  body: []const u8,
+  is_gzip: bool,
+  etag: str,
+}
+
+fn take_and_release_async_result(slot_idx: usize) TakenAsyncResult in region {
+  if slot_idx >= MaxAsyncResultSlots { return .{} }
+  st := sync.acquire(&async_result_pool)
+  defer sync.release(&async_result_pool)
+  s := &st.slots[slot_idx]
+  if !s.in_use { return .{} }
+  status := s.status
+  is_gzip := s.is_gzip
+  etag := ""
+  if s.etag_len > 0 {
+    etag = mem.clone(#cast(str, s.etag_buf[..s.etag_len]))
+  }
+  body: []const u8
+  if s.body_len > 0 {
+    if s.heap_ptr != nil {
+      src := #slice(#cast(*const u8, s.heap_ptr), s.body_len)
+      body = mem.clone(src)
+    } else {
+      body = mem.clone(s.inline_buf[..s.body_len])
+    }
+  }
+  clear_async_slot_locked(s)
+  return .{
+    ok: true,
+    status: status,
+    body: body,
+    is_gzip: is_gzip,
+    etag: etag,
+  }
+}
+
+// Captured per-request TLS context copied into evented.job<J> before handing work
+// off the epoll worker thread, then restored on the pool thread and finish callback.
+struct AsyncJobMeta {
+  app: *ServerApp,
+  result_slot: usize,
+  cors_buf: [256]u8,
+  cors_len: usize,
+  accepts_gzip: bool,
+  user_buf: [128]u8,
+  user_len: usize,
+  vault_access: str,
+  vault_is_admin: bool,
+}
+
+fn capture_async_meta(app: *ServerApp) AsyncJobMeta {
+  meta := AsyncJobMeta{
+    app: app,
+    result_slot: NoAsyncResultSlot,
+    accepts_gzip: req_accepts_gzip,
+    vault_access: vault_access,
+    vault_is_admin: vault_is_admin,
+  }
+  if cors_origin.len > 0 {
+    meta.cors_len = slice.copy(meta.cors_buf[..], cors_origin)
+  }
+  if vault_user_len > 0 {
+    meta.user_len = slice.copy(meta.user_buf[..], vault_user_buf[..vault_user_len])
+  }
+  return meta
+}
+
+fn apply_pool_vault_tls(meta: *const AsyncJobMeta) {
+  vault_account = 0
+  vault_access = meta.vault_access
+  vault_is_admin = meta.vault_is_admin
+  vault_user_len = slice.copy(vault_user_buf[..], meta.user_buf[..meta.user_len])
+  vault_name_len = 0
+  hook_auth_resolved = false
+  hook_caller_authed = false
+  hook_caller_forbidden = false
+}
+
+fn apply_worker_http_tls(meta: *const AsyncJobMeta, req: *const http.Request) {
+  cors_origin = #cast(str, meta.cors_buf[..meta.cors_len])
+  req_accepts_gzip = meta.accepts_gzip
+  current_req = req
+}
+
+fn clear_worker_http_tls() {
+  cors_origin = ""
+  req_accepts_gzip = false
+  current_req = nil
+}

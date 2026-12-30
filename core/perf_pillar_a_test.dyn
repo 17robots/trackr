@@ -281,9 +281,9 @@ fn test_pillar_a_cache_sweeps_and_events_log_pruning() {
     }
     defer close_engine(eng)
 
-    // Verify 32 MiB SQLite cache_size.
+    // Verify 8 MiB SQLite writer cache_size (right-sized for single-vault RSS budget).
     cs := orm.query_sql<IdRow>(&eng.db, "PRAGMA cache_size") catch []
-    testing.expect(cs.len == 1 && cs[0].id == -32000, "PRAGMA cache_size is -32000 (32 MiB)")
+    testing.expect(cs.len == 1 && cs[0].id == -8000, "PRAGMA cache_size is -8000 (8 MiB)")
 
     // Verify gated sweeps ran once and cleared their pending_sweeps markers.
     testing.expect(!sweep_pending(eng, "block_templates"), "block_templates sweep marker cleared after open")

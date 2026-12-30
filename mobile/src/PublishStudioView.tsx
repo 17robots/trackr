@@ -985,9 +985,26 @@ export function MobilePublishPageStudio({
             </Pressable>
             {cfg.has_password ? (
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Remove site password"
                 style={[styles.btn, { borderColor: theme.err }]}
                 disabled={!canEdit || saving}
-                onPress={() => void savePatch({ clear_password: true }, "Password removed")}
+                onPress={() => {
+                  Alert.alert(
+                    "Remove Site Password?",
+                    "Anyone with the link will be able to read this published site without entering a password.",
+                    [
+                      { text: "Cancel", style: "cancel" },
+                      {
+                        text: "Remove Password",
+                        style: "destructive",
+                        onPress: () => {
+                          void savePatch({ clear_password: true }, "Password removed");
+                        },
+                      },
+                    ],
+                  );
+                }}
               >
                 <Text style={[styles.btnText, { color: theme.err }]}>Remove</Text>
               </Pressable>

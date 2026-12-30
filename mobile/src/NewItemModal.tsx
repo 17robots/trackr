@@ -349,7 +349,7 @@ export function NewItemModal({
     <BottomSheet
       visible={visible}
       onClose={onClose}
-      title="New"
+      title="New Item"
       headerRight={
         <Pressable
           onPress={onClose}
@@ -362,6 +362,9 @@ export function NewItemModal({
       }
     >
       <View style={styles.body}>
+        <Text style={{ fontSize: 12, color: theme.textMuted }}>
+          Tip: Tap + for an instant blank note · Hold + to pick a template, collection, or location.
+        </Text>
         {!connected && (
           <View
             style={[

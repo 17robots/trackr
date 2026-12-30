@@ -24,6 +24,12 @@ export interface PublishSiteModalProps {
   onPushRemote: () => Promise<PublishPushResult>;
   publicUrlFor: (cfg: PageShareConfig) => string;
   exportUrl: string;
+  askConfirm?: (opts: {
+    title: string;
+    message: string;
+    confirmLabel?: string;
+    danger?: boolean;
+  }) => Promise<boolean>;
   onToast?: (msg: string) => void;
   onChanged?: () => void;
 }
@@ -81,6 +87,68 @@ function suggestSlugFromTitle(title?: string): string {
     .replace(/^-+|-+$/g, "")
     .slice(0, 48);
   return clean || "my-site";
+}
+
+export interface PublishDraftInput {
+  mode: PublishMode;
+  slug: string;
+  siteTitle: string;
+  fallbackTitle: string;
+  siteDesc: string;
+  customDomain: string;
+  theme: PublishTheme;
+  accentColor: string;
+  customCss: string;
+  showNav: boolean;
+  showToc: boolean;
+  showGraph: boolean;
+  showBacklinks: boolean;
+  showSearch: boolean;
+  showProperties: boolean;
+  allowIndexing: boolean;
+  excludeDrafts: boolean;
+  excludedIds: number[];
+  autoUpdate: boolean;
+  expiresAt: string;
+  newPassword: string;
+  remoteHostUrl: string;
+  remoteSiteSlug: string;
+  remoteApiToken: string;
+}
+
+export function buildInitialPublishPatch(draft: PublishDraftInput): PageSharePatch {
+  const patch: PageSharePatch = {
+    mode: draft.mode,
+    slug: draft.slug.trim(),
+    site_title: draft.siteTitle.trim() || draft.fallbackTitle,
+    site_description: draft.siteDesc.trim(),
+    custom_domain: draft.customDomain.trim(),
+    theme: draft.theme,
+    accent_color: draft.accentColor.trim() || "#7c5cff",
+    custom_css: draft.customCss,
+    show_nav: draft.showNav,
+    show_toc: draft.showToc,
+    show_graph: draft.showGraph,
+    show_backlinks: draft.showBacklinks,
+    show_search: draft.showSearch,
+    show_properties: draft.showProperties,
+    allow_indexing: draft.allowIndexing,
+    exclude_drafts: draft.excludeDrafts,
+    excluded_node_ids: draft.excludedIds,
+    auto_update: draft.autoUpdate,
+    expires_at: draft.expiresAt.trim(),
+    remote_host_url: draft.remoteHostUrl.trim(),
+    remote_site_slug: draft.remoteSiteSlug.trim(),
+  };
+  const pw = draft.newPassword.trim();
+  if (pw) {
+    patch.password = pw;
+  }
+  const token = draft.remoteApiToken.trim();
+  if (token) {
+    patch.remote_api_token = token;
+  }
+  return patch;
 }
 
 export function PublishSiteModal(props: PublishSiteModalProps) {
@@ -231,7 +299,7 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
 
   const liveUrl = createMemo(() => (cfg().shared ? props.publicUrlFor(cfg()) : ""));
 
-  async function savePatch(patch: PageSharePatch, toastMsg?: string) {
+  async function savePatch(patch: PageSharePatch, toastMsg?: string): Promise<boolean> {
     setSaving(true);
     setError("");
     try {
@@ -239,43 +307,70 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
       hydrate(next);
       props.onChanged?.();
       if (toastMsg) props.onToast?.(toastMsg);
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       setSaving(false);
     }
   }
 
   async function handlePublishNow() {
-    await savePatch(
-      {
-        mode: mode(),
-        slug: slug().trim(),
-        site_title: siteTitle().trim() || props.page.title,
-        site_description: siteDesc().trim(),
-        theme: theme(),
-        accent_color: accentColor(),
-        show_nav: showNav(),
-        show_toc: showToc(),
-        show_graph: showGraph(),
-        show_backlinks: showBacklinks(),
-        show_search: showSearch(),
-        show_properties: showProperties(),
-        allow_indexing: allowIndexing(),
-        exclude_drafts: excludeDrafts(),
-        excluded_node_ids: excludedIds(),
-        auto_update: autoUpdate(),
-      },
+    const patch = buildInitialPublishPatch({
+      mode: mode(),
+      slug: slug(),
+      siteTitle: siteTitle(),
+      fallbackTitle: props.page.title,
+      siteDesc: siteDesc(),
+      customDomain: customDomain(),
+      theme: theme(),
+      accentColor: accentColor(),
+      customCss: customCss(),
+      showNav: showNav(),
+      showToc: showToc(),
+      showGraph: showGraph(),
+      showBacklinks: showBacklinks(),
+      showSearch: showSearch(),
+      showProperties: showProperties(),
+      allowIndexing: allowIndexing(),
+      excludeDrafts: excludeDrafts(),
+      excludedIds: excludedIds(),
+      autoUpdate: autoUpdate(),
+      expiresAt: expiresAt(),
+      newPassword: newPassword(),
+      remoteHostUrl: remoteHostUrl(),
+      remoteSiteSlug: remoteSiteSlug(),
+      remoteApiToken: remoteApiToken(),
+    });
+    const ok = await savePatch(
+      patch,
       mode() === "site" ? "Site published" : "Public link created",
     );
+    if (ok) {
+      setNewPassword("");
+      setRemoteApiToken("");
+    }
   }
 
   async function handleUnpublish() {
+    if (props.askConfirm) {
+      const ok = await props.askConfirm({
+        title: "Unpublish site?",
+        message:
+          "The published link will immediately stop working for anyone who has it. Your notes in Trackr are untouched.",
+        confirmLabel: "Unpublish",
+        danger: true,
+      });
+      if (!ok) return;
+    }
     setSaving(true);
     setError("");
     try {
       await props.onRevokeShare();
       hydrate({ shared: false });
+      setNewPassword("");
+      setRemoteApiToken("");
       props.onChanged?.();
       props.onToast?.("Site unpublished");
     } catch (e) {
@@ -364,8 +459,10 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
                   {cfg().auto_update !== false ? "Live · Auto-updating" : "Live"}
                 </span>
               </Show>
-              <Show when={cfg().has_password}>
-                <span class="pub-status-pill">🔒 Protected</span>
+              <Show when={cfg().has_password || (!cfg().shared && newPassword().trim().length > 0)}>
+                <span class="pub-status-pill">
+                  {cfg().has_password ? "🔒 Protected" : "🔒 Password ready"}
+                </span>
               </Show>
             </div>
             <div class="pub-studio-sub">
@@ -798,7 +895,16 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
                   value={customCss()}
                   onInput={(e) => setCustomCss(e.currentTarget.value)}
                 />
-                <Show when={cfg().shared}>
+                <Show
+                  when={cfg().shared}
+                  fallback={
+                    <Show when={customCss().trim()}>
+                      <div class="muted" style="font-size:11.5px">
+                        Custom CSS will be applied when you publish.
+                      </div>
+                    </Show>
+                  }
+                >
                   <div style="display:flex;justify-content:flex-end">
                     <button
                       type="button"
@@ -831,26 +937,35 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
                     value={newPassword()}
                     onInput={(e) => setNewPassword(e.currentTarget.value)}
                   />
-                  <button
-                    type="button"
-                    class="btn compact"
-                    disabled={saving() || !newPassword().trim()}
-                    onClick={async () => {
-                      await savePatch({ password: newPassword().trim() }, "Site password updated");
-                      setNewPassword("");
-                    }}
+                  <Show
+                    when={cfg().shared}
+                    fallback={
+                      <Show when={newPassword().trim()}>
+                        <span class="muted" style="font-size:11.5px;white-space:nowrap">Applied on publish</span>
+                      </Show>
+                    }
                   >
-                    {cfg().has_password ? "Update" : "Set"}
-                  </button>
-                  <Show when={cfg().has_password}>
                     <button
                       type="button"
-                      class="btn compact danger-hover"
-                      disabled={saving()}
-                      onClick={() => void savePatch({ clear_password: true }, "Site password removed")}
+                      class="btn compact"
+                      disabled={saving() || !newPassword().trim()}
+                      onClick={async () => {
+                        const ok = await savePatch({ password: newPassword().trim() }, "Site password updated");
+                        if (ok) setNewPassword("");
+                      }}
                     >
-                      Remove
+                      {cfg().has_password ? "Update" : "Set"}
                     </button>
+                    <Show when={cfg().has_password}>
+                      <button
+                        type="button"
+                        class="btn compact danger-hover"
+                        disabled={saving()}
+                        onClick={() => void savePatch({ clear_password: true }, "Site password removed")}
+                      >
+                        Remove
+                      </button>
+                    </Show>
                   </Show>
                 </div>
               </div>
@@ -867,14 +982,23 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
                     value={expiresAt().slice(0, 10)}
                     onInput={(e) => setExpiresAt(e.currentTarget.value)}
                   />
-                  <button
-                    type="button"
-                    class="btn compact"
-                    disabled={saving() || !cfg().shared}
-                    onClick={() => void savePatch({ expires_at: expiresAt().trim() }, expiresAt().trim() ? "Expiration saved" : "Expiration cleared")}
+                  <Show
+                    when={cfg().shared}
+                    fallback={
+                      <Show when={expiresAt().trim()}>
+                        <span class="muted" style="font-size:11.5px;white-space:nowrap">Applied on publish</span>
+                      </Show>
+                    }
                   >
-                    Save
-                  </button>
+                    <button
+                      type="button"
+                      class="btn compact"
+                      disabled={saving()}
+                      onClick={() => void savePatch({ expires_at: expiresAt().trim() }, expiresAt().trim() ? "Expiration saved" : "Expiration cleared")}
+                    >
+                      Save
+                    </button>
+                  </Show>
                 </div>
               </div>
 
@@ -931,14 +1055,23 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
                     value={customDomain()}
                     onInput={(e) => setCustomDomain(e.currentTarget.value)}
                   />
-                  <button
-                    type="button"
-                    class="btn compact"
-                    disabled={saving()}
-                    onClick={() => void savePatch({ custom_domain: customDomain().trim() }, customDomain().trim() ? "Custom domain saved" : "Custom domain cleared")}
+                  <Show
+                    when={cfg().shared}
+                    fallback={
+                      <Show when={customDomain().trim()}>
+                        <span class="muted" style="font-size:11.5px;white-space:nowrap">Applied on publish</span>
+                      </Show>
+                    }
                   >
-                    Save domain
-                  </button>
+                    <button
+                      type="button"
+                      class="btn compact"
+                      disabled={saving()}
+                      onClick={() => void savePatch({ custom_domain: customDomain().trim() }, customDomain().trim() ? "Custom domain saved" : "Custom domain cleared")}
+                    >
+                      Save domain
+                    </button>
+                  </Show>
                 </div>
                 <Show when={customDomain().trim()}>
                   <div class="pub-dns-card">
@@ -988,32 +1121,41 @@ export function PublishSiteModal(props: PublishSiteModalProps) {
                   value={remoteApiToken()}
                   onInput={(e) => setRemoteApiToken(e.currentTarget.value)}
                 />
-                <button
-                  type="button"
-                  class="btn compact"
-                  disabled={saving()}
-                  onClick={async () => {
-                    await savePatch(
-                      {
-                        remote_host_url: remoteHostUrl().trim(),
-                        remote_site_slug: remoteSiteSlug().trim(),
-                        ...(remoteApiToken().trim() ? { remote_api_token: remoteApiToken().trim() } : {}),
-                      },
-                      "Remote Publish Host saved",
-                    );
-                    setRemoteApiToken("");
-                  }}
+                <Show
+                  when={cfg().shared}
+                  fallback={
+                    <Show when={remoteHostUrl().trim() || remoteSiteSlug().trim() || remoteApiToken().trim()}>
+                      <span class="muted" style="font-size:11.5px;white-space:nowrap">Applied on publish</span>
+                    </Show>
+                  }
                 >
-                  Save host
-                </button>
-                <button
-                  type="button"
-                  class="btn compact primary"
-                  disabled={pushing() || !cfg().shared || !cfg().remote_host_url || !cfg().has_remote_token}
-                  onClick={() => void handlePushRemote()}
-                >
-                  {pushing() ? "Syncing…" : "Sync now"}
-                </button>
+                  <button
+                    type="button"
+                    class="btn compact"
+                    disabled={saving()}
+                    onClick={async () => {
+                      const ok = await savePatch(
+                        {
+                          remote_host_url: remoteHostUrl().trim(),
+                          remote_site_slug: remoteSiteSlug().trim(),
+                          ...(remoteApiToken().trim() ? { remote_api_token: remoteApiToken().trim() } : {}),
+                        },
+                        "Remote Publish Host saved",
+                      );
+                      if (ok) setRemoteApiToken("");
+                    }}
+                  >
+                    Save host
+                  </button>
+                  <button
+                    type="button"
+                    class="btn compact primary"
+                    disabled={pushing() || !cfg().shared || !cfg().remote_host_url || !cfg().has_remote_token}
+                    onClick={() => void handlePushRemote()}
+                  >
+                    {pushing() ? "Syncing…" : "Sync now"}
+                  </button>
+                </Show>
               </div>
               <Show when={cfg().last_synced_at || lastPushSummary()}>
                 <div class="pub-sync-meta">

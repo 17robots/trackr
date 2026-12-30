@@ -7,6 +7,7 @@ import {
   Platform,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Switch,
   Text,
@@ -14,8 +15,11 @@ import {
   View,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
+import type { File } from "expo-file-system";
+import * as Sharing from "expo-sharing";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { authHeaders, TrackrHttpError, trackrApi, vaultApiBase } from "./api";
+import { cleanupTempExportFile, writeTempExportFile } from "./cache";
 import {
   IconAlertCircle,
   IconCheck,
@@ -229,6 +233,8 @@ export function ServerAdminModal({
   const [backupsDir, setBackupsDir] = useState("");
   const [backups, setBackups] = useState<BackupInfo[]>([]);
   const [backupsError, setBackupsError] = useState("");
+  const [downloadingBackup, setDownloadingBackup] = useState<string | null>(null);
+  const [expandedBackup, setExpandedBackup] = useState<string | null>(null);
 
   const serverRef = useRef(server);
   serverRef.current = server;
@@ -815,7 +821,17 @@ export function ServerAdminModal({
     });
   };
 
-  const handleToggleUserFlag = (
+  const isCurrentAdminUser = (u: ServerUser): boolean => {
+    if (me) {
+      return u.id === me.id || u.username.toLowerCase() === me.username.toLowerCase();
+    }
+    if (server?.username) {
+      return u.username.toLowerCase() === server.username.toLowerCase();
+    }
+    return false;
+  };
+
+  const executeToggleUserFlag = (
     u: ServerUser,
     key: "is_admin" | "disabled" | "can_create_vaults" | "mcp_allowed",
     nextVal: boolean,
@@ -827,6 +843,100 @@ export function ServerAdminModal({
       );
       if (res?.users) setUsers(res.users);
     });
+  };
+
+  const handleToggleUserFlag = (
+    u: ServerUser,
+    key: "is_admin" | "disabled" | "can_create_vaults" | "mcp_allowed",
+    nextVal: boolean,
+  ) => {
+    if (
+      isCurrentAdminUser(u) &&
+      ((key === "is_admin" && !nextVal) || (key === "disabled" && nextVal))
+    ) {
+      Alert.alert(
+        "Self-lockout prevented",
+        "You cannot remove your own admin privileges or disable your own account.",
+      );
+      return;
+    }
+    if (key === "is_admin") {
+      Alert.alert(
+        nextVal ? `Grant Admin to "${u.username}"?` : `Remove Admin from "${u.username}"?`,
+        nextVal
+          ? "Server administrators can manage all users, vaults, invites, and backups."
+          : "This user will lose server administrator privileges.",
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: nextVal ? "Grant Admin" : "Remove Admin",
+            style: nextVal ? "default" : "destructive",
+            onPress: () => executeToggleUserFlag(u, key, nextVal),
+          },
+        ],
+      );
+      return;
+    }
+    if (key === "disabled") {
+      Alert.alert(
+        nextVal ? `Disable "${u.username}"?` : `Re-enable "${u.username}"?`,
+        nextVal
+          ? "This user will be locked out and unable to sign in or sync until re-enabled."
+          : "This user will be able to sign in and access their vaults again.",
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: nextVal ? "Disable User" : "Re-enable",
+            style: nextVal ? "destructive" : "default",
+            onPress: () => executeToggleUserFlag(u, key, nextVal),
+          },
+        ],
+      );
+      return;
+    }
+    executeToggleUserFlag(u, key, nextVal);
+  };
+
+  const backupDownloadUrl = (filename: string): string => {
+    const cur = serverRef.current;
+    if (!cur) return `/api/v1/backups/${encodeURIComponent(filename)}`;
+    return `${vaultApiBase(cur).replace(/\/+$/, "")}/api/v1/backups/${encodeURIComponent(filename)}`;
+  };
+
+  const buildBackupRestoreCommand = (b: BackupInfo): string => {
+    const srcPath =
+      b.path || (backupsDir ? `${backupsDir.replace(/\/+$/, "")}/${b.filename}` : b.filename);
+    return `# Stop the Trackr server first, then restore:\ncp "${srcPath}" /path/to/your-vault.trackr`;
+  };
+
+  const handleDownloadBackup = async (b: BackupInfo) => {
+    const cur = serverRef.current;
+    if (!cur || downloadingBackup) return;
+    setDownloadingBackup(b.filename);
+    setError("");
+    let out: File | null = null;
+    try {
+      const url = backupDownloadUrl(b.filename);
+      const bytes = await trackrApi.downloadAuthenticatedBlob(cur, url);
+      out = await writeTempExportFile("backup", b.filename, bytes);
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(out.uri, {
+          mimeType: "application/octet-stream",
+          dialogTitle: b.filename,
+        });
+      } else {
+        await Share.share({ url: out.uri, title: b.filename });
+      }
+      setNotice(`Downloaded "${b.filename}".`);
+    } catch (err) {
+      Alert.alert(
+        "Download failed",
+        err instanceof Error ? err.message : "Could not download backup snapshot.",
+      );
+    } finally {
+      cleanupTempExportFile(out);
+      setDownloadingBackup(null);
+    }
   };
 
   const handleToggleAllowSignup = (nextVal: boolean) => {
@@ -2126,15 +2236,29 @@ export function ServerAdminModal({
                   />
                 </View>
 
-                {filteredUsers.map((u) => (
+                {filteredUsers.map((u) => {
+                  const selfUser = isCurrentAdminUser(u);
+                  return (
                   <View
                     key={u.id}
                     style={[styles.userCardRow, { borderTopColor: theme.rowSep }]}
                   >
                     <View style={styles.rowBetween}>
-                      <Text style={[styles.itemTitle, { color: theme.text }]}>
-                        {u.username}
-                      </Text>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+                        <Text style={[styles.itemTitle, { color: theme.text }]}>
+                          {u.username}
+                        </Text>
+                        {selfUser ? (
+                          <Text
+                            style={[
+                              styles.pillTag,
+                              { color: theme.textSoft, backgroundColor: theme.pillBg },
+                            ]}
+                          >
+                            You
+                          </Text>
+                        ) : null}
+                      </View>
                       {u.disabled ? (
                         <Text
                           style={[
@@ -2155,6 +2279,11 @@ export function ServerAdminModal({
                         </Text>
                       ) : null}
                     </View>
+                    {selfUser ? (
+                      <Text style={[styles.subText, { color: theme.textMuted }]}>
+                        You (cannot self-demote/disable)
+                      </Text>
+                    ) : null}
 
                     <View style={styles.flagChipsRow}>
                       {(
@@ -2168,15 +2297,23 @@ export function ServerAdminModal({
                         const isErrFlag = flag.key === "disabled";
                         const activeBg = isErrFlag ? theme.errBg : theme.accentBg;
                         const activeColor = isErrFlag ? theme.err : theme.accent;
+                        const isSelfBlocked =
+                          selfUser &&
+                          ((flag.key === "is_admin" && flag.val) ||
+                            (flag.key === "disabled" && !flag.val));
                         return (
                           <Pressable
                             key={flag.key}
+                            disabled={isSelfBlocked}
+                            accessibilityRole="button"
+                            accessibilityState={{ disabled: isSelfBlocked, selected: flag.val }}
                             onPress={() => handleToggleUserFlag(u, flag.key, !flag.val)}
                             style={[
                               styles.flagPill,
                               {
                                 backgroundColor: flag.val ? activeBg : theme.pillBg,
                                 borderColor: flag.val ? activeColor : "transparent",
+                                opacity: isSelfBlocked ? 0.45 : 1,
                               },
                             ]}
                           >
@@ -2248,7 +2385,8 @@ export function ServerAdminModal({
                       </View>
                     ) : null}
                   </View>
-                ))}
+                  );
+                })}
               </View>
             </View>
           ) : null}
@@ -2324,24 +2462,163 @@ export function ServerAdminModal({
                       No backups found yet. Tap "Create backup now" to save a snapshot.
                     </Text>
                   ) : (
-                    backups.map((b) => (
-                      <View
-                        key={b.filename}
-                        style={[styles.listRow, { borderTopColor: theme.rowSep }]}
-                      >
-                        <View style={[styles.topIconBox, { backgroundColor: theme.pillBg }]}>
-                          <IconClock size={15} color={theme.textSoft} />
+                    backups.map((b) => {
+                      const isDownloading = downloadingBackup === b.filename;
+                      const isExpanded = expandedBackup === b.filename;
+                      const downloadUrl = backupDownloadUrl(b.filename);
+                      const restoreCmd = buildBackupRestoreCommand(b);
+                      const curlCmd = `curl -H "Authorization: Bearer <API_KEY>" -o "${b.filename}" "${downloadUrl}"`;
+                      return (
+                        <View
+                          key={b.filename}
+                          style={[styles.backupRowCard, { borderTopColor: theme.rowSep }]}
+                        >
+                          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                            <View style={[styles.topIconBox, { backgroundColor: theme.pillBg }]}>
+                              <IconClock size={15} color={theme.textSoft} />
+                            </View>
+                            <View style={styles.flex1}>
+                              <Text style={[styles.itemTitle, { color: theme.text }]} numberOfLines={1}>
+                                {b.filename}
+                              </Text>
+                              <Text style={[styles.subText, { color: theme.textMuted }]}>
+                                {formatBytes(b.size_bytes)} · {formatRelativeDate(b.created_at)}
+                              </Text>
+                            </View>
+                          </View>
+
+                          <View style={styles.flagChipsRow}>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`Download backup ${b.filename}`}
+                              disabled={Boolean(downloadingBackup)}
+                              onPress={() => void handleDownloadBackup(b)}
+                              style={[
+                                styles.backupActionBtn,
+                                {
+                                  backgroundColor: theme.accentBg,
+                                  borderColor: theme.accentBorder,
+                                  opacity: downloadingBackup && !isDownloading ? 0.5 : 1,
+                                },
+                              ]}
+                            >
+                              {isDownloading ? (
+                                <ActivityIndicator size="small" color={theme.accent} />
+                              ) : (
+                                <IconDownload size={12} color={theme.accent} />
+                              )}
+                              <Text style={[styles.flagPillText, { color: theme.accent }]}>
+                                {isDownloading ? "Downloading…" : "Download"}
+                              </Text>
+                            </Pressable>
+
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`Copy download URL for ${b.filename}`}
+                              onPress={() => void copyText(downloadUrl, "backup download URL")}
+                              style={[
+                                styles.backupActionBtn,
+                                { backgroundColor: theme.pillBg, borderColor: theme.border },
+                              ]}
+                            >
+                              <IconLink size={12} color={theme.textSoft} />
+                              <Text style={[styles.flagPillText, { color: theme.textSoft }]}>
+                                Copy URL
+                              </Text>
+                            </Pressable>
+
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityState={{ expanded: isExpanded }}
+                              accessibilityLabel={`Restore instructions for ${b.filename}`}
+                              onPress={() =>
+                                setExpandedBackup(isExpanded ? null : b.filename)
+                              }
+                              style={[
+                                styles.backupActionBtn,
+                                {
+                                  backgroundColor: isExpanded ? theme.accentBg : theme.pillBg,
+                                  borderColor: isExpanded ? theme.accentBorder : theme.border,
+                                },
+                              ]}
+                            >
+                              {isExpanded ? (
+                                <IconChevronDown size={12} color={theme.accent} />
+                              ) : (
+                                <IconChevronRight size={12} color={theme.textSoft} />
+                              )}
+                              <Text
+                                style={[
+                                  styles.flagPillText,
+                                  { color: isExpanded ? theme.accent : theme.textSoft },
+                                ]}
+                              >
+                                Restore guide
+                              </Text>
+                            </Pressable>
+                          </View>
+
+                          {isExpanded ? (
+                            <View
+                              style={[
+                                styles.restoreBox,
+                                { backgroundColor: theme.bgElevated, borderColor: theme.border },
+                              ]}
+                            >
+                              <Text style={[styles.subText, { color: theme.textSoft, lineHeight: 17 }]}>
+                                To restore this snapshot safely on your server: stop Trackr, copy the snapshot over your vault&apos;s .trackr database file, then restart Trackr.
+                              </Text>
+                              <View
+                                style={[
+                                  styles.restoreCodeBox,
+                                  { backgroundColor: theme.bgCode, borderColor: theme.border },
+                                ]}
+                              >
+                                <Text
+                                  selectable
+                                  style={{
+                                    fontFamily: MONO_FONT_FAMILY,
+                                    fontSize: 11,
+                                    color: theme.text,
+                                    lineHeight: 16,
+                                  }}
+                                >
+                                  {restoreCmd}
+                                </Text>
+                              </View>
+                              <View style={styles.flagChipsRow}>
+                                <Pressable
+                                  accessibilityRole="button"
+                                  onPress={() => void copyText(restoreCmd, "restore command")}
+                                  style={[
+                                    styles.backupActionBtn,
+                                    { backgroundColor: theme.accentBg, borderColor: theme.accentBorder },
+                                  ]}
+                                >
+                                  <IconCopy size={12} color={theme.accent} />
+                                  <Text style={[styles.flagPillText, { color: theme.accent }]}>
+                                    Copy restore command
+                                  </Text>
+                                </Pressable>
+                                <Pressable
+                                  accessibilityRole="button"
+                                  onPress={() => void copyText(curlCmd, "curl download command")}
+                                  style={[
+                                    styles.backupActionBtn,
+                                    { backgroundColor: theme.pillBg, borderColor: theme.border },
+                                  ]}
+                                >
+                                  <IconCopy size={12} color={theme.textSoft} />
+                                  <Text style={[styles.flagPillText, { color: theme.textSoft }]}>
+                                    Copy curl command
+                                  </Text>
+                                </Pressable>
+                              </View>
+                            </View>
+                          ) : null}
                         </View>
-                        <View style={styles.flex1}>
-                          <Text style={[styles.itemTitle, { color: theme.text }]} numberOfLines={1}>
-                            {b.filename}
-                          </Text>
-                          <Text style={[styles.subText, { color: theme.textMuted }]}>
-                            {formatBytes(b.size_bytes)} · {formatRelativeDate(b.created_at)}
-                          </Text>
-                        </View>
-                      </View>
-                    ))
+                      );
+                    })
                   )}
                 </View>
               )}
@@ -2701,5 +2978,30 @@ const styles = StyleSheet.create({
   flagPillText: {
     fontSize: 11.5,
     fontWeight: "600",
+  },
+  backupRowCard: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingTop: 10,
+    gap: 8,
+  },
+  backupActionBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  restoreBox: {
+    borderWidth: 1,
+    borderRadius: 9,
+    padding: 10,
+    gap: 8,
+  },
+  restoreCodeBox: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 7,
+    padding: 8,
   },
 });

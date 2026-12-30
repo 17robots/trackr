@@ -68,11 +68,17 @@ import {
 import {
   CollectionViewConfigSheet,
   CollectionViewsSheet,
+  formatFriendlyFilterValue,
   RichPropertyWidget,
   type ExtendedSavedBaseView,
 } from "./CollectionViewConfigSheet";
 import { resolveCollectionRowsLocal } from "./docBlocks";
-import { matchesSavedFilters, PAGE_VIEW_LABELS } from "./filterEval";
+import {
+  compileSavedFilterPlan,
+  matchesCompiledSavedFilters,
+  matchesSavedFilters,
+  PAGE_VIEW_LABELS,
+} from "./filterEval";
 import {
   compileFilterScript,
   evaluateComputedField,
@@ -100,6 +106,7 @@ import {
   IconEdit,
   IconExternalLink,
   IconFeed,
+  IconFilter,
   IconGraph,
   IconHeatmap,
   IconImage,
@@ -1098,6 +1105,7 @@ export const CollectionView = memo(function CollectionView({
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [sortRules, setSortRules] = useState<SortSpec[]>(() => sortsFromSavedView(activeSavedView));
   const [sortSheetOpen, setSortSheetOpen] = useState(false);
+  const [quickFilterSheetOpen, setQuickFilterSheetOpen] = useState(false);
   const [bulkPropSheetOpen, setBulkPropSheetOpen] = useState(false);
   const [bulkPropField, setBulkPropField] = useState<string>("");
   const [bulkPropValue, setBulkPropValue] = useState<string>("");
@@ -1669,18 +1677,23 @@ export const CollectionView = memo(function CollectionView({
     if (serverPagedRows) return serverPagedRows;
     const savedFilters = activeSavedView?.filters ?? [];
     if (savedFilters.length === 0 && !compiledFilterScript) return rows;
-    return rows.filter((r) => {
-      if (
-        savedFilters.length > 0 &&
-        !matchesSavedFilters(r, savedFilters, {
+    const savedFilterPlan =
+      savedFilters.length > 0
+        ? compileSavedFilterPlan(savedFilters, {
+            currentUsername: effectiveUsername,
+            hostPage,
+          })
+        : null;
+    const filterEvalOpts = savedFilterPlan
+      ? {
           allNodes: effectiveAllNodes,
           nodesById,
           collectionNameByNodeId,
-          currentUsername: effectiveUsername,
-          hostPage,
           resolveFieldValue: resolveFieldForRow,
-        })
-      ) {
+        }
+      : undefined;
+    return rows.filter((r) => {
+      if (savedFilterPlan && !matchesCompiledSavedFilters(r, savedFilterPlan, filterEvalOpts)) {
         return false;
       }
       if (compiledFilterScript) {
@@ -3821,13 +3834,104 @@ export const CollectionView = memo(function CollectionView({
         ) : null}
       </View>
 
-      {/* Active Filter Pill Strip */}
-      {(enabledSavedFilters.length > 0 || Boolean(activeSavedView?.filterScript?.trim())) && (
+      {/* Inline 1-Tap Sort & Quick Filter Bar + Active Filter Summary Chips */}
+      {!peekEmbedded && (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.activeFiltersStrip}
+          contentContainerStyle={styles.quickBarStrip}
         >
+          {(() => {
+            const firstSort = sortRules[0];
+            const hasSort = Boolean(firstSort && firstSort.field !== "manual");
+            const sortFieldLabel = !firstSort
+              ? ""
+              : firstSort.field === "__title__" || firstSort.field === "title"
+                ? "Title"
+                : firstSort.field === "__updated__" || firstSort.field === "updated_at"
+                  ? "Updated"
+                  : firstSort.field;
+            const sortChipText = hasSort
+              ? `Sort: ${sortFieldLabel} ${firstSort.dir === "desc" ? "↓" : "↑"}`
+              : "Sort";
+            return (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Sort items"
+                style={({ pressed }) => [
+                  styles.quickBarChip,
+                  {
+                    backgroundColor: hasSort
+                      ? theme.accentBg
+                      : pressed
+                        ? theme.surfaceHover
+                        : theme.bgElevated,
+                    borderColor: hasSort ? theme.accentBorder : theme.border,
+                  },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setSortSheetOpen(true);
+                }}
+              >
+                <IconArrowUpDown
+                  size={13}
+                  color={hasSort ? theme.accent : theme.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.quickBarChipTxt,
+                    { color: hasSort ? theme.accent : theme.textSoft },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {sortChipText}
+                </Text>
+              </Pressable>
+            );
+          })()}
+
+          {(() => {
+            const totalActiveFilters =
+              enabledSavedFilters.length + (activeSavedView?.filterScript?.trim() ? 1 : 0);
+            const hasFilters = totalActiveFilters > 0;
+            return (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Quick filter items"
+                style={({ pressed }) => [
+                  styles.quickBarChip,
+                  {
+                    backgroundColor: hasFilters
+                      ? theme.accentBg
+                      : pressed
+                        ? theme.surfaceHover
+                        : theme.bgElevated,
+                    borderColor: hasFilters ? theme.accentBorder : theme.border,
+                  },
+                ]}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  setQuickFilterSheetOpen(true);
+                }}
+              >
+                <IconFilter
+                  size={13}
+                  color={hasFilters ? theme.accent : theme.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.quickBarChipTxt,
+                    { color: hasFilters ? theme.accent : theme.textSoft },
+                  ]}
+                  numberOfLines={1}
+                >
+                  {hasFilters ? `Filter (${totalActiveFilters})` : "Quick Filter"}
+                </Text>
+              </Pressable>
+            );
+          })()}
+
           {enabledSavedFilters.map((f, idx) => {
             const opLabel =
               f.op === "is"
@@ -3837,20 +3941,27 @@ export const CollectionView = memo(function CollectionView({
                   : f.op === "contains"
                     ? "contains"
                     : (f.op as string) === "does_not_contain"
-                      ? "!contains"
+                      ? "excludes"
                       : f.op === "is_empty"
                         ? "empty"
                         : f.op === "is_not_empty"
                           ? "filled"
-                          : f.op === "gt" || f.op === "after"
-                            ? ">"
-                            : f.op === "lt" || f.op === "before"
-                              ? "<"
-                              : (f.op as string) === ">=" || (f.op as string) === "gte"
-                                ? "≥"
-                                : (f.op as string) === "<=" || (f.op as string) === "lte"
-                                  ? "≤"
-                                  : f.op.replace(/_/g, " ");
+                          : f.op === "is_today"
+                            ? "Today"
+                            : f.op === "this_week"
+                              ? "This Week"
+                              : f.op === "is_overdue"
+                                ? "Overdue"
+                                : f.op === "gt" || f.op === "after"
+                                  ? ">"
+                                  : f.op === "lt" || f.op === "before"
+                                    ? "<"
+                                    : (f.op as string) === ">=" || (f.op as string) === "gte"
+                                      ? "≥"
+                                      : (f.op as string) === "<=" || (f.op as string) === "lte"
+                                        ? "≤"
+                                        : f.op.replace(/_/g, " ");
+            const displayVal = f.value ? formatFriendlyFilterValue(f.value) : "";
             return (
               <React.Fragment key={f.id || `${f.field}-${idx}`}>
                 {idx > 0 && (
@@ -3868,18 +3979,17 @@ export const CollectionView = memo(function CollectionView({
                     style={{ flexDirection: "row", alignItems: "center", gap: 4 }}
                     onPress={() => {
                       void Haptics.selectionAsync();
-                      setConfigInitialTab("filters");
-                      setConfigSheetOpen(true);
+                      setQuickFilterSheetOpen(true);
                     }}
                   >
                     <Text style={[styles.activeFilterPillTxt, { color: theme.accent }]} numberOfLines={1}>
                       {f.field} {opLabel}
-                      {f.value ? ` ${f.value}` : ""}
+                      {displayVal ? ` ${displayVal}` : ""}
                     </Text>
                   </Pressable>
                   {!isViewLocked && canMutateConfig && (
                     <Pressable
-                      hitSlop={6}
+                      hitSlop={8}
                       accessibilityLabel={`Remove filter on ${f.field}`}
                       onPress={() => {
                         void Haptics.selectionAsync();
@@ -3889,7 +3999,7 @@ export const CollectionView = memo(function CollectionView({
                         persistPatchActiveView({ filters: nextFilters });
                       }}
                     >
-                      <IconX size={11} color={theme.accent} />
+                      <IconX size={12} color={theme.accent} />
                     </Pressable>
                   )}
                 </View>
@@ -3911,27 +4021,29 @@ export const CollectionView = memo(function CollectionView({
                 }}
               >
                 <Text style={[styles.activeFilterPillTxt, { color: theme.accent }]} numberOfLines={1}>
-                  ƒ Script
+                  Advanced filter
                 </Text>
               </Pressable>
               {!isViewLocked && canMutateConfig && (
                 <Pressable
-                  hitSlop={6}
+                  hitSlop={8}
                   accessibilityLabel="Clear filter script"
                   onPress={() => {
                     void Haptics.selectionAsync();
                     persistPatchActiveView({ filterScript: "" });
                   }}
                 >
-                  <IconX size={11} color={theme.accent} />
+                  <IconX size={12} color={theme.accent} />
                 </Pressable>
               )}
             </View>
           )}
           {!isViewLocked &&
             canMutateConfig &&
-            enabledSavedFilters.length + (activeSavedView?.filterScript?.trim() ? 1 : 0) > 1 && (
+            enabledSavedFilters.length + (activeSavedView?.filterScript?.trim() ? 1 : 0) > 0 && (
               <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Clear all filters"
                 style={[
                   styles.activeFilterPill,
                   { backgroundColor: theme.bgElevated, borderColor: theme.border },
@@ -7032,6 +7144,25 @@ export const CollectionView = memo(function CollectionView({
               </Text>
             </View>
           )}
+          {sortRules.length > 0 && !isViewLocked && (
+            <Pressable
+              style={[styles.sheetRow, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.border }]}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setSortRules([]);
+                persistPatchActiveView({
+                  sortField: "manual",
+                  sortDir: "asc",
+                  sorts: [],
+                });
+                setSortSheetOpen(false);
+              }}
+            >
+              <Text style={[styles.sheetRowTxt, { color: theme.textMuted }]}>
+                Reset to manual order
+              </Text>
+            </Pressable>
+          )}
           {(
             [
               { field: "__updated__", dir: "desc", label: "Recently updated" },
@@ -7089,6 +7220,300 @@ export const CollectionView = memo(function CollectionView({
           })}
         </ScrollView>
       </BottomSheet>
+      )}
+
+      {/* Lightweight Quick Filter Bottom Sheet */}
+      {quickFilterSheetOpen && (
+        <BottomSheet
+          visible
+          onClose={() => setQuickFilterSheetOpen(false)}
+          title="Quick Filter"
+          heightFraction={0.68}
+          headerRight={
+            enabledSavedFilters.length > 0 && !isViewLocked && canMutateConfig ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Clear all quick filters"
+                hitSlop={8}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  persistPatchActiveView({ filters: [], filterScript: "" });
+                }}
+              >
+                <Text style={{ fontSize: 13.5, fontWeight: "600", color: theme.err }}>Clear all</Text>
+              </Pressable>
+            ) : undefined
+          }
+        >
+          <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 14, gap: 14, paddingBottom: 28 }}>
+            {isViewLocked && (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: 8,
+                  borderRadius: 8,
+                  backgroundColor: theme.accentBg,
+                  borderWidth: StyleSheet.hairlineWidth,
+                  borderColor: theme.accentBorder,
+                }}
+              >
+                <IconLock size={13} color={theme.accent} />
+                <Text style={{ fontSize: 12.5, color: theme.accent, flex: 1 }}>
+                  View is locked. Unlock to change filters.
+                </Text>
+              </View>
+            )}
+
+            {/* Quick Date Presets */}
+            {(() => {
+              const dateField =
+                fields.find((f) => f.kind === "date") ??
+                fields.find((f) => /date|due|deadline|start|scheduled/i.test(f.name));
+              if (!dateField) return null;
+              const currentFilters = activeSavedView?.filters ?? [];
+              const toggleDatePreset = (op: "is_today" | "this_week" | "is_overdue") => {
+                if (isViewLocked) return;
+                void Haptics.selectionAsync();
+                const exists = currentFilters.some(
+                  (f) => !f.disabled && f.field === dateField.name && f.op === op,
+                );
+                const stripped = currentFilters.filter(
+                  (f) =>
+                    !(
+                      f.field === dateField.name &&
+                      (f.op === "is_today" || f.op === "this_week" || f.op === "is_overdue")
+                    ),
+                );
+                const next = exists
+                  ? stripped
+                  : [
+                      ...stripped,
+                      {
+                        id: `qflt_${Date.now().toString(36)}`,
+                        field: dateField.name,
+                        op,
+                        value: "",
+                        disabled: false,
+                      },
+                    ];
+                persistPatchActiveView({ filters: next });
+              };
+              return (
+                <View style={{ gap: 8 }}>
+                  <Text style={{ fontSize: 12, fontWeight: "700", color: theme.textMuted, textTransform: "uppercase", letterSpacing: 0.4 }}>
+                    {dateField.name} (Date)
+                  </Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                    {(
+                      [
+                        { op: "is_today" as const, label: "Today" },
+                        { op: "this_week" as const, label: "This Week" },
+                        { op: "is_overdue" as const, label: "Overdue" },
+                      ] as const
+                    ).map((p) => {
+                      const active = currentFilters.some(
+                        (f) => !f.disabled && f.field === dateField.name && f.op === p.op,
+                      );
+                      return (
+                        <Pressable
+                          key={p.op}
+                          disabled={isViewLocked}
+                          style={[
+                            styles.quickFilterOptionChip,
+                            {
+                              backgroundColor: active ? theme.accentBg : theme.bgElevated,
+                              borderColor: active ? theme.accentBorder : theme.border,
+                            },
+                          ]}
+                          onPress={() => toggleDatePreset(p.op)}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 13,
+                              fontWeight: "600",
+                              color: active ? theme.accent : theme.textSoft,
+                            }}
+                          >
+                            {p.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              );
+            })()}
+
+            {/* Quick "Me" Assignee Filter */}
+            {(() => {
+              const ownerField = fields.find((f) =>
+                /assignee|owner|author|person|assigned/i.test(f.name),
+              );
+              if (!ownerField) return null;
+              const currentFilters = activeSavedView?.filters ?? [];
+              const active = currentFilters.some(
+                (f) =>
+                  !f.disabled &&
+                  f.field === ownerField.name &&
+                  (f.value === "{{user}}" || f.value === "me()"),
+              );
+              return (
+                <View style={{ gap: 8 }}>
+                  <Text style={{ fontSize: 12, fontWeight: "700", color: theme.textMuted, textTransform: "uppercase", letterSpacing: 0.4 }}>
+                    {ownerField.name}
+                  </Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                    <Pressable
+                      disabled={isViewLocked}
+                      style={[
+                        styles.quickFilterOptionChip,
+                        {
+                          backgroundColor: active ? theme.accentBg : theme.bgElevated,
+                          borderColor: active ? theme.accentBorder : theme.border,
+                        },
+                      ]}
+                      onPress={() => {
+                        if (isViewLocked) return;
+                        void Haptics.selectionAsync();
+                        const next = active
+                          ? currentFilters.filter(
+                              (f) =>
+                                !(
+                                  f.field === ownerField.name &&
+                                  (f.value === "{{user}}" || f.value === "me()")
+                                ),
+                            )
+                          : [
+                              ...currentFilters,
+                              {
+                                id: `qflt_${Date.now().toString(36)}`,
+                                field: ownerField.name,
+                                op: "is" as const,
+                                value: "{{user}}",
+                                disabled: false,
+                              },
+                            ];
+                        persistPatchActiveView({ filters: next });
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 13,
+                          fontWeight: "600",
+                          color: active ? theme.accent : theme.textSoft,
+                        }}
+                      >
+                        Assigned to Me
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              );
+            })()}
+
+            {/* Quick Value Chips for Select / Tag Fields */}
+            {fields
+              .filter((f) => f.kind === "select" && f.choices.length > 0)
+              .slice(0, 3)
+              .map((field) => {
+                const currentFilters = activeSavedView?.filters ?? [];
+                return (
+                  <View key={field.name} style={{ gap: 8 }}>
+                    <Text style={{ fontSize: 12, fontWeight: "700", color: theme.textMuted, textTransform: "uppercase", letterSpacing: 0.4 }}>
+                      {field.name}
+                    </Text>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                      {field.choices.slice(0, 14).map((choice) => {
+                        const active = currentFilters.some(
+                          (f) =>
+                            !f.disabled &&
+                            f.field === field.name &&
+                            f.op === "is" &&
+                            (f.value || "").trim().toLowerCase() === choice.toLowerCase(),
+                        );
+                        return (
+                          <Pressable
+                            key={choice}
+                            disabled={isViewLocked}
+                            style={[
+                              styles.quickFilterOptionChip,
+                              {
+                                backgroundColor: active ? theme.accentBg : theme.bgElevated,
+                                borderColor: active ? theme.accentBorder : theme.border,
+                              },
+                            ]}
+                            onPress={() => {
+                              if (isViewLocked) return;
+                              void Haptics.selectionAsync();
+                              const stripped = currentFilters.filter(
+                                (f) => !(f.field === field.name && f.op === "is"),
+                              );
+                              const next = active
+                                ? stripped
+                                : [
+                                    ...stripped,
+                                    {
+                                      id: `qflt_${Date.now().toString(36)}`,
+                                      field: field.name,
+                                      op: "is" as const,
+                                      value: choice,
+                                      disabled: false,
+                                    },
+                                  ];
+                              persistPatchActiveView({ filters: next });
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 13,
+                                fontWeight: "600",
+                                color: active ? theme.accent : theme.textSoft,
+                              }}
+                            >
+                              {choice}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                );
+              })}
+
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Open all filter rules and view settings"
+              style={{
+                minHeight: 44,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: theme.border,
+                backgroundColor: theme.bgElevated,
+                alignItems: "center",
+                justifyContent: "center",
+                flexDirection: "row",
+                gap: 6,
+                marginTop: 4,
+              }}
+              onPress={() => {
+                void Haptics.selectionAsync();
+                setQuickFilterSheetOpen(false);
+                deferAfterSheetClose(() => {
+                  setConfigInitialTab("filters");
+                  setConfigSheetOpen(true);
+                });
+              }}
+            >
+              <IconSliders size={14} color={theme.accent} />
+              <Text style={{ fontSize: 13.5, fontWeight: "600", color: theme.accent }}>
+                More filter rules &amp; view settings…
+              </Text>
+            </Pressable>
+          </ScrollView>
+        </BottomSheet>
       )}
 
       {/* Row Action Bottom Sheet (⋯) */}
@@ -9400,6 +9825,35 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  quickBarStrip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingVertical: 4,
+  },
+  quickBarChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    minHeight: 36,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  quickBarChipTxt: {
+    fontSize: 12.5,
+    fontWeight: "600",
+  },
+  quickFilterOptionChip: {
+    minHeight: 40,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   activeFiltersStrip: {
     flexDirection: "row",
     alignItems: "center",
@@ -9407,7 +9861,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
   },
   filterJoinBadge: {
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: "700",
     letterSpacing: 0.4,
     paddingHorizontal: 2,
@@ -9415,15 +9869,16 @@ const styles = StyleSheet.create({
   activeFilterPill: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 3.5,
+    gap: 6,
+    minHeight: 36,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: 999,
     borderWidth: StyleSheet.hairlineWidth,
     maxWidth: 220,
   },
   activeFilterPillTxt: {
-    fontSize: 11.5,
+    fontSize: 12,
     fontWeight: "600",
     flexShrink: 1,
   },

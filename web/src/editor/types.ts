@@ -27,6 +27,8 @@ export interface MarkdownEditorProps {
   onUnlinkRelationItem?: (group: IncomingRelationGroup, item: TrackrNode) => void;
   onCreateRelationItem?: (group: IncomingRelationGroup, title: string) => Promise<void> | void;
   onSaveComments?: (node: TrackrNode, nextJson: string) => void;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
+  onToast?: (msg: string, canUndo?: boolean, durationMs?: number) => void;
   onSetWordGoal?: (node: TrackrNode, goal: number | "") => void;
   /** Backlinks and unlinked mentions under the text; off where the page draws them after its other content. */
   linkPanels?: boolean;

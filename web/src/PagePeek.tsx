@@ -3,6 +3,7 @@
 // short read-only preview of the body. Enter or ⤢ opens the full page, where
 // the body is edited.
 
+import "./styles/04-page-peek.css";
 import { createEffect, createMemo, createSignal, For, lazy, Loading, Match, merge, onCleanup, onSettled, Show, Switch } from "solid-js";
 import {
   isCanvasBlock,
@@ -97,6 +98,8 @@ export interface PagePeekProps {
   onOpenFull: (edit?: PeekEditKey) => void;
   onChangeMode: (mode: "center" | "side") => void;
   onClose: () => void;
+  onToast?: (msg: string, canUndo?: boolean, durationMs?: number) => void;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
 }
 
 export function PagePeek(props: PagePeekProps) {
@@ -612,6 +615,11 @@ export function PagePeek(props: PagePeekProps) {
         onTogglePeekMode={() => props.onChangeMode(props.mode === "center" ? "side" : "center")}
         onSaveAsTemplate={props.onSaveAsTemplate ? () => props.onSaveAsTemplate?.(node()) : undefined}
         onDelete={() => void props.onDelete(node())}
+        headerControls={{
+          model: Boolean(props.onUpdateModels),
+          unlock: isPageLocked(),
+          peekMode: true,
+        }}
         exportExtra={
           props.view === "canvas"
             ? (closeMenu) => (
@@ -806,6 +814,8 @@ export function PagePeek(props: PagePeekProps) {
         peekMode={props.mode}
         onTogglePeekMode={() => props.onChangeMode(props.mode === "center" ? "side" : "center")}
         onClosePeek={close}
+        askConfirm={props.askConfirm}
+        onToast={props.onToast}
       />
 
       <PagePropertiesPanel
@@ -838,6 +848,8 @@ export function PagePeek(props: PagePeekProps) {
           props.onUpdateModels ? () => setModelPickerTick((t) => t + 1) : undefined
         }
         onVisibleModelFieldsChange={setPanelVisibleModelFields}
+        onToast={props.onToast}
+        askConfirm={props.askConfirm}
         paneActive={true}
       />
 

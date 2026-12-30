@@ -118,6 +118,8 @@ export interface PageHeaderProps {
   peekMode?: "center" | "side";
   onTogglePeekMode?: () => void;
   onClosePeek?: () => void;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
+  onToast?: (msg: string, canUndo?: boolean, durationMs?: number) => void;
 }
 
 /**
@@ -135,6 +137,7 @@ export function PageHeader(props: PageHeaderProps) {
   const [coverUrlDraft, setCoverUrlDraft] = createSignal("");
   const [coverUploading, setCoverUploading] = createSignal(false);
   const [descDraft, setDescDraft] = createSignal<string | null>(null);
+  const [confirmDiscardTimer, setConfirmDiscardTimer] = createSignal(false);
   let coverFileInput: HTMLInputElement | undefined;
   let descInputEl: HTMLInputElement | undefined;
 
@@ -534,11 +537,32 @@ export function PageHeader(props: PageHeaderProps) {
                     </button>
                     <button
                       type="button"
-                      class="page-timer-act"
-                      title="Discard timer"
-                      onClick={() => discardPageTimer()}
+                      class={confirmDiscardTimer() ? "page-timer-act danger" : "page-timer-act"}
+                      title={confirmDiscardTimer() ? "Click again to discard timer" : "Discard timer"}
+                      aria-label={confirmDiscardTimer() ? "Confirm discard timer" : "Discard timer"}
+                      onClick={async () => {
+                        const ms = elapsed();
+                        if (ms > 0) {
+                          const clock = formatTimerClock(ms);
+                          if (props.askConfirm) {
+                            const ok = await props.askConfirm({
+                              title: "Discard focus timer?",
+                              message: `Discard ${clock} of unlogged focus time on "${props.node.title || "this page"}"?`,
+                              confirmLabel: "Discard timer",
+                              danger: true,
+                            });
+                            if (!ok) return;
+                          } else if (!confirmDiscardTimer()) {
+                            setConfirmDiscardTimer(true);
+                            window.setTimeout(() => setConfirmDiscardTimer(false), 4000);
+                            return;
+                          }
+                        }
+                        setConfirmDiscardTimer(false);
+                        discardPageTimer();
+                      }}
                     >
-                      ×
+                      {confirmDiscardTimer() ? "Discard?" : "×"}
                     </button>
                   </div>
                 </Show>

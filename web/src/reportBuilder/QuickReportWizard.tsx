@@ -1,3 +1,4 @@
+import "../styles/07-modals.css";
 import "../styles/07-modals-lazy.css";
 import "../styles/08-settings.css";
 import { createMemo, createSignal, For, Show } from "solid-js";

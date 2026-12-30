@@ -128,6 +128,7 @@ export interface PagePropsDeps {
   settingsSection: Accessor<PageSettingsTab>;
   setSettingsSection: Setter<PageSettingsTab>;
   showToast: (msg: string, canUndo?: boolean) => void;
+  askConfirm?: (opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
   canvasBlocksForNode: (nodeId: number) => PageBlock[];
   openBlueprint: () => Promise<void>;
   setModelModal: Setter<ModelModalState | null>;
@@ -206,7 +207,7 @@ export function createPageProps(deps: PagePropsDeps) {
     deleteExtraFieldOnBlock, createFromTemplate, handleNewCollectionTemplate,
     handleEditCollectionTemplate, handleDeleteCollectionTemplate,
     handleDropNodesToCollectionBlock, handleDropNodesOnPage, handleDropNodesToHostPage,
-    setModalError, setCreateModal, client, workspace, settingsSection, setSettingsSection, showToast,
+    setModalError, setCreateModal, client, workspace, settingsSection, setSettingsSection, showToast, askConfirm,
     canvasBlocksForNode, openBlueprint,
     setModelModal, nodesById, handleDeleteModel, handleBulkImport, hostReports,
     savePageReport, deletePageReport, studioRequest, setStudioRequest,
@@ -307,6 +308,7 @@ export function createPageProps(deps: PagePropsDeps) {
       },
       onRevealInSidebar: deps.revealNodeInSidebar,
       onToast: showToast,
+      askConfirm,
       get onPromoteChecklistLine() {
         return canEdit() ? (((n, txt, idx) => void handlePromoteChecklistLine(n, txt, idx)) satisfies NodePageViewProps["onPromoteChecklistLine"]) : undefined;
       },

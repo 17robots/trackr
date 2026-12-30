@@ -246,6 +246,169 @@
   background: transparent;
 }
 
+/* World-Year / Numeric Chronology Timeline */
+.chrono-view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chrono-filter-pill {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-soft);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.chrono-filter-pill.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--text);
+}
+
+.chrono-ruler {
+  padding: 10px 14px 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.chrono-ruler-track {
+  position: relative;
+  height: 18px;
+  display: flex;
+  align-items: center;
+}
+
+.chrono-ruler-track::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 2px;
+  background: var(--border);
+  transform: translateY(-50%);
+}
+
+.chrono-ruler-dot {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid var(--surface);
+  transform: translate(-50%, -50%);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 120ms ease;
+}
+
+.chrono-ruler-dot:hover {
+  transform: translate(-50%, -50%) scale(1.45);
+  z-index: 3;
+}
+
+.chrono-ruler-labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+.chrono-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.chrono-year-group {
+  display: grid;
+  grid-template-columns: 78px 1fr;
+  gap: 10px;
+  align-items: start;
+}
+
+.chrono-year-marker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 5px;
+}
+
+.chrono-year-badge {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+.chrono-year-line {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.chrono-year-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.chrono-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+.chrono-card:hover,
+.chrono-card.row-focused {
+  border-color: var(--accent-border);
+  background: var(--surface-hover);
+}
+
+.chrono-card-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.chrono-card-title {
+  font-weight: 500;
+}
+
+.chrono-card-extra {
+  font-size: 11px;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
 
 @media (max-width: 780px) {
   /* 6. Timeline View: narrow sticky title column so Gantt bars have room to swipe */
@@ -266,4 +429,8 @@
     display: none;
   }
 
+  .chrono-year-group {
+    grid-template-columns: 1fr !important;
+    gap: 6px;
+  }
 }

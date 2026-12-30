@@ -41,6 +41,7 @@ import {
 } from "./Icons";
 import { useTheme } from "./theme";
 import { buildRenderParamsPayload, expandReportParamTemplate } from "./RunReportModal";
+import { confirmDiscardChanges } from "./studioGuard";
 import { encodeFlatDcf, isBackingList, isCollectionBlock, isTemplateNode, isTrashedNode, parseCsvStrings, parseFlatDcf, type PageBlock, type SavedServer, type TrackrNode } from "./types";
 import {
   type ReportKind,
@@ -178,6 +179,19 @@ export function ReportStudioModal({
   pickerStateRef.current = pickerState;
   const wizardOpenRef = useRef(wizardOpen);
   wizardOpenRef.current = wizardOpen;
+  const isDirtyRef = useRef(false);
+  const savingRef = useRef(false);
+  savingRef.current = saving;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const handleAttemptClose = () => {
+    confirmDiscardChanges(
+      isDirtyRef.current && !savingRef.current,
+      () => onCloseRef.current(),
+      "this report",
+    );
+  };
 
   useEffect(() => {
     if (!inline || !visible || !onRegisterBackHandler) return;
@@ -188,6 +202,10 @@ export function ReportStudioModal({
       }
       if (wizardOpenRef.current) {
         setWizardOpen(false);
+        return true;
+      }
+      if (isDirtyRef.current && !savingRef.current) {
+        confirmDiscardChanges(true, () => onCloseRef.current(), "this report");
         return true;
       }
       return false;
@@ -261,6 +279,7 @@ export function ReportStudioModal({
       JSON.stringify({ name: name.trim(), kind, docSpec: spec }) !== savedSnapshot
     );
   }, [name, kind, spec, savedSnapshot]);
+  isDirtyRef.current = isDirty;
 
   const ensureBodiesHydrated = async (): Promise<TrackrNode[]> => {
     if (!server || !workspaceId || !specNeedsNodeBodies(spec)) {
@@ -574,7 +593,13 @@ export function ReportStudioModal({
       <SafeAreaView style={[styles.root, { backgroundColor: theme.bg }]} edges={["top", "bottom", "left", "right"]}>
         {/* Header */}
         <View style={[styles.header, { backgroundColor: theme.surface, borderBottomColor: theme.border }]}>
-          <Pressable onPress={onClose} style={styles.headerBtn} hitSlop={8}>
+          <Pressable
+            onPress={handleAttemptClose}
+            style={styles.headerBtn}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Close Report Studio"
+          >
             <IconArrowLeft size={20} color={theme.textSoft} />
           </Pressable>
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -641,6 +666,18 @@ export function ReportStudioModal({
             <Text style={[styles.errorTxt, { color: theme.err }]}>{error}</Text>
           </View>
         ) : null}
+
+        <View
+          style={[
+            styles.desktopHintBar,
+            { backgroundColor: theme.bgElevated, borderBottomColor: theme.border },
+          ]}
+        >
+          <IconAlertCircle size={13} color={theme.textMuted} />
+          <Text style={[styles.desktopHintTxt, { color: theme.textMuted }]} numberOfLines={2}>
+            Desktop recommended for complex editing — quick tweaks, previews, and runs work on mobile.
+          </Text>
+        </View>
 
         <KeyboardAvoidingView
           style={{ flex: 1 }}
@@ -756,7 +793,7 @@ export function ReportStudioModal({
                             style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
                             value={wizColsCsv}
                             onChangeText={setWizColsCsv}
-                            placeholder="Columns CSV (e.g. title, status, hours)"
+                            placeholder="Columns (comma-separated, e.g. title, status, hours)"
                             placeholderTextColor={theme.textDim}
                             autoCapitalize="none"
                           />
@@ -973,7 +1010,7 @@ export function ReportStudioModal({
                               params: prev.params.map((x) => (x.id === p.id ? { ...x, choices: v } : x)),
                             }))
                           }
-                          placeholder="Choices CSV (e.g. Open, Closed, All)"
+                          placeholder="Choices (comma-separated, e.g. Open, Closed, All)"
                           placeholderTextColor={theme.textDim}
                         />
                       ) : null}
@@ -2095,7 +2132,7 @@ export function ReportStudioModal({
                                 style={[styles.input, { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text }]}
                                 value={blk.fields}
                                 onChangeText={(v) => updateBlock(blk.id, (b) => (b.kind === "items" ? { ...b, fields: v } : b))}
-                                placeholder="Fields CSV or * for all"
+                                placeholder="Fields (comma-separated, or * for all)"
                                 placeholderTextColor={theme.textDim}
                                 autoCapitalize="none"
                               />
@@ -2617,7 +2654,11 @@ export function ReportStudioModal({
       animationType="slide"
       presentationStyle="fullScreen"
       onRequestClose={() =>
-        pickerState ? setPickerState(null) : wizardOpen ? setWizardOpen(false) : onClose()
+        pickerState
+          ? setPickerState(null)
+          : wizardOpen
+            ? setWizardOpen(false)
+            : handleAttemptClose()
       }
     >
       {content}
@@ -2658,6 +2699,15 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
+  desktopHintBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  desktopHintTxt: { flex: 1, fontSize: 11.5, lineHeight: 15 },
   segmented: {
     flexDirection: "row",
     padding: 3,

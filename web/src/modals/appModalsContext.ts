@@ -337,6 +337,7 @@ export interface AppModalsCtx {
   setMirrorGitAuto: (enabled: boolean) => void;
   savedSearches: () => SavedSearch[];
   saveSearch: (query: string, label?: string) => void;
+  removeSavedSearch: (id: string) => void;
   connectTo: (url: string, preferredWsId?: number, preferredPageId?: number) => Promise<void>;
   addServer: (label: string, url: string) => void;
   removeServer: (origin: string) => void;

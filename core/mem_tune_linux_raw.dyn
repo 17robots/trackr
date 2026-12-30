@@ -1,0 +1,25 @@
+#raw
+#target(kernel: linux)
+// Linux glibc allocator tuning to keep multi-threaded SQLite peak & idle RSS compact.
+// Caps per-thread malloc arenas (prevents 18+ threads from retaining 30+ MB of freed
+// SQLite memory) and lowers mmap/trim thresholds so burst buffers return to the OS.
+
+#no_race_check
+#link("c")
+
+extern fn c_mallopt "mallopt"(param: i32, value: i32) i32
+extern fn c_malloc_trim "malloc_trim"(pad: usize) i32
+
+const MalloptTrimThreshold: i32 = -1
+const MalloptMmapThreshold: i32 = -3
+const MalloptArenaMax: i32 = -8
+
+pub fn init_heap_tuning() {
+  _ = c_mallopt(MalloptArenaMax, 2)
+  _ = c_mallopt(MalloptMmapThreshold, 128 * 1024)
+  _ = c_mallopt(MalloptTrimThreshold, 64 * 1024)
+}
+
+pub fn trim_process_heap() {
+  _ = c_malloc_trim(0)
+}
