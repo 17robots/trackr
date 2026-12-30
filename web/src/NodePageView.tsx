@@ -711,6 +711,10 @@ export function NodePageView(props: NodePageViewProps) {
       if (!focusDiagram()) setFocusedSlot(diagramSlotIdx());
       return;
     }
+    if (isCollectionPage(props.node) && idx > notesSlotIdx()) {
+      focusCollectionEdge("start");
+      return;
+    }
     if (idx >= notesSlotIdx() && noteMode() === "preview") {
       setFocusedSlot(notesSlotIdx());
       return;
@@ -900,13 +904,16 @@ export function NodePageView(props: NodePageViewProps) {
     }
 
     // A collection page's rows own the keys while no header/property/text slot above is
-    // focused (collection/triageKeys.ts). Once the user steps up past the first row into
-    // the page text, properties, or title, standard page slot navigation takes over.
-    if (isCollectionPage(props.node) && focusedSlot() < 0) return;
+    // focused, or whenever focus/event is already inside `.base-wrap` (including
+    // synchronously during edge handoff before Solid flushes `setFocusedSlot(-1)`).
+    if (isCollectionPage(props.node)) {
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (focusedSlot() < 0 || t?.closest(".base-wrap") || active?.closest(".base-wrap")) return;
+    }
 
-    // Escape on a highlighted title or property row clears the highlight (app/keyboard.ts
-    // waits while a row is highlighted).
-    if (e.key === "Escape" && focusedSlot() >= 0 && focusedSlot() < notesSlotIdx()) {
+    // Escape on a highlighted title, property, or blurred notes slot clears the highlight
+    // (app/keyboard.ts waits while a row is highlighted).
+    if (e.key === "Escape" && focusedSlot() >= 0 && focusedSlot() <= notesSlotIdx()) {
       e.preventDefault();
       e.stopPropagation();
       e.stopImmediatePropagation();

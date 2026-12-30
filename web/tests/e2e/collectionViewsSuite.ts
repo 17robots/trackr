@@ -648,7 +648,14 @@ export async function runCollectionViewsSuite(ctx: E2eSuiteCtx) {
       await cdp.eval(`new Promise(r => setTimeout(r, 80))`);
     }
     const atTopTitle = (await cdp.eval(`Boolean(document.activeElement?.closest('.page-title-input') || document.querySelector('[data-item-slot="0"].item-row-focused'))`)) as boolean;
-    assert(inTextEditor && atTopTitle, `Going up from collection rows to top of container page failed: ${JSON.stringify({ inTextEditor, atTopTitle })}`);
+    let backInTree = false;
+    for (let i = 0; i < 6; i++) {
+      await press("ArrowDown");
+      await cdp.eval(`new Promise(r => setTimeout(r, 80))`);
+      backInTree = (await cdp.eval(`Boolean(document.activeElement?.closest('.base-wrap') && document.querySelector('.tree-view .tree-row.row-focused')?.textContent?.includes('First Item'))`)) as boolean;
+      if (backInTree) break;
+    }
+    assert(inTextEditor && atTopTitle && backInTree, `Going up from collection rows to top of container page and back down failed: ${JSON.stringify({ inTextEditor, atTopTitle, backInTree })}`);
 
     // 4c. Calendar on a Collection Page: j focuses a day -> Escape unfocuses -> k / ArrowUp goes up to the page text & title!
     await press("Escape");
