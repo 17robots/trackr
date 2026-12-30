@@ -25,7 +25,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.32.2"
+pub const Version: str = "0.32.3"
 
 const MaxPresence: usize = 64
 const MaxReadEngines: usize = 4
@@ -58,7 +58,7 @@ nocopy struct ServerApp {
   db_gate: sq.Gate,
   // Concurrent WAL/PostgreSQL read-only connection pool (parallel reads without blocking writers).
   readers: [MaxReadEngines]ReadSlot,
-  reader_count: usize,
+  reader_count: atomic.AtomicU32,
   reader_rr: atomic.AtomicU64,
   readers_evicted: atomic.AtomicU32,
   reader_pool_lock: sync.Mutex,
@@ -70,6 +70,7 @@ nocopy struct ServerApp {
   // Background automation worker stop coordination, under lock.
   auto_stop: bool,
   auto_busy: bool,
+  slow_busy: bool,
   // Cached idle-tick hints so idle vaults do zero SQLite queries per second:
   // relay_state: 0 = unknown, -1 = disabled, 1 = enabled.
   relay_state: i8,
@@ -80,43 +81,98 @@ nocopy struct ServerApp {
   has_mirror: bool,
   // Ephemeral in-memory live page presence slots (30s TTL, zero disk I/O), under lock.
   presence: [MaxPresence]PresenceEntry,
+  // Throttled per-device last_seen timestamps (under lock) so sync pull polling stays off db_gate.
+  touch_device_ids: [8]i64,
+  touch_device_at: [8]i64,
+}
+
+fn should_touch_device(app: *ServerApp, device: i64, now_sec: i64) bool {
+  sync.lock(&app.lock)
+  defer sync.unlock(&app.lock)
+  empty_idx: usize = 8
+  oldest_idx: usize = 0
+  oldest_at: i64 = app.touch_device_at[0]
+  for i in 0..8 {
+    if app.touch_device_ids[i] == device {
+      if now_sec - app.touch_device_at[i] < 30 {
+        return false
+      }
+      app.touch_device_at[i] = now_sec
+      return true
+    }
+    if app.touch_device_ids[i] == 0 && empty_idx == 8 {
+      empty_idx = i
+    }
+    if app.touch_device_at[i] < oldest_at {
+      oldest_at = app.touch_device_at[i]
+      oldest_idx = i
+    }
+  }
+  slot := oldest_idx
+  if empty_idx < 8 { slot = empty_idx }
+  app.touch_device_ids[slot] = device
+  app.touch_device_at[slot] = now_sec
+  return true
+}
+
+fn reader_pool_count(app: *const ServerApp) usize {
+  return #cast(usize, atomic.load_u32(&app.reader_count, atomic.Acquire))
 }
 
 // Opens concurrent read-only SQLite WAL or PostgreSQL handles for parallel read queries.
 // In-memory vaults (tests) skip the pool and fall back cleanly to db_gate.
+// Callers must serialize pool lifecycle via app.reader_pool_lock (or before serving).
 fn init_reader_pool(app: *ServerApp) in region {
-  app.reader_count = 0
-  atomic.store_u32(&app.readers_evicted, 0, atomic.Release)
-  if app.engine == nil { return }
-  target: usize = MaxReadEngines
-  if is_desktop_mode() { target = 2 }
-  if core.is_postgres(app.engine) {
-    dsn := core.pg_dsn(app.engine)
-    if dsn.len == 0 { return }
-    for i in 0..target {
-      ro := core.open_postgres_readonly(dsn, app.engine.boot_nonce) catch { break }
-      core.copy_engine_dirs(ro, app.engine)
-      app.readers[app.reader_count].engine = ro
-      app.reader_count += 1
-    }
+  atomic.store_u32(&app.reader_count, 0, atomic.Release)
+  if app.engine == nil {
+    atomic.store_u32(&app.readers_evicted, 0, atomic.Release)
     return
   }
-  path := core.db_path(app.engine)
-  if path.len == 0 || path == ":memory:" { return }
-  for i in 0..target {
-    ro := core.open_sqlite_readonly(path, app.engine.boot_nonce) catch { break }
-    core.copy_engine_dirs(ro, app.engine)
-    app.readers[app.reader_count].engine = ro
-    app.reader_count += 1
+  target: usize = MaxReadEngines
+  if is_desktop_mode() { target = 2 }
+  count: usize = 0
+  if core.is_postgres(app.engine) {
+    dsn := core.pg_dsn(app.engine)
+    if dsn.len > 0 {
+      for i in 0..target {
+        ro := core.open_postgres_readonly(dsn, app.engine.boot_nonce) catch { break }
+        core.copy_engine_dirs(ro, app.engine)
+        slot := &app.readers[count]
+        sq.checkout(&slot.gate)
+        if slot.engine != nil {
+          core.close_engine(slot.engine)
+        }
+        slot.engine = ro
+        sq.checkin(&slot.gate)
+        count += 1
+      }
+    }
+  } else {
+    path := core.db_path(app.engine)
+    if path.len > 0 && path != ":memory:" {
+      for i in 0..target {
+        ro := core.open_sqlite_readonly(path, app.engine.boot_nonce) catch { break }
+        core.copy_engine_dirs(ro, app.engine)
+        slot := &app.readers[count]
+        sq.checkout(&slot.gate)
+        if slot.engine != nil {
+          core.close_engine(slot.engine)
+        }
+        slot.engine = ro
+        sq.checkin(&slot.gate)
+        count += 1
+      }
+    }
   }
+  atomic.store_u32(&app.reader_count, #cast(u32, count), atomic.Release)
+  atomic.store_u32(&app.readers_evicted, 0, atomic.Release)
 }
 
 fn close_reader_pool(app: *ServerApp) {
   sync.lock(&app.reader_pool_lock)
   defer sync.unlock(&app.reader_pool_lock)
-  n := app.reader_count
-  app.reader_count = 0
-  for i in 0..n {
+  atomic.store_u32(&app.reader_count, 0, atomic.Release)
+  for i in 0..MaxReadEngines {
     slot := &app.readers[i]
     sq.checkout(&slot.gate)
     if slot.engine != nil {
@@ -132,11 +188,11 @@ fn close_reader_pool(app: *ServerApp) {
 fn evict_idle_reader_pool(app: *ServerApp) {
   sync.lock(&app.reader_pool_lock)
   defer sync.unlock(&app.reader_pool_lock)
-  n := app.reader_count
+  n := reader_pool_count(app)
   if n == 0 { return }
-  app.reader_count = 0
+  atomic.store_u32(&app.reader_count, 0, atomic.Release)
   atomic.store_u32(&app.readers_evicted, 1, atomic.Release)
-  for i in 0..n {
+  for i in 0..MaxReadEngines {
     slot := &app.readers[i]
     sq.checkout(&slot.gate)
     if slot.engine != nil {
@@ -147,13 +203,26 @@ fn evict_idle_reader_pool(app: *ServerApp) {
   }
 }
 
-// Acquires a concurrent WAL reader engine when available, falling back to the
-// primary engine under db_gate for in-memory or non-pooled vaults.
+// Acquires a concurrent WAL reader engine when available, probing slots with
+// non-blocking try_checkout first to avoid head-of-line blocking behind a slow
+// query, and falling back to db_gate for in-memory or non-pooled vaults.
 fn acquire_reader(app: *ServerApp) ReadLease {
-  n := app.reader_count
+  n := reader_pool_count(app)
   if n > 0 {
-    idx := #cast(usize, atomic.fetch_add_u64(&app.reader_rr, 1, atomic.Relaxed)) % n
-    slot := &app.readers[idx]
+    start := #cast(usize, atomic.fetch_add_u64(&app.reader_rr, 1, atomic.Relaxed)) % n
+    for off in 0..n {
+      idx := (start + off) % n
+      slot := &app.readers[idx]
+      if sq.try_checkout(&slot.gate) {
+        if slot.engine != nil {
+          core.sync_reader_model_cache(slot.engine, app.engine)
+          return .{ engine: slot.engine, gate: &slot.gate }
+        }
+        sq.checkin(&slot.gate)
+      }
+    }
+    // All pooled slots are currently busy: wait on the round-robin slot.
+    slot := &app.readers[start]
     sq.checkout(&slot.gate)
     if slot.engine != nil {
       core.sync_reader_model_cache(slot.engine, app.engine)
@@ -880,9 +949,9 @@ fn handle_meta(res: *http.Response, req: *const http.Request, app: *ServerApp) !
   region req_reg(label: "server.meta", limit: 16 * 1024 * 1024) {
     workspaces: []core.Workspace
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      workspaces = core.list_workspaces(app.engine) catch []
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      workspaces = core.list_workspaces(rlease.engine) catch []
     }
     try send_json(res, 200, encode_meta(Version, workspaces))
   }
@@ -903,10 +972,14 @@ fn ensure_daily_backup_today(app: *ServerApp) {
   sync.unlock(&app.lock)
   region req_reg(label: "server.ensure_daily_backup_today", limit: 128 * 1024 * 1024) {
     created := false
-    {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      created = core.ensure_daily_backup(app.engine, BackupsKept)
+    if app.engine != nil && !core.is_postgres(app.engine) {
+      src_path := core.db_path(app.engine)
+      bdir := core.backups_dir(app.engine)
+      if src_path.len > 0 && src_path != ":memory:" && bdir.len > 0 {
+        // Run VACUUM INTO on its own dedicated short-lived WAL snapshot handle so
+        // daily backups hold neither db_gate nor a pooled reader slot.
+        created = core.ensure_daily_backup_snapshot(src_path, bdir, BackupsKept)
+      }
     }
     if created {
       console.println("created daily backup snapshot in {}", core.backups_dir(app.engine))
@@ -1091,13 +1164,9 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
   address: socket.Ipv4Address
   is_dev := false
   runs_auto := false
-  // T0 boot region: startup config, origins, initial backup check; exits before serve().
+  // T0 boot region: startup config, origins; exits before serve().
   region boot(label: "trackr.boot", limit: 8 * 1024 * 1024) {
     setup_origins(allow_origins)
-
-    // Daily snapshot now, then again on the first request of each new day
-    // (keeps the latest 7 daily snapshots in <db>.backups/)
-    ensure_daily_backup_today(&app)
     address = try listen_address(host, port)
 
     is_dev = core.is_device(engine)
@@ -1126,6 +1195,10 @@ pub fn serve_http(engine: *core.Engine, host: str, port: u16, allow_origins: []c
       try start_automation_worker(&app)
     }
     try start_parent_watch()
+    // Run daily backup check asynchronously after reader pool init so boot never blocks on VACUUM INTO.
+    for _ in 0..1 {
+      _ = spawn_shared_ptr<ServerApp>(ensure_daily_backup_today, &app, 1 * (1024 * 1024)) catch { break }
+    }
     try run_evented_server<http.Router<ServerApp>>(address, worker_count, cors_dispatch, &router)
   }
 }

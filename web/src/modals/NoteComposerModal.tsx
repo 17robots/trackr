@@ -5,7 +5,7 @@ import { isValidMergeTarget, type ExtractPlan } from "../editor/noteComposer";
 import { IconX } from "../Icons";
 import { fuzzyMatch } from "../paletteHelpers";
 import { pageIcon } from "../pageView";
-import { backdropCloser, useDialogA11y } from "./backdropCloser";
+import { backdropCloser, scrollActiveItemIntoView, useDialogA11y } from "./backdropCloser";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
 
 export type NoteComposerState =
@@ -36,6 +36,7 @@ export interface NoteComposerModalProps {
 export function NoteComposerModal(props: NoteComposerModalProps) {
   let dialogRef: HTMLDivElement | undefined;
   let primaryInputEl: HTMLInputElement | undefined;
+  let mergeListEl: HTMLDivElement | undefined;
   const hoverGuard = createPointerHoverGuard();
 
   const isExtract = () => props.state.mode === "extract";
@@ -55,7 +56,12 @@ export function NoteComposerModal(props: NoteComposerModalProps) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
 
-  useDialogA11y(() => dialogRef, { initialFocus: () => primaryInputEl });
+  useDialogA11y(() => dialogRef, {
+    initialFocus: () => primaryInputEl,
+    onEscape: () => {
+      if (!busy()) props.onClose();
+    },
+  });
 
   const incomingBacklinkCount = createMemo(() => {
     if (isExtract()) return 0;
@@ -190,10 +196,12 @@ export function NoteComposerModal(props: NoteComposerModalProps) {
                       e.preventDefault();
                       hoverGuard.lock();
                       setSelectedIdx((i) => Math.min(list.length - 1, i + 1));
+                      queueMicrotask(() => scrollActiveItemIntoView(mergeListEl, ".composer-item.active"));
                     } else if (e.key === "ArrowUp") {
                       e.preventDefault();
                       hoverGuard.lock();
                       setSelectedIdx((i) => Math.max(0, i - 1));
+                      queueMicrotask(() => scrollActiveItemIntoView(mergeListEl, ".composer-item.active"));
                     } else if (e.key === "Enter" && list[selectedIdx()]) {
                       e.preventDefault();
                       void submitMerge(list[selectedIdx()]);
@@ -223,7 +231,7 @@ export function NoteComposerModal(props: NoteComposerModalProps) {
                     </span>
                   </label>
                 </div>
-                <div class="composer-list" role="listbox">
+                <div ref={(el) => { mergeListEl = el; }} class="composer-list" role="listbox">
                   <Show
                     when={mergeCandidates().length > 0}
                     fallback={

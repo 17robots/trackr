@@ -112,6 +112,9 @@ export function pageModelFields(
 }
 
 /** The page's own properties that no field describes. */
+export { isModelFieldFilled, pageVisibleModelFields } from "./pagePropsHelpers";
+import { isModelFieldFilled, pageVisibleModelFields } from "./pagePropsHelpers";
+
 export function pageCustomKeys(node: TrackrNode, fields: FormField[]): string[] {
   const mkeys = new Set(fields.map((f) => f.name));
   return Object.keys(node.props).filter(
@@ -273,6 +276,10 @@ export interface PagePropertiesPanelProps {
   onExitDown?: () => void;
   /** Leave the panel upward from the first row; omit to keep focus there. */
   onExitUp?: () => void;
+  /** Opens the page's Model picker (surfaces a quiet + Model button when no models are attached). */
+  onOpenModelPicker?: () => void;
+  /** Notifies parent when the currently visible model fields list changes (e.g. toggling "+N empty"). */
+  onVisibleModelFieldsChange?: (fields: FormField[]) => void;
   paneActive?: boolean;
 }
 
@@ -283,9 +290,13 @@ export interface PagePropertiesPanelProps {
  */
 export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
   let rootEl: HTMLDivElement | undefined;
+  let newPropKeyEl: HTMLInputElement | undefined;
+  let newPropValEl: HTMLInputElement | undefined;
   const [openPropPicker, setOpenPropPicker] = createSignal<string | null>(null);
   const [showEmptyProps, setShowEmptyProps] = createSignal(false);
   const [relPickerFilter, setRelPickerFilter] = createSignal("");
+  const [relPickerIdx, setRelPickerIdx] = createSignal(0);
+  const [selectPickerIdx, setSelectPickerIdx] = createSignal(0);
   const [sourceAddDraft, setSourceAddDraft] = createSignal<Record<string, string>>({});
   const [addingProp, setAddingProp] = createSignal(false);
   const [newPropMode, setNewPropMode] = createSignal<"typed" | "custom">("custom");
@@ -497,22 +508,17 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
 
   const customKeys = createMemo(() => pageCustomKeys(props.node, modelFields()));
 
-  const isFieldFilled = (f: FormField): boolean => {
-    if (isComputedField(f)) return true;
-    const raw = props.node.props[f.name];
-    if (f.widget === "checkbox" || typeof raw === "boolean") return parseCheckboxValue(raw);
-    return raw !== undefined && raw !== null && String(raw).trim() !== "";
-  };
+  const isFieldFilled = (f: FormField): boolean => isModelFieldFilled(props.node, f);
 
   const filledModelFields = createMemo(() => modelFields().filter(isFieldFilled));
   const emptyModelFields = createMemo(() => modelFields().filter((f) => !isFieldFilled(f)));
 
   const hasAnyFilledProp = () => filledModelFields().length + customKeys().length > 0;
-  const visibleModelFields = createMemo(() => {
-    if (showEmptyProps() || !hasAnyFilledProp() || emptyModelFields().length === 0) {
-      return modelFields();
-    }
-    return filledModelFields();
+  const visibleModelFields = createMemo(() =>
+    pageVisibleModelFields(props.node, modelFields(), customKeys(), showEmptyProps()),
+  );
+  createEffect(visibleModelFields, (fields) => {
+    props.onVisibleModelFieldsChange?.(fields);
   });
   const hiddenEmptyCount = () =>
     showEmptyProps() || !hasAnyFilledProp() ? 0 : emptyModelFields().length;
@@ -599,7 +605,14 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
     ev.preventDefault();
     const k = newPropKey().trim();
     const v = newPropVal().trim();
-    if (!k) return;
+    if (!k) {
+      newPropKeyEl?.focus();
+      return;
+    }
+    if (!v) {
+      newPropValEl?.focus();
+      return;
+    }
     props.onUpdateProp(props.node, k, v);
     setNewPropKey("");
     setNewPropVal("");
@@ -751,18 +764,50 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                 placeholder="Search any page, collection, or item…"
                 value={relPickerFilter()}
                 ref={(el) => {
+                  setRelPickerIdx(0);
                   if (!isNarrowViewport()) queueMicrotask(() => el.focus());
                 }}
-                onInput={(e) => setRelPickerFilter(e.currentTarget.value)}
+                onInput={(e) => {
+                  setRelPickerFilter(e.currentTarget.value);
+                  setRelPickerIdx(0);
+                }}
+                onKeyDown={(e) => {
+                  const list = filteredCandidates().slice(0, 80);
+                  if (e.key === "ArrowDown" && list.length > 0) {
+                    e.preventDefault();
+                    setRelPickerIdx((i) => (i + 1) % list.length);
+                  } else if (e.key === "ArrowUp" && list.length > 0) {
+                    e.preventDefault();
+                    setRelPickerIdx((i) => (i - 1 + list.length) % list.length);
+                  } else if (e.key === "Enter" && list.length > 0) {
+                    e.preventDefault();
+                    const pick = list[Math.min(relPickerIdx(), list.length - 1)] ?? list[0];
+                    if (pick) toggleLinkId(pick.id);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setOpenPropPicker(null);
+                    setRelPickerFilter("");
+                  }
+                }}
               />
               <div class="popover-list" style="max-height: 240px; overflow-y: auto">
                 <For each={filteredCandidates().slice(0, 80)}>
-                  {(cand) => {
+                  {(cand, idx) => {
                     const isCurrent = () => linkedIdSet().has(cand.id);
+                    const isKb = () => idx() === relPickerIdx();
                     return (
                       <button
                         type="button"
-                        class={isCurrent() ? "popover-item active" : "popover-item"}
+                        class={[
+                          "popover-item",
+                          isCurrent() ? "active" : "",
+                          isKb() ? "is-kb-active" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        style={isKb() ? "background: var(--subtle-bg)" : undefined}
+                        onMouseEnter={() => setRelPickerIdx(idx())}
                         onClick={() => toggleLinkId(cand.id)}
                       >
                         <span class="base-view-icon">{viewIcon(pageViewOf(cand))}</span>
@@ -962,7 +1007,48 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
             <MobileSheetPortal onClose={() => setOpenPropPicker(null)}>
               <div
                 class="base-popover prop-picker-popover"
-                style="left: 0; top: calc(100% + 4px); min-width: 176px"
+                style="left: 0; top: calc(100% + 4px); min-width: 176px; outline: none"
+                tabindex={-1}
+                ref={(el) => {
+                  const curIdx = selectOpts.indexOf(val());
+                  setSelectPickerIdx(curIdx >= 0 ? curIdx : 0);
+                  if (!isNarrowViewport()) queueMicrotask(() => el.focus());
+                }}
+                onKeyDown={(e) => {
+                  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setOpenPropPicker(null);
+                    }
+                    return;
+                  }
+                  const hasClear = Boolean(val());
+                  const total = selectOpts.length + (hasClear ? 1 : 0);
+                  if (e.key === "ArrowDown" && total > 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSelectPickerIdx((i) => (i + 1) % total);
+                  } else if (e.key === "ArrowUp" && total > 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSelectPickerIdx((i) => (i - 1 + total) % total);
+                  } else if (e.key === "Enter" && total > 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const i = Math.min(selectPickerIdx(), total - 1);
+                    if (i < selectOpts.length) {
+                      props.onUpdateProp(props.node, f.name, selectOpts[i]);
+                    } else if (hasClear) {
+                      props.onUpdateProp(props.node, f.name, "");
+                    }
+                    setOpenPropPicker(null);
+                  } else if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setOpenPropPicker(null);
+                  }
+                }}
                 onClick={(e) => e.stopPropagation()}
               >
               <Show when={isNarrowViewport()}>
@@ -979,13 +1065,22 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
               </Show>
               <div class="popover-list" style="max-height: 240px; overflow-y: auto">
                 <For each={selectOpts}>
-                  {(c) => {
+                  {(c, idx) => {
                     const cColor = tagColorForValue(c, colMap);
                     const active = () => val() === c;
+                    const isKb = () => idx() === selectPickerIdx();
                     return (
                       <button
                         type="button"
-                        class={active() ? "popover-item active" : "popover-item"}
+                        class={[
+                          "popover-item",
+                          active() ? "active" : "",
+                          isKb() ? "is-kb-active" : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" ")}
+                        style={isKb() ? "background: var(--subtle-bg)" : undefined}
+                        onMouseEnter={() => setSelectPickerIdx(idx())}
                         onClick={() => {
                           props.onUpdateProp(props.node, f.name, c);
                           setOpenPropPicker(null);
@@ -1598,6 +1693,16 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
               + Add property
             </button>
           </Show>
+          <Show when={canEdit() && props.onOpenModelPicker && props.node.models.length === 0}>
+            <button
+              type="button"
+              class="page-add-prop-quiet edit-only"
+              title="Attach or create a Model (M)"
+              onClick={() => props.onOpenModelPicker?.()}
+            >
+              + Model
+            </button>
+          </Show>
           <Show when={!isCollapsed() && hiddenEmptyCount() > 0}>
             <button
               type="button"
@@ -1657,6 +1762,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                   class="input compact"
                   style="flex: 1; min-width: 110px"
                   ref={(el) => {
+                    newPropKeyEl = el;
                     if (!isNarrowViewport()) queueMicrotask(() => el.focus());
                   }}
                   value={newPropKey()}
@@ -1666,6 +1772,9 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
                 <input
                   class="input compact"
                   style="flex: 1; min-width: 110px"
+                  ref={(el) => {
+                    newPropValEl = el;
+                  }}
                   value={newPropVal()}
                   onInput={(e) => setNewPropVal(e.currentTarget.value)}
                   placeholder="value..."

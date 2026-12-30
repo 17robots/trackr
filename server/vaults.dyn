@@ -499,11 +499,13 @@ fn snapshot_vault_slot(slot: *VaultSlot, role: str, shared: bool) VaultSnapshot 
   }
   if is_vault_slot_opened(slot) && slot.app.engine != nil && core.is_device(slot.app.engine) {
     snap.is_copy = true
-    sq.checkout(&slot.app.db_gate)
-    me := core.sync_self(slot.app.engine)
-    snap.copy_of = me.remote
-    snap.pending = core.pending_count(slot.app.engine)
-    sq.checkin(&slot.app.db_gate)
+    {
+      rlease := acquire_reader(&slot.app)
+      defer release_reader(rlease)
+      me := core.sync_self(rlease.engine)
+      snap.copy_of = me.remote
+      snap.pending = core.pending_count(rlease.engine)
+    }
 
     err_buf: [512]u8
     err_len: usize = 0
@@ -581,6 +583,19 @@ fn encode_vaults(req: *const http.Request, meta: bool) str in region {
     json.field(&w, "protocol", "v1")
     json.field(&w, "mode", "vaults")
     json.field(&w, "desktop", is_desktop_mode())
+    if snaps.len > 0 {
+      def_vault := snaps[0].name
+      active_v := desktop_active_vault_name()
+      if active_v.len > 0 {
+        for snap in snaps[..] {
+          if snap.name == active_v {
+            def_vault = snap.name
+            break
+          }
+        }
+      }
+      json.field(&w, "default_vault", def_vault)
+    }
     json.field(&w, "accounts", active)
     json.field(&w, "setup_needed", !active && is_exposed())
     json.field(&w, "registration", reg_mode)
@@ -986,7 +1001,13 @@ fn handle_download_vault_slot(res: *http.Response, req: *const http.Request, slo
     temp := strings.format("{}/dl-{}.trackr", incoming, core.random_token() catch "snap")
     defer fs.remove(temp) catch {}
     snap_ok := true
-    {
+    src_path := core.db_path(slot.app.engine)
+    if !core.is_postgres(slot.app.engine) && src_path.len > 0 && src_path != ":memory:" {
+      core.write_snapshot_from_path(src_path, temp) catch err {
+        console.eprintln("trackr: download snapshot {}: {}", slot.name, err)
+        snap_ok = false
+      }
+    } else {
       sq.checkout(&slot.app.db_gate)
       defer sq.checkin(&slot.app.db_gate)
       core.write_snapshot(slot.app.engine, temp) catch err {
@@ -1483,14 +1504,24 @@ fn vaults_dispatch(res: *http.Response, req: *const http.Request, host: *sync.Lo
 fn offbox_backup_slot(slot: *VaultSlot, s3_cfg: *const core.RelayS3Config, day_str: []const u8) bool {
   if slot.removed { return false }
   region backup_reg(label: "server.offbox_backup", limit: 320 * 1024 * 1024) {
-    sq.checkout(&slot.app.db_gate)
     // Use redacted backup so off-box S3/R2 uploads never contain plaintext
     // E2EE master keys, relay tokens, vault secrets, OAuth tokens, or share links (SEC-13).
-    snap := core.create_redacted_backup_kind(slot.app.engine, .Daily, BackupsKept) catch {
+    // Run VACUUM INTO on a dedicated WAL snapshot handle off db_gate for on-disk SQLite vaults.
+    snap: core.BackupInfo
+    src_path := core.db_path(slot.app.engine)
+    bdir := core.backups_dir(slot.app.engine)
+    if !core.is_postgres(slot.app.engine) && src_path.len > 0 && src_path != ":memory:" && bdir.len > 0 {
+      snap = core.create_redacted_backup_snapshot(src_path, bdir, .Daily, BackupsKept) catch {
+        return false
+      }
+    } else {
+      sq.checkout(&slot.app.db_gate)
+      snap = core.create_redacted_backup_kind(slot.app.engine, .Daily, BackupsKept) catch {
+        sq.checkin(&slot.app.db_gate)
+        return false
+      }
       sq.checkin(&slot.app.db_gate)
-      return false
     }
-    sq.checkin(&slot.app.db_gate)
     data := fs.read_all(snap.path, 256 * (1024 * 1024)) catch {
       return false
     }
@@ -1553,16 +1584,30 @@ fn background_tick_slot(
   match_every: i64,
   idle_evict_secs: i64,
   now: i64,
+  slow_lane: bool,
 ) {
   if slot.removed || !is_vault_slot_opened(slot) || slot.app.engine == nil { return }
   #clear(tick_reg)
-  _ = core.flush_dirty_embeddings(slot.app.engine, &slot.app.db_gate)
-  if ticks == 5 || (ticks > 0 && ticks % 3600 == 0) {
-    ensure_daily_backup_today(&slot.app)
+  if slow_lane {
+    // Slow lane handles daily VACUUM INTO backups, git folder mirrors, and E2EE
+    // relay HTTP sync so they never stall the 1s local automation/embedding tick.
+    if ticks == 5 || (ticks > 0 && ticks % 3600 == 0) {
+      ensure_daily_backup_today(&slot.app)
+    }
+    if core.runs_automations(slot.app.engine) {
+      in tick_reg.* {
+        _ = step_app_automations_lanes(&slot.app, slot.mirrors[..], relay_pool, ticks, match_every, now, false, true)
+      }
+    }
+    return
   }
+
+  // Fast lane handles 1s local automations, deferred semantic embeddings,
+  // events_log pruning, periodic SQLite shrink_memory, and idle reader eviction.
+  _ = core.flush_dirty_embeddings(slot.app.engine, &slot.app.db_gate)
   if core.runs_automations(slot.app.engine) {
     in tick_reg.* {
-      _ = step_app_automations(&slot.app, slot.mirrors[..], relay_pool, ticks, match_every, now)
+      _ = step_app_automations_lanes(&slot.app, slot.mirrors[..], relay_pool, ticks, match_every, now, true, false)
     }
   }
   last_used := #cast(i64, atomic.load_u64(&slot.last_used_at, atomic.Acquire))
@@ -1579,7 +1624,7 @@ fn background_tick_slot(
         }
       }
       sq.checkin(&slot.app.db_gate)
-      rcount := slot.app.reader_count
+      rcount := reader_pool_count(&slot.app)
       for ri in 0..rcount {
         rslot := &slot.app.readers[ri]
         sq.checkout(&rslot.gate)
@@ -1595,10 +1640,10 @@ fn background_tick_slot(
   // Idle LRU reader-pool eviction: after IdleEvictSeconds with 0 active SSE/WS
   // clients, shrink writer memory and close pooled reader handles cleanly (lazily
   // reopened on the vault's next request).
-  if idle_for >= idle_evict_secs && slot.app.reader_count > 0 && !has_active_vault_clients(slot.app.engine.boot_nonce) {
+  if idle_for >= idle_evict_secs && reader_pool_count(&slot.app) > 0 && !has_active_vault_clients(slot.app.engine.boot_nonce) {
     sync.lock(&slot.app.lock)
     stopping := slot.app.auto_stop
-    busy := slot.app.auto_busy
+    busy := slot.app.auto_busy || slot.app.slow_busy
     sync.unlock(&slot.app.lock)
     if !stopping && !busy {
       sq.checkout(&slot.app.db_gate)
@@ -1616,23 +1661,30 @@ fn background_tick_slot(
 struct BgWorkerArg {
   shard: usize,
   shards: usize,
+  slow_lane: bool,
 }
 
 vaults_bg_stop: atomic.AtomicU32
 
-// Bounded worker pool for vault background tasks (automations, folder mirrors,
-// schedules, relay sync, deferred embeddings, SQLite page-cache shrink, idle reader eviction)
-// so one slow vault webhook or relay sync never stalls every other vault on the server (API-PERF-02).
+// Bounded two-lane worker pool for vault background tasks:
+// - Fast lane: 1s local automations, deferred semantic embeddings, events_log pruning,
+//   SQLite page-cache shrink, and idle reader eviction.
+// - Slow lane: git folder mirror, E2EE relay HTTP sync, and daily VACUUM INTO backups.
+// Keeping slow I/O/network tasks on a dedicated lane prevents them from stalling
+// local 1s ticks even on a single-vault desktop server.
 fn vaults_background_worker(arg: BgWorkerArg) {
   shard := arg.shard
   shards := arg.shards
+  slow_lane := arg.slow_lane
   ticks: i64 = 0
   tick_reg := region(block: 64 * 1024, limit: 64 * 1024 * 1024, label: "server.vault_bg_tick")
   roots_reg := region(block: 64 * 1024, limit: 8 * 1024 * 1024, label: "server.vault_bg_roots")
   relay_pool := core.SafeHttpPool{ pool: .{ timeout_ns: 15 * time.Second } }
   defer core.safe_pool_close(&relay_pool)
-  in roots_reg {
-    http.pool_load_system_roots(&relay_pool.pool) catch {}
+  if slow_lane {
+    in roots_reg {
+      http.pool_load_system_roots(&relay_pool.pool) catch {}
+    }
   }
   match_every: i64 = 0
   idle_evict_secs: i64 = DefaultIdleEvictSeconds
@@ -1648,7 +1700,7 @@ fn vaults_background_worker(arg: BgWorkerArg) {
     for i < count {
       if atomic.load_u32(&vaults_bg_stop, atomic.Acquire) != 0 { return }
       if acquire_vault_idx_by_idx(i) {
-        background_tick_slot(vault_slot(i), &tick_reg, &relay_pool, ticks, match_every, idle_evict_secs, now)
+        background_tick_slot(vault_slot(i), &tick_reg, &relay_pool, ticks, match_every, idle_evict_secs, now, slow_lane)
         release_vault_idx(i)
       }
       i += shards
@@ -1776,10 +1828,17 @@ pub fn serve_vaults(dir: str, host: str, port: u16, allow_origins: []const str) 
   address := try boot_vaults_host(dir, host, port, allow_origins)
   // T1 process region: long-lived background workers and evented server loop.
   region serve_reg(label: "trackr.serve") {
-    bg_workers: usize = 4
-    if is_desktop_mode() { bg_workers = 1 }
-    for s in 0..bg_workers {
-      _ = try thread.spawn<BgWorkerArg>(vaults_background_worker, .{ shard: s, shards: bg_workers }, .{ stack_size: 1 * (1024 * 1024) })
+    fast_workers: usize = 4
+    slow_workers: usize = 2
+    if is_desktop_mode() {
+      fast_workers = 1
+      slow_workers = 1
+    }
+    for s in 0..fast_workers {
+      _ = try thread.spawn<BgWorkerArg>(vaults_background_worker, .{ shard: s, shards: fast_workers, slow_lane: false }, .{ stack_size: 1 * (1024 * 1024) })
+    }
+    for s in 0..slow_workers {
+      _ = try thread.spawn<BgWorkerArg>(vaults_background_worker, .{ shard: s, shards: slow_workers, slow_lane: true }, .{ stack_size: 1 * (1024 * 1024) })
     }
     try start_parent_watch()
     try run_evented_server<sync.Locked<VaultHost>>(address, worker_count, vaults_dispatch, &vault_host)
@@ -1794,6 +1853,7 @@ nocopy struct InProcessVaultsState {
   listener: net.Listener,
   has_listener: bool,
   bg_thread_addr: usize,
+  bg_slow_thread_addr: usize,
   mem: region,
 }
 
@@ -1814,6 +1874,7 @@ pub fn start_vaults_in_process(dir: str, host: str, port: u16, allow_origins: []
   st.worker_count = n
   st.has_listener = false
   st.bg_thread_addr = 0
+  st.bg_slow_thread_addr = 0
   st.mem = region(label: "trackr.in_process_serve")
 
   in st.mem {
@@ -1855,7 +1916,20 @@ pub fn start_vaults_in_process(dir: str, host: str, port: u16, allow_origins: []
         fail err
       }
     }
-    st.bg_thread_addr = spawn_bg_worker_addr(.{ shard: 0, shards: 1 }) catch err {
+    st.bg_thread_addr = spawn_bg_worker_addr(.{ shard: 0, shards: 1, slow_lane: false }) catch err {
+      evented.stop(st.workers[..n])
+      evented.join(st.workers[..n]) catch {}
+      if st.has_listener {
+        net.listener_close(&st.listener)
+        st.has_listener = false
+      }
+      teardown_sse_broker()
+      fail err
+    }
+    st.bg_slow_thread_addr = spawn_bg_worker_addr(.{ shard: 0, shards: 1, slow_lane: true }) catch err {
+      atomic.store_u32(&vaults_bg_stop, 1, atomic.Release)
+      join_bg_worker_addr(st.bg_thread_addr)
+      st.bg_thread_addr = 0
       evented.stop(st.workers[..n])
       evented.join(st.workers[..n]) catch {}
       if st.has_listener {
@@ -1890,6 +1964,10 @@ pub fn stop_vaults_in_process() {
   if st.bg_thread_addr != 0 {
     join_bg_worker_addr(st.bg_thread_addr)
     st.bg_thread_addr = 0
+  }
+  if st.bg_slow_thread_addr != 0 {
+    join_bg_worker_addr(st.bg_slow_thread_addr)
+    st.bg_slow_thread_addr = 0
   }
 
   // Stop sync/automation workers and close every opened vault SQLite handle.

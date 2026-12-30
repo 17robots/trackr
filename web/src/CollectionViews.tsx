@@ -1,3 +1,4 @@
+import "./styles/03-collections.css";
 import {
   createEffect,
   lazy,
@@ -122,6 +123,7 @@ export interface CollectionProps {
   onPasteNodes?: (overrideProps?: Record<string, PropValue>) => Promise<TrackrNode[]>;
   copiedItemCount?: number;
   onMoveNode?: (node: TrackrNode, targetPageId: number) => void;
+  onBatchMoveNodes?: (nodes: TrackrNode[], targetPageId: number) => void;
   onBulkDeleteNodes?: (nodes: TrackrNode[]) => void;
   itemTemplates?: PageTemplate[];
   defaultTemplateId?: string;
@@ -139,6 +141,10 @@ export interface CollectionProps {
   onToggleItemWidth?: () => void;
   onQuickPropChange?: (node: TrackrNode, key: string, val: PropValue) => void;
   onQuickPropsChange?: (node: TrackrNode, patch: Record<string, PropValue>) => void;
+  onBatchUpdateProps?: (
+    updates: Array<{ node: TrackrNode; patch: Record<string, PropValue> }>,
+    label?: string,
+  ) => void;
   onUpdateBody?: (node: TrackrNode, body: string) => void;
   onUploadFile?: (file: File) => Promise<{ url: string; filename: string } | null>;
   blobBaseUrl?: string;
@@ -231,6 +237,7 @@ export function CollectionViews(rawProps: CollectionProps) {
     dragRowId,
     setDragRowId,
     setDragOverRowId,
+    focusedNodeId,
     setFocusedNodeId,
     setFocusedColIdx,
     isRowFocused,
@@ -413,6 +420,7 @@ export function CollectionViews(rawProps: CollectionProps) {
             quickAddText={quickAddText()}
             dragRowId={dragRowId()}
             isRowFocused={isRowFocused}
+            focusedNodeId={focusedNodeId()}
             isCellFocused={isCellFocusedKey}
             isRowDragOver={isRowDragOver}
             onSetQuickAddInputRef={(el) => {
@@ -472,6 +480,7 @@ export function CollectionViews(rawProps: CollectionProps) {
                 quickAddText={quickAddText()}
                 blobBaseUrl={props.blobBaseUrl}
                 isRowFocused={isRowFocused}
+                focusedNodeId={focusedNodeId()}
                 isCellFocused={isCellFocusedKey}
                 onSetQuickAddInputRef={(el) => {
                   refs.quickAddInput = el;
@@ -541,11 +550,15 @@ export function CollectionViews(rawProps: CollectionProps) {
                 canQuickPropChange={Boolean(props.onQuickPropChange)}
                 canQuickCreate={Boolean(props.onQuickCreate)}
                 quickAddCol={quickAddCol()}
+                selectedIdSet={selectedIdSet()}
+                onToggleSelect={toggleSelectRow}
                 isRowFocused={isRowFocused}
+                focusedNodeId={focusedNodeId()}
                 isCellFocused={isCellFocusedKey}
                 onSetQuickAddCol={setQuickAddCol}
                 onQuickPropChange={props.onQuickPropChange}
                 onQuickPropsChange={props.onQuickPropsChange}
+                onBatchUpdateProps={props.onBatchUpdateProps}
                 swimlaneBy={activeView().boardSwimlaneBy}
                 swimlaneFieldOptions={allColumns().filter((c) => c !== "page" && c !== "title")}
                 onChangeSwimlaneBy={(field) => patchActiveView({ boardSwimlaneBy: field || undefined })}

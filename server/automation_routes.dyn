@@ -359,16 +359,16 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
     has_delta := false
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        runs = core.list_automation_runs(app.engine, ws_id, automation, since, limit) catch {
+        runs = core.list_automation_runs(rlease.engine, ws_id, automation, since, limit) catch {
           ok = false
           break
         }
       }
       if ok && automation > 0 {
-        delta_st = core.delta_state_for(app.engine, automation)
+        delta_st = core.delta_state_for(rlease.engine, automation)
         has_delta = delta_st.last_poll > 0 || delta_st.last_error.len > 0 || delta_st.cursor_url.len > 0
       }
     }
@@ -411,10 +411,10 @@ fn handle_list_delta_states(res: *http.Response, req: *const http.Request, app: 
     states: []core.DeltaState
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        states = core.list_delta_states(app.engine, ws_id) catch {
+        states = core.list_delta_states(rlease.engine, ws_id) catch {
           ok = false
           break
         }
@@ -499,10 +499,10 @@ fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *Serv
     infos: []core.SecretInfo
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        infos = core.list_secrets(app.engine, ws_id) catch {
+        infos = core.list_secrets(rlease.engine, ws_id) catch {
           ok = false
           break
         }
@@ -627,10 +627,10 @@ fn handle_preview_matches(res: *http.Response, req: *const http.Request, app: *S
     ok := true
     clock := core.system_clock()
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        got = core.preview_matches(app.engine, ws_id, body, &clock, limit) catch {
+        got = core.preview_matches(rlease.engine, ws_id, body, &clock, limit) catch {
           ok = false
           break
         }
@@ -800,22 +800,43 @@ fn step_workspace_mirror(
   }
 }
 
-fn step_app_automations(
+fn dispatch_matches_with_pool(app: *ServerApp, ws_id: i64, clock: *const core.Clock) in region {
+  plan := core.prepare_match_pass(app.engine, &app.db_gate, ws_id)
+  if !plan.wanted { return }
+  g := core.Graph{}
+  loaded := false
+  {
+    rlease := acquire_reader(app)
+    defer release_reader(rlease)
+    for _ in 0..1 {
+      g = core.load_graph_opts(rlease.engine, ws_id, plan.need_times, plan.need_created) catch { break }
+      loaded = true
+    }
+  }
+  if !loaded { return }
+  defer core.clear_graph(&g)
+  _ = core.execute_match_pass(app.engine, &app.db_gate, ws_id, clock, &plan, &g)
+}
+
+fn step_app_automations_lanes(
   app: *ServerApp,
   mirrors: []MirrorSlot,
   relay_pool: *core.SafeHttpPool,
   ticks: i64,
   match_every: i64,
   now: i64,
+  run_fast: bool,
+  run_slow: bool,
 ) bool in region {
   events_dirty := false
   need_mirror := false
   mirror_checked := false
   has_mirror := false
-  need_sched := ticks % 30 == 0
-  need_match := ticks % match_every == 0
+  need_sched := run_fast && ticks % 30 == 0
+  need_match := run_fast && ticks % match_every == 0
   need_relay := false
   relay_disabled := false
+  need_prune := run_fast && core.needs_event_prune(app.engine)
   workspaces: []core.Workspace
   {
     sync.lock(&app.lock)
@@ -823,25 +844,32 @@ fn step_app_automations(
       sync.unlock(&app.lock)
       return false
     }
-    events_dirty = core.events_dirty(app.engine)
-    mirror_checked = app.mirror_checked
-    has_mirror = app.has_mirror
-    need_mirror = !mirror_checked || (has_mirror && ticks % 2 == 0)
-    relay_disabled = app.relay_state < 0
-    need_relay = !relay_disabled && now >= app.relay_next_try
-    if !events_dirty && !need_mirror && !need_sched && !need_match && !need_relay {
+    if run_fast {
+      events_dirty = core.events_dirty(app.engine)
+    }
+    if run_slow {
+      mirror_checked = app.mirror_checked
+      has_mirror = app.has_mirror
+      need_mirror = !mirror_checked || (has_mirror && ticks % 2 == 0)
+      relay_disabled = app.relay_state < 0
+      need_relay = !relay_disabled && now >= app.relay_next_try
+    }
+    if !events_dirty && !need_mirror && !need_sched && !need_match && !need_relay && !need_prune {
       sync.unlock(&app.lock)
       return true
     }
-    app.auto_busy = true
+    if run_fast { app.auto_busy = true }
+    if run_slow { app.slow_busy = true }
     sync.unlock(&app.lock)
   }
   if events_dirty || need_mirror || need_sched || need_match {
     if events_dirty { core.clear_events_dirty(app.engine) }
-    sq.checkout(&app.db_gate)
-    workspaces = core.list_workspaces(app.engine) catch []
-    sq.checkin(&app.db_gate)
-    if !mirror_checked {
+    {
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      workspaces = core.list_workspaces(rlease.engine) catch []
+    }
+    if run_slow && !mirror_checked {
       found_mirror := false
       for i in 0..workspaces.len {
         if raw_mirror_dir_setting(workspaces[i].settings_dcf).len > 0 {
@@ -858,37 +886,64 @@ fn step_app_automations(
   }
 
   clock: core.Clock
-  if need_match { clock = core.system_clock() }
+  clock_ready := false
+  if need_match {
+    clock = core.system_clock()
+    clock_ready = true
+  }
   if workspaces.len > 0 {
     ws_scratch := region(block: 64 * 1024)
     for i in 0..workspaces.len {
       #clear(&ws_scratch)
       in ws_scratch {
         ws := &workspaces[i]
+        run_match_now := need_match
         if events_dirty {
-          _ = core.dispatch_events(app.engine, &app.db_gate, ws.id)
+          ev_res := core.dispatch_events_step(app.engine, &app.db_gate, ws.id)
+          if ev_res.needs_match_pass { run_match_now = true }
         }
-        if need_mirror && has_mirror && ticks % 2 == 0 {
+        if run_slow && need_mirror && has_mirror && ticks % 2 == 0 {
           step_workspace_mirror(app, ws, mirrors, now)
         }
         if need_sched {
           _ = core.dispatch_schedules(app.engine, &app.db_gate, ws.id, now)
           _ = core.dispatch_connection_events(app.engine, &app.db_gate, ws.id, now)
         }
-        if need_match {
-          _ = core.dispatch_matches(app.engine, &app.db_gate, ws.id, &clock)
+        if run_match_now {
+          if !clock_ready {
+            clock = core.system_clock()
+            clock_ready = true
+          }
+          dispatch_matches_with_pool(app, ws.id, &clock)
         }
       }
     }
   }
-  if need_relay {
+  if run_slow && need_relay {
     _ = run_relay_sync_round_with_pool(app, relay_pool)
   }
+  if need_prune || (run_fast && core.needs_event_prune(app.engine)) {
+    sq.checkout(&app.db_gate)
+    _ = core.prune_events_log_if_needed(app.engine)
+    sq.checkin(&app.db_gate)
+  }
   sync.lock(&app.lock)
-  app.auto_busy = false
+  if run_fast { app.auto_busy = false }
+  if run_slow { app.slow_busy = false }
   stop := app.auto_stop
   sync.unlock(&app.lock)
   return !stop
+}
+
+fn step_app_automations(
+  app: *ServerApp,
+  mirrors: []MirrorSlot,
+  relay_pool: *core.SafeHttpPool,
+  ticks: i64,
+  match_every: i64,
+  now: i64,
+) bool in region {
+  return step_app_automations_lanes(app, mirrors, relay_pool, ticks, match_every, now, true, true)
 }
 
 // Every second: run item_created / prop_changed automations (and

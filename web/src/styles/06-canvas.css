@@ -938,10 +938,9 @@
   bottom: 14px;
   z-index: 12;
   border-radius: 10px;
-  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
   border: 1px solid var(--border);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24);
-  backdrop-filter: blur(8px);
   overflow: hidden;
   cursor: crosshair;
 }

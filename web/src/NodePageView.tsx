@@ -41,6 +41,7 @@ import {
   loadPropsCollapsed,
   pageCustomKeys,
   pageModelFields,
+  pageVisibleModelFields,
   PagePropertiesPanel,
   savePropsCollapsed,
 } from "./PagePropertiesPanel";
@@ -48,6 +49,7 @@ import type { BodyChangeHow } from "./app/modalState";
 import { ACTIVE_HEADING_EVENT, EDITOR_COMMAND_EVENT, type ActiveHeadingDetail, type EditorCommandDetail } from "./editor/editorCommands";
 import { hotkeyHint } from "./hotkeys";
 import { findConflictsForNode } from "./conflicts";
+import { getBlocksForContainer } from "./app/nodeInheritance";
 import { consumeFreshNamedPage, isSameLogicalNode } from "./app/optimisticNodes";
 import { loadPageViewState, savePageViewState } from "./app/viewStateMemory";
 import { peekNodeBodyEntry, resolveNodeBody } from "./app/nodeBodyStore";
@@ -284,18 +286,21 @@ export function NodePageView(props: NodePageViewProps) {
   const [debouncedSectionBody, setDebouncedSectionBody] = createSignal(displayBody());
   let sectionBodyTimer: number | undefined;
   let lastSectionNodeId: number | null = props.node.id;
+  let lastPanelOpen = false;
   createEffect(
     () => ({
       body: displayBody(),
       nodeId: props.node.id,
-      needImmediate: outlineOpen() || sectionJumpOpen(),
+      panelOpen: outlineOpen() || sectionJumpOpen(),
     }),
-    ({ body: nextBody, nodeId, needImmediate }) => {
+    ({ body: nextBody, nodeId, panelOpen }) => {
       if (sectionBodyTimer !== undefined) {
         window.clearTimeout(sectionBodyTimer);
         sectionBodyTimer = undefined;
       }
-      if (nodeId !== lastSectionNodeId || needImmediate) {
+      const panelJustOpened = panelOpen && !lastPanelOpen;
+      lastPanelOpen = panelOpen;
+      if (nodeId !== lastSectionNodeId || panelJustOpened) {
         lastSectionNodeId = nodeId;
         setDebouncedSectionBody(nextBody);
         return;
@@ -606,8 +611,16 @@ export function NodePageView(props: NodePageViewProps) {
     return true;
   }
 
+  const [panelVisibleModelFields, setPanelVisibleModelFields] = createSignal<ReturnType<typeof pageModelFields> | null>(null);
+  function visibleModelFields() {
+    return (
+      panelVisibleModelFields() ??
+      pageVisibleModelFields(props.node, modelFields(), customKeys(), false)
+    );
+  }
+
   function visiblePropCount(): number {
-    return propsCollapsed() ? 0 : modelFields().length + customKeys().length;
+    return propsCollapsed() ? 0 : visibleModelFields().length + customKeys().length;
   }
 
   function addPropSlotIdx(): number {
@@ -973,10 +986,11 @@ export function NodePageView(props: NodePageViewProps) {
         return;
       }
       const slot = focusedSlot();
-      const mLen = modelFields().length;
+      const visModel = visibleModelFields();
+      const mLen = visModel.length;
       if (!propsCollapsed() && slot >= 1 && slot <= mLen) {
         // Clear the value of the highlighted typed property.
-        const f = modelFields()[slot - 1];
+        const f = visModel[slot - 1];
         if (f && !isComputedField(f)) {
           props.onUpdateProp(props.node, f.name, f.widget === "checkbox" ? false : "");
         }
@@ -1005,10 +1019,9 @@ export function NodePageView(props: NodePageViewProps) {
       addChecklist: () => {
         addChecklistLine();
       },
-      openModelPicker:
-        props.onUpdateModels && (props.availableModels?.length ?? 0) > 0
-          ? () => setModelPickerTick((t) => t + 1)
-          : undefined,
+      openModelPicker: props.onUpdateModels
+        ? () => setModelPickerTick((t) => t + 1)
+        : undefined,
       stepSibling,
       changeDisplayMode: props.onChangeDisplayMode
         ? (m) => {
@@ -1327,7 +1340,7 @@ export function NodePageView(props: NodePageViewProps) {
     ) {
       return null;
     }
-    const bodyStr = displayBody();
+    const bodyStr = debouncedSectionBody();
     const placedIds = new Set<number>();
     for (const m of bodyStr.matchAll(/:::trackr-(?:block|embed)\s+(\d+):::/g)) {
       placedIds.add(Number(m[1]));
@@ -1338,7 +1351,7 @@ export function NodePageView(props: NodePageViewProps) {
       }
     }
     const isPlaced = (id: number) => placedIds.has(id);
-    const nodeBlocks = (props.allBlocks ?? []).filter((b) => b.container_id === props.node.id);
+    const nodeBlocks = getBlocksForContainer(props.allBlocks ?? [], props.node.id);
     const placedBlocks = nodeBlocks.filter((b) => isPlaced(b.id));
     if (placedBlocks.some((b) => b.kind === "collection")) return null;
     const unplacedCol = nodeBlocks.find((b) => b.kind === "collection" && !isPlaced(b.id));
@@ -1665,7 +1678,7 @@ export function NodePageView(props: NodePageViewProps) {
             setFocusedSlot(0);
             return;
           }
-          if (e.key === "Enter" || e.key === "ArrowDown") {
+          if (e.key === "Enter") {
             e.preventDefault();
             flushTitle();
             if (isCanvasPageNode(props.node) && !showCanvasNotes()) {
@@ -1673,6 +1686,38 @@ export function NodePageView(props: NodePageViewProps) {
             } else {
               enterTextSegment("start");
             }
+            return;
+          }
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            flushTitle();
+            const descEl = pageRootEl?.querySelector(".page-desc-input.has-desc");
+            if (descEl instanceof HTMLInputElement) {
+              descEl.focus();
+              descEl.setSelectionRange(descEl.value.length, descEl.value.length);
+            } else if (visiblePropCount() > 0) {
+              focusSlot(1);
+            } else if (isCanvasPageNode(props.node) && !showCanvasNotes()) {
+              focusDiagram();
+            } else {
+              enterTextSegment("start");
+            }
+          }
+        }}
+        onDescriptionEnter={() => {
+          if (isCanvasPageNode(props.node) && !showCanvasNotes()) {
+            focusDiagram();
+          } else {
+            enterTextSegment("start");
+          }
+        }}
+        onDescriptionArrowDown={() => {
+          if (visiblePropCount() > 0) {
+            focusSlot(1);
+          } else if (isCanvasPageNode(props.node) && !showCanvasNotes()) {
+            focusDiagram();
+          } else {
+            enterTextSegment("start");
           }
         }}
         titleFocused={focusedSlot() === 0}
@@ -1751,6 +1796,10 @@ export function NodePageView(props: NodePageViewProps) {
         startAddTick={startAddTick()}
         onExitUp={() => focusSlot(0)}
         onExitDown={() => focusSlot(notesSlotIdx())}
+        onOpenModelPicker={
+          props.onUpdateModels ? () => setModelPickerTick((t) => t + 1) : undefined
+        }
+        onVisibleModelFieldsChange={setPanelVisibleModelFields}
         paneActive={props.paneActive}
       />
     );
@@ -2009,9 +2058,9 @@ export function NodePageView(props: NodePageViewProps) {
               onClose={() => setOutlineOpen(false)}
             />
           </Show>
-          <Show when={!isCollectionPage(props.node) || showCollectionNotes()}>
+          <div style={{ display: !isCollectionPage(props.node) || showCollectionNotes() ? undefined : "none" }}>
             <body.View />
-          </Show>
+          </div>
           <Show when={isCollectionPage(props.node)}>
             {renderCollection()}
             <body.Links />

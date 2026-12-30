@@ -109,16 +109,38 @@ export function trapFocusKeydown(
 }
 
 /**
+ * Scroll `container` just enough to keep the matching active item visible,
+ * without ever scrolling ancestor scroll containers or the window.
+ */
+export function scrollActiveItemIntoView(
+  container: HTMLElement | null | undefined,
+  selector = ".active",
+) {
+  if (!container) return;
+  const active = container.querySelector(selector);
+  if (!(active instanceof HTMLElement)) return;
+  const cRect = container.getBoundingClientRect();
+  const aRect = active.getBoundingClientRect();
+  if (aRect.top < cRect.top) {
+    container.scrollTop -= cRect.top - aRect.top + 4;
+  } else if (aRect.bottom > cRect.bottom) {
+    container.scrollTop += aRect.bottom - cRect.bottom + 4;
+  }
+}
+
+/**
  * Accessible modal/dialog behavior:
  * - Saves the element focused before opening and restores focus on unmount.
  * - Moves initial focus into the dialog (preferred element, [autofocus], or first focusable).
  * - Traps Tab / Shift+Tab within the dialog while it is the topmost modal.
+ * - Optionally closes on Escape when this dialog is the topmost modal.
  */
 export function useDialogA11y(
   getDialog: () => HTMLElement | undefined,
   opts?: {
     initialFocus?: () => HTMLElement | undefined;
     restoreFocus?: boolean;
+    onEscape?: () => void;
   },
 ) {
   onSettled(() => {
@@ -141,16 +163,32 @@ export function useDialogA11y(
       }
     }
 
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Tab") return;
-      // Only trap if this dialog is the topmost aria-modal dialog in the DOM.
+    const isTopmostModal = () => {
       const modals = document.querySelectorAll('[aria-modal="true"]');
-      if (modals.length > 0 && modals[modals.length - 1] !== dialog) return;
+      return modals.length === 0 || modals[modals.length - 1] === dialog;
+    };
+
+    const onKeyDownCapture = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      if (!isTopmostModal()) return;
       trapFocusKeydown(dialog, e);
     };
-    document.addEventListener("keydown", onKeyDown, true);
+    const onKeyDownBubble = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || !opts?.onEscape) return;
+      if (!isTopmostModal()) return;
+      e.preventDefault();
+      e.stopPropagation();
+      opts.onEscape();
+    };
+    document.addEventListener("keydown", onKeyDownCapture, true);
+    if (opts?.onEscape) {
+      document.addEventListener("keydown", onKeyDownBubble, false);
+    }
     return () => {
-      document.removeEventListener("keydown", onKeyDown, true);
+      document.removeEventListener("keydown", onKeyDownCapture, true);
+      if (opts?.onEscape) {
+        document.removeEventListener("keydown", onKeyDownBubble, false);
+      }
       if (opts?.restoreFocus !== false && previouslyFocused && previouslyFocused.isConnected) {
         previouslyFocused.focus({ preventScroll: true });
       }

@@ -60,10 +60,10 @@ fn request_token(req: *const http.Request) str {
 // Who sent the request: "token:<name>", "device:<n>" or "".
 fn request_owner(app: *ServerApp, req: *const http.Request) str in region {
   t := request_token(req)
-  if t.len == 0 { return "" }
-  sq.checkout(&app.db_gate)
-  defer sq.checkin(&app.db_gate)
-  return core.token_owner(app.engine, t)
+  if t.len == 0 || !strings.starts_with(t, core.TokenPrefix) { return "" }
+  rlease := acquire_reader(app)
+  defer release_reader(rlease)
+  return core.token_owner(rlease.engine, t)
 }
 
 fn owner_device(owner: str) i64 {
@@ -127,9 +127,9 @@ fn handle_login(res: *http.Response, req: *const http.Request, app: *ServerApp) 
     token := strings.trim(json.get<str>(body, "token") catch "")
     owner: str = ""
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      owner = core.token_owner(app.engine, token)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      owner = core.token_owner(rlease.engine, token)
     }
     if !strings.starts_with(owner, "token:") {
       if client_ip.len > 0 { _ = rate_limit_hit("tok_login_ip", client_ip, 300, 20, true) }
@@ -194,17 +194,18 @@ fn handle_sync_status(res: *http.Response, req: *const http.Request, app: *Serve
     err_buf: [512]u8
     err_len: usize = 0
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      me = core.sync_self(app.engine)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      reng := rlease.engine
+      me = core.sync_self(reng)
       if me.device > 0 {
         role = "device"
-        pending = core.pending_count(app.engine)
-        rejected = core.rejected_count(app.engine)
+        pending = core.pending_count(reng)
+        rejected = core.rejected_count(reng)
       } else {
-        devices = core.list_devices(app.engine) catch []
+        devices = core.list_devices(reng) catch []
       }
-      mirrors = core.list_mirror_statuses(app.engine)
+      mirrors = core.list_mirror_statuses(reng)
     }
     {
       sync.lock(&app.lock)
@@ -356,6 +357,8 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
     path := ""
     // Allocate the unique device id first so each concurrent join writes to its
     // own per-device snapshot file instead of clobbering a shared path (API-BUG-06).
+    src_path := core.db_path(app.engine)
+    use_wal_snapshot := !core.is_postgres(app.engine) && src_path.len > 0 && src_path != ":memory:"
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
@@ -367,10 +370,23 @@ fn handle_sync_join(res: *http.Response, req: *const http.Request, app: *ServerA
       }
       if err_msg.len == 0 {
         path = snapshot_path_for(app, joined.device)
-        seq = core.last_seq(app.engine)
-        core.write_snapshot(app.engine, path) catch err {
+        if !use_wal_snapshot {
+          seq = core.last_seq(app.engine)
+          core.write_snapshot(app.engine, path) catch err {
+            snap_failed = true
+            snap_err = err
+          }
+        }
+      }
+    }
+    if err_msg.len == 0 && use_wal_snapshot {
+      // Run VACUUM INTO + redaction on a short-lived dedicated WAL snapshot handle
+      // outside db_gate, returning the exact snapshot-consistent sync_log seq.
+      for _ in 0..1 {
+        seq = core.write_snapshot_with_seq_from_path(src_path, path) catch err {
           snap_failed = true
           snap_err = err
+          break
         }
       }
     }
@@ -491,15 +507,19 @@ fn handle_sync_pull(res: *http.Response, req: *const http.Request, app: *ServerA
     page: core.PullPage
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      core.touch_device(app.engine, device)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        page = core.pull_page(app.engine, since, limit) catch {
+        page = core.pull_page(rlease.engine, since, limit) catch {
           ok = false
           break
         }
       }
+    }
+    if should_touch_device(app, device, time.realtime_now().seconds) {
+      sq.checkout(&app.db_gate)
+      core.touch_device(app.engine, device)
+      sq.checkin(&app.db_gate)
     }
     if !ok {
       try send_json(res, 500, encode_error("could not read the change log"))
@@ -514,12 +534,14 @@ fn handle_sync_put_blob(res: *http.Response, req: *const http.Request, app: *Ser
     if (try sync_device(res, req, app)) == 0 { return }
     hash := http.param(req, "hash") catch ""
     ok := true
-    {
+    // Verify SHA-256 and write content-addressed blob bytes outside db_gate.
+    core.write_blob_bytes_to_dir(core.blobs_dir(app.engine), hash, req.body) catch {
+      ok = false
+    }
+    if ok && core.is_device(app.engine) {
       sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
-      core.store_blob_bytes(app.engine, hash, req.body) catch {
-        ok = false
-      }
+      core.clear_blob_fetch_failure(app.engine, hash)
+      sq.checkin(&app.db_gate)
     }
     if !ok {
       try send_json(res, 400, encode_error("the file does not match its hash"))

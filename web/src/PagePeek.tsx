@@ -36,6 +36,7 @@ import {
   loadPropsCollapsed,
   pageCustomKeys,
   pageModelFields,
+  pageVisibleModelFields,
   PagePropertiesPanel,
   savePropsCollapsed,
 } from "./PagePropertiesPanel";
@@ -44,6 +45,7 @@ import { isCollectionPage, viewSwitchBlocked, type PageView } from "./pageView";
 import { EDITOR_COMMAND_EVENT, type EditorCommandDetail } from "./editor/editorCommands";
 import { applyTranscludedBodyEditPreservingEmbeds } from "./editor/transclusion";
 import { canEdit } from "./app/access";
+import { isSameLogicalNode } from "./app/optimisticNodes";
 
 const MarkdownPreview = lazy(() => import("./editor/ReadingView"), { export: "MarkdownPreview" });
 const MarkdownEditor = lazy(() => import("./MarkdownEditor"), { export: "MarkdownEditor" });
@@ -126,7 +128,13 @@ export function PagePeek(props: PagePeekProps) {
 
   const modelFields = createMemo(() => pageModelFields(props.node, props.formsByModel, props.collectionFields));
   const customKeys = createMemo(() => pageCustomKeys(props.node, modelFields()));
-  const visiblePropCount = () => (propsCollapsed() ? 0 : modelFields().length + customKeys().length);
+  const [panelVisibleModelFields, setPanelVisibleModelFields] = createSignal<ReturnType<typeof pageModelFields> | null>(null);
+  const visibleModelFields = createMemo(
+    () =>
+      panelVisibleModelFields() ??
+      pageVisibleModelFields(props.node, modelFields(), customKeys(), false),
+  );
+  const visiblePropCount = () => (propsCollapsed() ? 0 : visibleModelFields().length + customKeys().length);
   const addPropSlot = () => visiblePropCount() + 1;
 
   // The page the drafts belong to; the peek can step to a sibling before blur.
@@ -173,7 +181,7 @@ export function PagePeek(props: PagePeekProps) {
   createEffect(
     () => props.node,
     (n) => {
-      if (n.id !== draftOwner.id) {
+      if (!isSameLogicalNode(n.id, draftOwner.id)) {
         flushAll();
         setInlineEditing(false);
         setFocusedSlot(-1);
@@ -263,10 +271,9 @@ export function PagePeek(props: PagePeekProps) {
     return {
       editText: (how) => openFull(how),
       addChecklist: () => openFull("c"),
-      openModelPicker:
-        props.onUpdateModels && (props.availableModels?.length ?? 0) > 0
-          ? () => setModelPickerTick((t) => t + 1)
-          : undefined,
+      openModelPicker: props.onUpdateModels
+        ? () => setModelPickerTick((t) => t + 1)
+        : undefined,
       stepSibling,
       changeDisplayMode: (m) => (m === "full" ? openFull() : props.onChangeMode(m)),
       addProperty: () => setStartAddTick((t) => t + 1),
@@ -363,14 +370,15 @@ export function PagePeek(props: PagePeekProps) {
         void props.onDelete(node());
         return;
       }
-      if (propsCollapsed()) return;
-      const mLen = modelFields().length;
+      if (propsCollapsed() || isPageLocked()) return;
+      const visModel = visibleModelFields();
+      const mLen = visModel.length;
       if (slot >= 1 && slot <= mLen) {
-        const f = modelFields()[slot - 1];
-        if (f && !isComputedField(f)) props.onUpdateProp(node(), f.name, f.widget === "checkbox" ? false : "");
+        const f = visModel[slot - 1];
+        if (f && !isComputedField(f)) safeUpdateProp(node(), f.name, f.widget === "checkbox" ? false : "");
       } else if (slot > mLen && slot <= mLen + customKeys().length) {
         const k = customKeys()[slot - mLen - 1];
-        if (k) props.onUpdateProp(node(), k, "");
+        if (k) safeUpdateProp(node(), k, "");
       }
     }
   }
@@ -420,6 +428,10 @@ export function PagePeek(props: PagePeekProps) {
   const isPageLocked = () => node().props._page_locked === "true";
   function togglePageLock() {
     props.onUpdateProp(node(), "_page_locked", isPageLocked() ? "" : "true");
+  }
+  function safeUpdateProp(target: TrackrNode, key: string, val: PropValue) {
+    if (isPageLocked() && key !== "_page_locked") return;
+    props.onUpdateProp(target, key, val);
   }
 
   const canInlineEditBody = () =>
@@ -717,12 +729,43 @@ export function PagePeek(props: PagePeekProps) {
             flushTitle();
             e.currentTarget.blur();
             setFocusedSlot(0);
+            return;
+          }
+          if (e.key === "ArrowDown") {
+            e.preventDefault();
+            flushTitle();
+            const descEl = peekRootEl?.querySelector(".page-desc-input.has-desc");
+            if (descEl instanceof HTMLInputElement) {
+              descEl.focus();
+              descEl.setSelectionRange(descEl.value.length, descEl.value.length);
+            } else if (visiblePropCount() > 0) {
+              focusSlot(1);
+            } else if (canInlineEditBody()) {
+              setFocusedSlot(-1);
+              startInlineEdit();
+            }
+          }
+        }}
+        onDescriptionEnter={() => {
+          if (canInlineEditBody()) {
+            setFocusedSlot(-1);
+            startInlineEdit();
+          } else {
+            openFull(props.view === "text" ? "i" : undefined);
+          }
+        }}
+        onDescriptionArrowDown={() => {
+          if (visiblePropCount() > 0) {
+            focusSlot(1);
+          } else if (canInlineEditBody()) {
+            setFocusedSlot(-1);
+            startInlineEdit();
           }
         }}
         titleFocused={focusedSlot() === 0}
         titleSlot={0}
         onTitleRowClick={() => setFocusedSlot(0)}
-        onUpdateProp={props.onUpdateProp}
+        onUpdateProp={safeUpdateProp}
         blobBaseUrl={props.blobBaseUrl}
         onUploadCover={
           props.onUploadFile ? (file) => props.onUploadFile!(file, node().id) : undefined
@@ -757,7 +800,7 @@ export function PagePeek(props: PagePeekProps) {
         formsByModel={props.formsByModel}
         availableModels={props.availableModels}
         collectionFields={props.collectionFields}
-        onUpdateProp={props.onUpdateProp}
+        onUpdateProp={safeUpdateProp}
         onAddCollectionProperty={props.onAddCollectionProperty}
         onOpenNode={props.onOpenNode}
         onOpenNodeNewTab={props.onOpenNodeNewTab}
@@ -770,6 +813,16 @@ export function PagePeek(props: PagePeekProps) {
         slotBase={1}
         startAddTick={startAddTick()}
         onExitUp={() => focusSlot(0)}
+        onExitDown={() => {
+          if (canInlineEditBody()) {
+            setFocusedSlot(-1);
+            startInlineEdit();
+          }
+        }}
+        onOpenModelPicker={
+          props.onUpdateModels ? () => setModelPickerTick((t) => t + 1) : undefined
+        }
+        onVisibleModelFieldsChange={setPanelVisibleModelFields}
         paneActive={true}
       />
 

@@ -21,6 +21,11 @@ import type { createTemplateActions } from "./templateActions";
 import type { NodesUpdate } from "./workspaceHelpers";
 import type { PageView } from "../pageView";
 import { newRowView } from "./rowViews";
+import {
+  markFreshNamedPage,
+  mergeResolvedOptimisticNode,
+  registerOptimisticCreate,
+} from "./optimisticNodes";
 
 export interface NewItemActionDeps {
   currentPageId: () => number | null;
@@ -32,6 +37,9 @@ export interface NewItemActionDeps {
   setNodes: (next: NodesUpdate) => void;
   showToast: (msg: string, canUndo?: boolean) => void;
   openNode: (n: TrackrNode) => void;
+  takeOptimisticId?: () => number;
+  reconcileOptimisticNodeId?: (oldId: number, newId: number) => void;
+  setGlobalError?: Setter<string>;
   setAllBlocks: Setter<PageBlock[]>;
   recordRecent: (id: number) => void;
   pageTemplates: () => PageTemplate[];
@@ -41,7 +49,7 @@ export interface NewItemActionDeps {
 export function createNewItemActions(deps: NewItemActionDeps) {
   const {
     currentPageId, nodesById, allBlocks, formsByModel, workspace, client, setNodes,
-    showToast, openNode, setAllBlocks, recordRecent, pageTemplates, createFromTemplate,
+    showToast, openNode, takeOptimisticId, reconcileOptimisticNodeId, setGlobalError, setAllBlocks, recordRecent, pageTemplates, createFromTemplate,
   } = deps;
 
   function allCollectionTargets(): CaptureCollectionTarget[] {
@@ -144,6 +152,59 @@ export function createNewItemActions(deps: NewItemActionDeps) {
           ? newRowView({ parent_id: destParentId, models: modelsToAttach, props: mergedProps }, allBlocks(), targetCol.block.id)
           : null;
 
+    const isNamedTextPage = !isCanvas && !isCollection && !opts.title.trim().startsWith("Untitled");
+
+    // Optimistic frame-0 open for plain text pages (no server-side collection/canvas block generation needed).
+    if (openAfter && !isCanvas && !isCollection && !targetCol && takeOptimisticId && reconcileOptimisticNodeId) {
+      const tempId = takeOptimisticId();
+      const optimistic: TrackrNode = {
+        id: tempId,
+        workspace_id: ws.id,
+        parent_id: destParentId,
+        kind: "page",
+        title: opts.title,
+        body_md: opts.body_md,
+        view_mode: "",
+        updated_at: new Date().toISOString(),
+        models: modelsToAttach,
+        props: mergedProps,
+      };
+      if (isNamedTextPage) markFreshNamedPage(tempId);
+      setNodes((prev) => [...prev, optimistic]);
+      openNode(optimistic);
+      const destLabel =
+        destParentId !== null
+          ? `${nodesById().get(destParentId)?.title ?? "Parent"}`
+          : ws.name;
+      showToast(`Created "${optimistic.title}" → ${destLabel}`);
+      const createPromise = client()
+        .createPage(ws.id, {
+          title: opts.title,
+          parent_id: destParentId,
+          body_md: opts.body_md,
+          models: modelsToAttach,
+          props: mergedProps,
+        })
+        .then((made) => {
+          const created = made.node;
+          if (made.blocks.length > 0) setAllBlocks((prev) => [...prev, ...made.blocks]);
+          if (made.pages.length > 0) setNodes((prev) => [...prev, ...made.pages]);
+          setNodes((prev) =>
+            prev.map((n) => (n.id === tempId ? mergeResolvedOptimisticNode(n, optimistic, created) : n)),
+          );
+          reconcileOptimisticNodeId(tempId, created.id);
+          recordRecent(created.id);
+          return created.id;
+        })
+        .catch((e) => {
+          setNodes((prev) => prev.filter((n) => n.id !== tempId));
+          setGlobalError?.(e instanceof Error ? e.message : String(e));
+          return null;
+        });
+      registerOptimisticCreate(tempId, createPromise);
+      return optimistic;
+    }
+
     const made = await client().createPage(ws.id, {
       title: opts.title,
       parent_id: destParentId,
@@ -166,6 +227,7 @@ export function createNewItemActions(deps: NewItemActionDeps) {
         : ws.name;
     showToast(`Created "${created.title}" → ${destLabel}`);
     if (openAfter) {
+      if (isNamedTextPage) markFreshNamedPage(created.id);
       openNode(created);
     }
     return created;

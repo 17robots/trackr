@@ -2,7 +2,7 @@
 // tab or the split pane, the peek card, and back/forward jumps. A tab shows
 // one page, so opening a page puts that page in the tab, whatever its view.
 
-import { createSignal, type Accessor, type Setter } from "solid-js";
+import { createMemo, createSignal, type Accessor, type Setter } from "solid-js";
 import { encodeFlatDcf, getNodeTitleMap, parseFlatDcf, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import { parseWikilinkRef } from "../markdownHelpers";
 import type { OpenDisplayMode } from "../NodePageView";
@@ -11,7 +11,11 @@ import type { PeekState } from "./modalState";
 import { buildTabSpecForNode, type NodesUpdate } from "./workspaceHelpers";
 import { PAGE_TILE, pageTileTargetId } from "../pageTile";
 import { isCollectionPage, isRow } from "../pageView";
-import { markFreshNamedPage, registerOptimisticCreate } from "./optimisticNodes";
+import {
+  markFreshNamedPage,
+  mergeResolvedOptimisticNode,
+  registerOptimisticCreate,
+} from "./optimisticNodes";
 
 export interface NavigationDeps {
   patchFocusedPaneTab: (patch: Partial<Omit<WorkspaceTab, "id">>) => void;
@@ -31,6 +35,7 @@ export interface NavigationDeps {
   peekNode: () => TrackrNode | null;
   setPaletteOpen: (open: boolean) => void;
   activeTab: () => WorkspaceTab | null;
+  focusedTab?: () => WorkspaceTab | null;
   setPendingHeadingTarget: Setter<{ nodeId: number; heading: string; } | null>;
   currentPage: Accessor<TrackrNode | null>;
   showToast: (msg: string, canUndo?: boolean) => void;
@@ -39,6 +44,7 @@ export interface NavigationDeps {
   takeOptimisticId?: () => number;
   reconcileOptimisticNodeId?: (oldId: number, newId: number) => void;
   markLocalMutation?: () => void;
+  replaceNextHashUpdate?: () => void;
 }
 
 export function createNavigationActions(deps: NavigationDeps) {
@@ -47,9 +53,9 @@ export function createNavigationActions(deps: NavigationDeps) {
     setPeekState, patchActiveTab, recordRecent, splitTabId, activePane, workspace,
     nodes, client, setNodes,
     commitBlock, peekState, peekNode, setPaletteOpen,
-    activeTab, setPendingHeadingTarget, currentPage, showToast,
+    activeTab, focusedTab, setPendingHeadingTarget, currentPage, showToast,
     setGlobalError, setPeekReturnFocusEl,
-    takeOptimisticId, reconcileOptimisticNodeId, markLocalMutation,
+    takeOptimisticId, reconcileOptimisticNodeId, markLocalMutation, replaceNextHashUpdate,
   } = deps;
 
   function openCollectionInCurrentTab(blk: PageBlock) {
@@ -86,59 +92,83 @@ export function createNavigationActions(deps: NavigationDeps) {
     openTargetInSplit(buildTabSpecForNode(n), replaceCurrentSplit);
   }
 
-  // Back / forward history of the pages the primary tab showed.
-  let navHistory: number[] = [];
-  let navHistoryIdx = -1;
+  // Back / forward history per pane (primary & split).
+  const navStacks: Record<"primary" | "split", { stack: number[]; idx: number }> = {
+    primary: { stack: [], idx: -1 },
+    split: { stack: [], idx: -1 },
+  };
   let navJumping = false;
-  const [canGoBack, setCanGoBack] = createSignal(false);
-  const [canGoForward, setCanGoForward] = createSignal(false);
+  const [navRev, setNavRev] = createSignal(0);
+
+  function activeNavPane(): "primary" | "split" {
+    return splitTabId() && activePane() === "split" ? "split" : "primary";
+  }
 
   function syncNavFlags() {
-    setCanGoBack(navHistoryIdx > 0);
-    setCanGoForward(navHistoryIdx >= 0 && navHistoryIdx < navHistory.length - 1);
+    setNavRev((r) => r + 1);
   }
+
+  const canGoBack = createMemo(() => {
+    navRev();
+    return navStacks[activeNavPane()].idx > 0;
+  });
+
+  const canGoForward = createMemo(() => {
+    navRev();
+    const h = navStacks[activeNavPane()];
+    return h.idx >= 0 && h.idx < h.stack.length - 1;
+  });
 
   function replaceNavHistoryId(oldId: number, newId: number) {
     if (oldId === newId) return;
-    navHistory = navHistory.map((id) => (id === oldId ? newId : id));
+    navStacks.primary.stack = navStacks.primary.stack.map((id) => (id === oldId ? newId : id));
+    navStacks.split.stack = navStacks.split.stack.map((id) => (id === oldId ? newId : id));
   }
 
-  function recordNavJump(pageId: number) {
+  function recordNavJump(pageId: number, pane: "primary" | "split" = activeNavPane()) {
     if (navJumping) return;
-    if (navHistory[navHistoryIdx] === pageId) return;
-    navHistory = [...navHistory.slice(0, navHistoryIdx + 1), pageId].slice(-50);
-    navHistoryIdx = navHistory.length - 1;
+    const h = navStacks[pane];
+    if (h.stack[h.idx] === pageId) return;
+    h.stack = [...h.stack.slice(0, h.idx + 1), pageId].slice(-50);
+    h.idx = h.stack.length - 1;
     syncNavFlags();
   }
 
-  function applyNavJump(pageId: number) {
+  function applyNavJump(pageId: number, pane: "primary" | "split") {
     navJumping = true;
+    replaceNextHashUpdate?.();
     try {
       setPeekState(null);
-      patchActiveTab({
+      const patch = {
         containerId: pageId,
         expandedBlockId: null,
-        containerTab: "page",
-      });
+        containerTab: "page" as const,
+      };
+      if (pane === "split") patchFocusedPaneTab(patch);
+      else patchActiveTab(patch);
     } finally {
       navJumping = false;
     }
   }
 
   function navJumpBack() {
-    if (navHistoryIdx <= 0) return;
-    navHistoryIdx -= 1;
+    const pane = activeNavPane();
+    const h = navStacks[pane];
+    if (h.idx <= 0) return;
+    h.idx -= 1;
     syncNavFlags();
-    const target = navHistory[navHistoryIdx];
-    if (target !== undefined) applyNavJump(target);
+    const target = h.stack[h.idx];
+    if (target !== undefined) applyNavJump(target, pane);
   }
 
   function navJumpForward() {
-    if (navHistoryIdx >= navHistory.length - 1) return;
-    navHistoryIdx += 1;
+    const pane = activeNavPane();
+    const h = navStacks[pane];
+    if (h.idx >= h.stack.length - 1) return;
+    h.idx += 1;
     syncNavFlags();
-    const target = navHistory[navHistoryIdx];
-    if (target !== undefined) applyNavJump(target);
+    const target = h.stack[h.idx];
+    if (target !== undefined) applyNavJump(target, pane);
   }
 
   function openNodeInNewTab(n: TrackrNode) {
@@ -213,13 +243,18 @@ export function createNavigationActions(deps: NavigationDeps) {
   }
 
   // Shows the page in the focused pane's tab (or opens an adjacent tab if the active tab is pinned).
-  function openNode(n: TrackrNode) {
+  function openNode(n: TrackrNode, opts?: { skipNavRecord?: boolean }) {
     setPaletteOpen(false);
     setPeekState(null);
     recordRecent(n.id);
     const page = { containerId: n.id, containerTab: "page" as const, expandedBlockId: null };
     if (splitTabId() && activePane() === "split") {
+      const prevSplit = focusedTab?.();
+      if (!opts?.skipNavRecord && prevSplit && prevSplit.containerId && navStacks.split.stack.length === 0) {
+        recordNavJump(prevSplit.containerId, "split");
+      }
       patchFocusedPaneTab(page);
+      if (!opts?.skipNavRecord) recordNavJump(n.id, "split");
       return;
     }
     const prevTab = activeTab();
@@ -230,12 +265,14 @@ export function createNavigationActions(deps: NavigationDeps) {
         expandedBlockId: null,
         afterTabId: prevTab.id,
       });
-      recordNavJump(n.id);
+      if (!opts?.skipNavRecord) recordNavJump(n.id, "primary");
       return;
     }
-    if (prevTab && navHistory.length === 0) recordNavJump(prevTab.containerId);
+    if (!opts?.skipNavRecord && prevTab && navStacks.primary.stack.length === 0) {
+      recordNavJump(prevTab.containerId, "primary");
+    }
     patchActiveTab(page);
-    recordNavJump(n.id);
+    if (!opts?.skipNavRecord) recordNavJump(n.id, "primary");
   }
 
   async function openWikilink(targetTitle: string, inNewTab = false) {
@@ -304,15 +341,7 @@ export function createNavigationActions(deps: NavigationDeps) {
         })
         .then((created) => {
           setNodes((prev) =>
-            prev.map((n) =>
-              n.id === tempId
-                ? {
-                    ...created,
-                    title: n.title !== optimistic.title ? n.title : created.title,
-                    body_md: n.body_md !== optimistic.body_md ? n.body_md : created.body_md,
-                  }
-                : n,
-            ),
+            prev.map((n) => (n.id === tempId ? mergeResolvedOptimisticNode(n, optimistic, created) : n)),
           );
           reconcileOptimisticNodeId?.(tempId, created.id);
           return created.id;

@@ -243,10 +243,10 @@ fn handle_list_trash(res: *http.Response, req: *const http.Request, app: *Server
     list: []const core.TrashedBlock
     ok := true
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
       for _ in 0..1 {
-        list = core.list_trashed_blocks(app.engine, ws_id) catch {
+        list = core.list_trashed_blocks(rlease.engine, ws_id) catch {
           ok = false
           break
         }
@@ -376,7 +376,7 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
             }
           }
           if err_status == 0 {
-            perm_ctx := core.load_workspace_perm_ctx(app.engine, ws_id)
+            perm_ctx := core.load_workspace_perm_ctx_mut(app.engine, ws_id)
             tnodes := orm.query_sql<TrashStampNodeRow>(
               &app.engine.db,
               "SELECT node_id AS id FROM node_props WHERE workspace_id = {} AND key = '_trashed_at' AND val_text = {}",

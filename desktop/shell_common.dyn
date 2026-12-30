@@ -58,7 +58,7 @@ fn run_trackr_window(url: str, problem: str, server: *LocalServer) i32 in region
   cfg.open_external_links = true
   cfg.persist_state = true
   cfg.persist_cookies = true
-  cfg.cache_model_browser = false
+  cfg.cache_model_browser = true
   cfg.memory_limit_mb = 384
   cfg.mouse_nav_event = "trackr:mouse-nav"
   cfg.allowed_embed_hosts = TrackrEmbedHosts[..]

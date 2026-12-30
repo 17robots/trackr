@@ -7,7 +7,10 @@
 // 6. SQLite 32 MiB cache_size, gated startup sweeps, and bounded events_log pruning
 
 use "core/strings"
+use "core/sync/atomic"
+use "std/fs"
 use "std/testing"
+use "std/time"
 use orm "../deps/dyn_orm/orm"
 
 struct PerfCountRow {
@@ -344,5 +347,305 @@ fn test_pillar_a_cache_sweeps_and_events_log_pruning() {
     ) catch .{}
     testing.expect(strings.contains(trig.name, "OLD.body_md IS NOT NEW.body_md"), "sync_nodes_au uses column-wise comparison")
     testing.expect(!strings.contains(trig.name, ") IS NOT json_object("), "sync_nodes_au no longer compares json_object(OLD) IS NOT json_object(NEW)")
+  }
+}
+
+test_sse_hook_calls: atomic.AtomicU64
+test_sse_hook_last_seq: atomic.AtomicU64
+test_sse_hook_nonce: atomic.AtomicU64
+
+fn sse_post_commit_hook_cb(nonce: u64, ws_id: i64, seq: i64) {
+  _ = ws_id
+  if nonce == atomic.load_u64(&test_sse_hook_nonce, atomic.Acquire) {
+    _ = atomic.fetch_add_u64(&test_sse_hook_calls, 1, atomic.Release)
+    if seq > 0 {
+      atomic.store_u64(&test_sse_hook_last_seq, #cast(u64, seq), atomic.Release)
+    }
+  }
+}
+
+fn cleanup_snappy_test_dir(tmp_dir: str, db_file: str) in region {
+  bdir := strings.format("{}.backups", db_file)
+  for e in fs.list(bdir) catch [] {
+    fs.remove(strings.format("{}/{}", bdir, e.name)) catch {}
+  }
+  fs.remove_directory(bdir) catch {}
+  fs.remove(db_file) catch {}
+  fs.remove(strings.format("{}-wal", db_file)) catch {}
+  fs.remove(strings.format("{}-shm", db_file)) catch {}
+  fs.remove_directory(tmp_dir) catch {}
+}
+
+fn test_post_commit_sse_coalescing_perm_cache_and_ro_backup() {
+  region {
+    tmp_dir := strings.format("/tmp/trackr-snappy-test-{}", time.realtime_now().nanoseconds)
+    fs.make_directory_all(tmp_dir) catch {}
+    db_file := strings.format("{}/vault.trackr", tmp_dir)
+    defer cleanup_snappy_test_dir(tmp_dir, db_file)
+
+    eng := open_sqlite(db_file) catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer close_engine(eng)
+
+    ws := ensure_workspace(eng, "default", "Coalesce") catch .{}
+    atomic.store_u64(&test_sse_hook_nonce, eng.boot_nonce, atomic.Release)
+    atomic.store_u64(&test_sse_hook_calls, 0, atomic.Release)
+    atomic.store_u64(&test_sse_hook_last_seq, 0, atomic.Release)
+    set_event_hook(sse_post_commit_hook_cb)
+    defer set_event_hook(nil)
+
+    n1 := create_node(eng, .{ workspace_id: ws.id, title: "One" }) catch .{}
+    n2 := create_node(eng, .{ workspace_id: ws.id, title: "Two" }) catch .{}
+    n3 := create_node(eng, .{ workspace_id: ws.id, title: "Three" }) catch .{}
+    testing.expect(atomic.load_u64(&test_sse_hook_calls, atomic.Acquire) == 3, "each committed create_node emits 1 event hook")
+
+    // Multi-prop + body patch_node emits multiple events in one tx but fires only ONE post-commit SSE hook.
+    atomic.store_u64(&test_sse_hook_calls, 0, atomic.Release)
+    p_inputs: [3]PropInput = [
+      .{ key: "a", val_type: .String, val_text: "1", val_dcf: "1" },
+      .{ key: "b", val_type: .String, val_text: "2", val_dcf: "2" },
+      .{ key: "c", val_type: .String, val_text: "3", val_dcf: "3" },
+    ]
+    epoch_before := engine_mutation_epoch(eng)
+    patched := patch_node(eng, .{
+      update: .{
+        workspace_id: ws.id,
+        id: n1.id,
+        title: orm.some<str>("One Updated"),
+        body_md: orm.some<str>("Fresh body"),
+      },
+      props: p_inputs[..],
+    }) catch .{}
+    testing.expect(patched.title == "One Updated" && patched.body_md == "Fresh body", "patch_node returns updated fields without re-reading body")
+    testing.expect(atomic.load_u64(&test_sse_hook_calls, atomic.Acquire) == 1, "multi-prop patch_node coalesces into 1 post-commit SSE broadcast")
+    testing.expect(engine_mutation_epoch(eng) > epoch_before, "commit_tx advances atomic mutation_epoch")
+    latest_after_patch := latest_event_seq(eng, ws.id) catch 0
+    testing.expect(#cast(i64, atomic.load_u64(&test_sse_hook_last_seq, atomic.Acquire)) == latest_after_patch, "coalesced SSE seq matches latest committed event seq")
+
+    // batch_delete_nodes deleting 2 nodes in one tx fires only ONE post-commit SSE hook.
+    atomic.store_u64(&test_sse_hook_calls, 0, atomic.Release)
+    deleted := batch_delete_nodes(eng, ws.id, [n2.id, n3.id], "test") catch 0
+    testing.expect(deleted == 2, "batch_delete_nodes deleted 2 nodes")
+    testing.expect(atomic.load_u64(&test_sse_hook_calls, atomic.Acquire) == 1, "batch_delete_nodes coalesces N deletes into 1 post-commit SSE broadcast")
+
+    // Cached perm flags fast path + automatic invalidation on custom-perm block insert.
+    prime_workspace_perm_flags(eng, ws.id)
+    testing.expect(eng.perm_flags_valid && !eng.perm_has_policies && !eng.perm_has_custom_blocks, "perm flags cached as clean")
+    _ = upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: n1.id,
+      kind: "collection",
+      config_dcf: "title = Locked\nscope = local\nperm_mode = custom\nperm_edit = owners\n",
+    }, "test") catch .{}
+    testing.expect(!eng.perm_flags_valid, "block.updated invalidates cached perm flags")
+    prime_workspace_perm_flags(eng, ws.id)
+    testing.expect(eng.perm_flags_valid && eng.perm_has_custom_blocks, "re-primed perm flags detect custom-perm block")
+
+    // Read-only WAL engine can execute VACUUM INTO daily backup without holding writer db_gate.
+    ro := open_sqlite_readonly(db_file, eng.boot_nonce) catch {
+      testing.expect(false, "open_sqlite_readonly failed")
+      return
+    }
+    defer close_engine(ro)
+    copy_engine_dirs(ro, eng)
+    created := ensure_daily_backup(ro, 7)
+    testing.expect(created, "VACUUM INTO daily backup succeeds on read-only WAL connection")
+    bks := list_backups(ro) catch []
+    testing.expect(bks.len == 1 && bks[0].size_bytes > 0, "daily backup file created and non-empty")
+  }
+}
+
+fn test_pass3_json_each_batch_queries_and_attachment_node_ids() {
+  region {
+    dir := strings.format("/tmp/trackr-pass3-batch-{}", random_token() catch "b")
+    fs.make_directory_all(dir) catch {}
+    defer fs.remove_tree_in(dir) catch {}
+    db_file := strings.format("{}/batch.trackr", dir)
+    eng := open_sqlite(db_file) catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Batch") catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: todo | done = todo" }) catch .{}
+
+    n1 := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Alpha",
+      body_md: "Body A",
+      models: ["task"],
+      props: [.{ key: "status", val_type: .String, val_text: "todo", val_dcf: "todo" }],
+    }) catch .{}
+    n2 := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Beta",
+      body_md: "Body B",
+    }) catch .{}
+    n3 := create_node(eng, .{
+      workspace_id: ws.id,
+      title: "Gamma",
+      body_md: "Body C",
+      models: ["task"],
+      props: [.{ key: "status", val_type: .String, val_text: "done", val_dcf: "done" }],
+    }) catch .{}
+
+    // Unsorted IDs query via json_each(?) returns ascending sorted rows.
+    ids: [2]i64 = [n3.id, n1.id]
+    fetched := list_nodes_by_ids(eng, ws.id, ids[..]) catch []
+    testing.expect(fetched.len == 2 && fetched[0].id == n1.id && fetched[1].id == n3.id, "list_nodes_by_ids via json_each returns sorted nodes")
+    titles := list_node_titles_by_ids(eng, ws.id, ids[..]) catch []
+    testing.expect(titles.len == 2 && titles[0].title == "Alpha" && titles[1].title == "Gamma", "list_node_titles_by_ids via json_each works")
+    bodies := list_node_bodies_by_ids(eng, ws.id, ids[..]) catch []
+    testing.expect(bodies.len == 2 && bodies[0].body_md == "Body A" && bodies[1].body_md == "Body C", "list_node_bodies_by_ids via json_each works")
+
+    subset: [2]Node = [n3, n1]
+    props := list_props_for_nodes(eng, ws.id, subset[..]) catch []
+    testing.expect(props.len >= 2 && props[0].node_id == n1.id, "list_props_for_nodes via json_each works")
+    mods := list_node_models_for_nodes(eng, ws.id, subset[..]) catch []
+    testing.expect(mods.len == 2 && mods[0].node_id == n1.id && mods[1].node_id == n3.id, "list_node_models_for_nodes via json_each works")
+
+    // Two-phase blob upload (prepare_blob_on_disk + commit_prepared_blob) + distinct attachment_node_ids.
+    att_ids0 := list_workspace_attachment_node_ids(eng, ws.id) catch []
+    testing.expect(att_ids0.len == 0, "initially 0 attachment_node_ids")
+    prep := prepare_blob_on_disk(blobs_dir(eng), "notes.txt", "text/plain", "hello searchable world") catch {
+      testing.expect(false, "prepare_blob_on_disk failed")
+      return
+    }
+    testing.expect(prep.hash_hex.len == 64 && strings.contains(prep.index_text, "searchable"), "prepare_blob_on_disk hashed and extracted text off db_gate")
+    _ = commit_prepared_blob(eng, ws.id, orm.some<i64>(n3.id), &prep) catch .{}
+    _ = commit_prepared_blob(eng, ws.id, orm.some<i64>(n3.id), &prep) catch .{}
+    _ = commit_prepared_blob(eng, ws.id, orm.some<i64>(n1.id), &prep) catch .{}
+    att_ids := list_workspace_attachment_node_ids(eng, ws.id) catch []
+    testing.expect(att_ids.len == 2 && att_ids[0] == n1.id && att_ids[1] == n3.id, "list_workspace_attachment_node_ids returns distinct sorted node IDs")
+    _ = n2
+  }
+}
+
+fn test_pass3_positive_perm_and_two_way_relation_caches() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "Caches") catch .{}
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch .{}
+
+    // 1. Positive perm cache stores custom-perm blocks and serves load_workspace_perm_ctx from buffer.
+    col_perm := upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: host.id,
+      kind: "collection",
+      config_dcf: "title = Locked\nscope = local\nperm_mode = custom\nperm_edit = owners\n",
+    }, "test") catch .{}
+    prime_workspace_perm_flags(eng, ws.id)
+    testing.expect(eng.perm_flags_valid && eng.perm_has_custom_blocks && eng.perm_cache_stored, "positive perm summary cached")
+    pctx := load_workspace_perm_ctx(eng, ws.id)
+    testing.expect(pctx.collection_blocks.len == 1 && pctx.collection_blocks[0].id == col_perm.id, "cached positive perm ctx matches block")
+
+    // Invalidated on _perm_policy prop mutation.
+    _ = set_prop(eng, ws.id, host.id, .{
+      key: "_perm_policy",
+      val_type: .String,
+      val_text: `{"row":{"enabled":true,"edit":"owners"}}`,
+      val_dcf: `{"row":{"enabled":true,"edit":"owners"}}`,
+    }, "test") catch {}
+    testing.expect(!eng.perm_flags_valid && !eng.perm_cache_stored, "_perm_policy invalidates positive perm cache")
+    prime_workspace_perm_flags(eng, ws.id)
+    testing.expect(eng.perm_flags_valid && eng.perm_has_policies && eng.perm_cache_stored, "policy-mode positive perm summary cached")
+
+    // 2. Positive two-way relation cache stores parsed relation rules and invalidates on block update.
+    _ = upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: host.id,
+      kind: "collection",
+      config_dcf: "title = Tasks\nscope = local\nfields_json = \"[{\\\"name\\\":\\\"Project\\\",\\\"type\\\":\\\"relation\\\",\\\"twoWay\\\":true,\\\"reverseField\\\":\\\"Tasks\\\"}]\"\n",
+    }, "test") catch .{}
+    testing.expect(!eng.two_way_rel_valid, "block upsert invalidates two-way relation cache")
+    rctx1 := load_two_way_relation_ctx_mut(eng, ws.id)
+    testing.expect(rctx1.fields.len == 1 && rctx1.fields[0].source_key == "Project" && rctx1.fields[0].reverse_field == "Tasks", "first load parses two-way relation rule")
+    testing.expect(eng.two_way_rel_valid && eng.two_way_rel_present && eng.rel_cache_stored, "positive two-way relation summary cached")
+    rctx2 := load_two_way_relation_ctx(eng, ws.id)
+    testing.expect(rctx2.fields.len == 1 && rctx2.fields[0].source_key == "Project" && rctx2.fields[0].reverse_field == "Tasks", "subsequent read hits positive relation cache")
+  }
+}
+
+fn test_pass3_block_deleted_block_id_and_batched_move_pages() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "MoveAndBlocks") catch .{}
+    host := create_node(eng, .{ workspace_id: ws.id, title: "Host", body_md: "Intro\n" }) catch .{}
+    dest := create_node(eng, .{ workspace_id: ws.id, title: "Dest", body_md: "Target\n" }) catch .{}
+
+    // add_block emits {"block_id":<id>} on block.updated
+    added := add_block(eng, .{ workspace_id: ws.id, page: host.id, kind: "collection", config_dcf: "title = Items\nscope = local" }, "test") catch .{}
+    seq_after_add := latest_event_seq(eng, ws.id) catch 0
+    ev_add := list_events(eng, ws.id, seq_after_add - 3, 10) catch []
+    found_add_bid := false
+    for ev in ev_add {
+      if ev.event_type == "block.updated" && strings.contains(ev.payload_json, strings.format("\"block_id\":{}", added.block.id)) {
+        found_add_bid = true
+      }
+    }
+    testing.expect(found_add_bid, "add_block emits block_id in block.updated payload")
+
+    // trash_items on a block emits {"block_id":<id>} on block.deleted
+    seq_before_del := latest_event_seq(eng, ws.id) catch 0
+    _ = trash_items(eng, ws.id, [], [added.block.id], "test") catch .{}
+    ev_del := list_events(eng, ws.id, seq_before_del, 10) catch []
+    found_del_bid := false
+    for ev in ev_del {
+      if ev.event_type == "block.deleted" && ev.payload_json == strings.format("{{\"block_id\":{}}}", added.block.id) {
+        found_del_bid = true
+      }
+    }
+    testing.expect(found_del_bid, "block.deleted payload includes exact block_id")
+
+    // Batched move_pages moves 3 pages + creates 3 tiles in ONE single tx (1 coalesced SSE hook call).
+    p1 := create_node(eng, .{ workspace_id: ws.id, title: "P1" }) catch .{}
+    p2 := create_node(eng, .{ workspace_id: ws.id, title: "P2" }) catch .{}
+    p3 := create_node(eng, .{ workspace_id: ws.id, title: "P3" }) catch .{}
+
+    atomic.store_u64(&test_sse_hook_nonce, eng.boot_nonce, atomic.Release)
+    atomic.store_u64(&test_sse_hook_calls, 0, atomic.Release)
+    set_event_hook(sse_post_commit_hook_cb)
+    defer set_event_hook(nil)
+
+    moved := move_pages(eng, ws.id, [p1.id, p2.id, p3.id], .{ page: dest.id, tile: true }, "test") catch .{}
+    testing.expect(moved.pages.len == 3 && moved.made.len == 3, "move_pages moved 3 pages and created 3 tiles")
+    testing.expect(atomic.load_u64(&test_sse_hook_calls, atomic.Acquire) == 1, "batched move_pages commits as 1 SQLite tx with 1 coalesced SSE hook")
+  }
+}
+
+fn test_pass3_local_vault_sync_log_gating() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    ws := ensure_workspace(eng, "default", "LocalOnly") catch .{}
+
+    // Local-only vault starts with logging = 0 and writes 0 sync_log rows on page mutations.
+    testing.expect(!sync_logging_enabled(eng), "local-only vault starts with sync_log triggers gated off")
+    n := create_node(eng, .{ workspace_id: ws.id, title: "Draft", body_md: "v1" }) catch .{}
+    _ = update_node(eng, .{ workspace_id: ws.id, id: n.id, body_md: orm.some<str>("v2") }) catch .{}
+    testing.expect(pending_count(eng) == 0 && last_seq(eng) == 0, "local-only autosaves write 0 rows to sync_log")
+
+    // Pairing a device automatically enables sync_log triggers for subsequent mutations.
+    joined := add_device(eng, "laptop", 0) catch .{}
+    testing.expect(joined.device > 0 && sync_logging_enabled(eng), "add_device enables sync_log triggers")
+    _ = update_node(eng, .{ workspace_id: ws.id, id: n.id, body_md: orm.some<str>("v3") }) catch .{}
+    testing.expect(pending_count(eng) > 0 && last_seq(eng) > 0, "paired vault logs mutations to sync_log")
+
+    // Revoking the last device disables sync_log triggers again.
+    revoke_device(eng, joined.device) catch {}
+    testing.expect(!sync_logging_enabled(eng), "revoking last device gates sync_log triggers back off")
   }
 }

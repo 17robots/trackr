@@ -49,18 +49,24 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
     all_models: []const core.NodeModelRow
     all_props: []const core.NodeProp
     blocks: []const core.ContainerBlock
+    attachment_node_ids: []const i64
     event_seq: i64 = 0
+    meta_sig: str = ""
     forms_json: str = "{}"
     max_body_bytes: i64 = -1
     load_err: i64 = 0
     not_modified := false
     boot_etag: str = ""
     inm := strings.trim(http.header(req.raw[..req.header_length], "If-None-Match") catch "")
+    // Run workspaces + ETag version check + heavy workspace scan on the concurrent
+    // WAL reader pool inside an explicit scope so the reader slot is released BEFORE
+    // JSON encoding, gzip compression, and socket writes.
     {
-      sq.checkout(&app.db_gate)
-      defer sq.checkin(&app.db_gate)
+      rlease := acquire_reader(app)
+      defer release_reader(rlease)
+      reng := rlease.engine
       for _ in 0..1 {
-        workspaces = core.list_workspaces(app.engine) catch {
+        workspaces = core.list_workspaces(reng) catch {
           load_err = 1
           break
         }
@@ -77,63 +83,82 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
         if ws_id == 0 && workspaces.len > 0 {
           ws_id = workspaces[0].id
         }
-        // Check If-None-Match against SQLite's exact mutation stamp BEFORE
-        // querying models, nodes, props, blocks, or serializing bootstrap JSON.
-        ver := core.db_mutation_version(app.engine)
+        // Check If-None-Match against SQLite's data_version + Engine's atomic mutation_epoch
+        // BEFORE querying models, nodes, props, blocks, or serializing bootstrap JSON.
+        ver := core.db_mutation_version(reng)
+        mut_epoch := core.engine_mutation_epoch(app.engine)
         acl_user := ""
         if !caller_has_unrestricted_read() { acl_user = current_vault_username() }
         boot_etag = strings.format(
-          "\"bs-{}-{x}-{}-{}-{}-{}-{}\"",
+          "\"bs-{}-{x}-{}-{}-{}-{}-{}-{}\"",
           Version,
           ver.boot_nonce,
           ws_id,
           mode_tag,
           ver.data_version,
           ver.total_changes,
+          mut_epoch,
           acl_user,
         )
         if inm.len > 0 && (inm == boot_etag || inm == strings.format("W/{}", boot_etag)) {
           not_modified = true
         }
       }
-    }
-    // Run the heavy workspace scan on the concurrent WAL reader pool so writers
-    // never block on multi-MB bootstrap queries.
-    if load_err == 0 && !not_modified && ws_id > 0 {
-      rlease := acquire_reader(app)
-      defer release_reader(rlease)
-      reng := rlease.engine
-      event_seq = core.latest_event_seq(reng, ws_id) catch 0
-      models = core.list_models(reng, ws_id) catch []
-      max_body_bytes = resolve_sql_body_limit(reng, ws_id, body_mode)
-      if models.len > 0 {
-        forms_json = core.workspace_model_forms_json(reng, ws_id, models)
-      }
-      cap_bytes: i64 = 0
-      if max_body_bytes > 0 { cap_bytes = max_body_bytes }
-      res_nodes := core.NodesWithOmitted{}
-      for _ in 0..1 {
-        res_nodes = core.query_collection_with_omitted( reng, .{
-          workspace_id: ws_id,
-          scope: .Global,
-          omit_bodies: max_body_bytes == 0,
-          max_body_bytes: cap_bytes,
-          limit: core.NoLimit,
-        }) catch {
-          load_err = 2
-          break
+      if load_err == 0 && !not_modified && ws_id > 0 {
+        event_seq = core.latest_event_seq(reng, ws_id) catch 0
+        meta_sig = core.workspace_meta_sig(reng, ws_id)
+        models = core.list_models(reng, ws_id) catch []
+        max_body_bytes = resolve_sql_body_limit(reng, ws_id, body_mode)
+        if models.len > 0 {
+          forms_json = core.workspace_model_forms_json(reng, ws_id, models)
         }
-      }
-      if load_err == 0 {
-        filtered := filter_nodes_with_omitted_by_acl(reng, ws_id, res_nodes.nodes, res_nodes.body_omitted)
-        nodes = filtered.nodes
-        body_omitted = filtered.body_omitted
-        if nodes.len > 0 {
-          all_models = core.list_workspace_node_models(reng, ws_id) catch []
-          all_props = core.list_workspace_props(reng, ws_id) catch []
+        cap_bytes: i64 = 0
+        if max_body_bytes > 0 { cap_bytes = max_body_bytes }
+        res_nodes := core.NodesWithOmitted{}
+        for _ in 0..1 {
+          res_nodes = core.query_collection_with_omitted( reng, .{
+            workspace_id: ws_id,
+            scope: .Global,
+            omit_bodies: max_body_bytes == 0,
+            max_body_bytes: cap_bytes,
+            limit: core.NoLimit,
+          }) catch {
+            load_err = 2
+            break
+          }
         }
-        raw_blocks := core.list_all_blocks(reng, ws_id) catch []
-        blocks = filter_blocks_by_acl(reng, ws_id, raw_blocks)
+        if load_err == 0 {
+          filtered := filter_nodes_with_omitted_by_acl(reng, ws_id, res_nodes.nodes, res_nodes.body_omitted)
+          nodes = filtered.nodes
+          body_omitted = filtered.body_omitted
+          if nodes.len > 0 {
+            all_models = core.list_workspace_node_models(reng, ws_id) catch []
+            all_props = core.list_workspace_props(reng, ws_id) catch []
+            raw_att_ids := core.list_workspace_attachment_node_ids(reng, ws_id) catch []
+            if raw_att_ids.len > 0 {
+              if caller_has_unrestricted_read() {
+                attachment_node_ids = raw_att_ids
+              } else {
+                allowed_ids: map[i64]bool
+                defer #clear(&allowed_ids)
+                #reserve(&allowed_ids, nodes.len)
+                for n in nodes {
+                  allowed_ids[n.id] = true
+                }
+                kept_att: [..]i64
+                #reserve(&kept_att, raw_att_ids.len)
+                for aid in raw_att_ids {
+                  if allowed_ids[aid] catch false {
+                    #push(&kept_att, aid)
+                  }
+                }
+                attachment_node_ids = kept_att[..]
+              }
+            }
+          }
+          raw_blocks := core.list_all_blocks(reng, ws_id) catch []
+          blocks = filter_blocks_by_acl(reng, ws_id, raw_blocks)
+        }
       }
     }
     if load_err == 1 {
@@ -166,7 +191,9 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
       all_models,
       all_props,
       blocks,
+      attachment_node_ids,
       event_seq,
+      meta_sig,
       max_body_bytes,
       body_omitted,
     )
@@ -598,6 +625,7 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       caller_user := current_vault_username()
+      core.prime_workspace_perm_flags(app.engine, ws_id)
       perm_err := core.check_edit_node_collections(app.engine, ws_id, node_id, parsed_props, delete_keys, upd.set_parent, vault_access, caller_user, vault_is_admin)
       patch_props := parsed_props
       if perm_err.len == 0 && upd.set_parent {

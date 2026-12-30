@@ -13,6 +13,82 @@ import {
 import { collectionRowView, listsInUntaggedCollection, type PageView } from "../pageView";
 import { pageTileTarget } from "../pageTile";
 
+interface BlockInheritanceIndex {
+  byId: Map<number, PageBlock>;
+  byContainer: Map<number, PageBlock[]>;
+  collectionsByTag: Map<string, PageBlock[]>;
+  untaggedCollectionsByContainer: Map<number, { block: PageBlock; rowView: PageView | null; modelsFilter: string[] }[]>;
+  tileTargetIds: Set<number>;
+}
+
+const blockInheritanceCache = new WeakMap<PageBlock[], BlockInheritanceIndex>();
+const EMPTY_BLOCKS: PageBlock[] = [];
+
+function getBlockInheritanceIndex(allBlocks: PageBlock[]): BlockInheritanceIndex {
+  let cached = blockInheritanceCache.get(allBlocks);
+  if (cached) return cached;
+  const byId = new Map<number, PageBlock>();
+  const byContainer = new Map<number, PageBlock[]>();
+  const collectionsByTag = new Map<string, PageBlock[]>();
+  const untaggedCollectionsByContainer = new Map<
+    number,
+    { block: PageBlock; rowView: PageView | null; modelsFilter: string[] }[]
+  >();
+  const tileTargetIds = new Set<number>();
+
+  for (let i = 0; i < allBlocks.length; i++) {
+    const b = allBlocks[i];
+    byId.set(b.id, b);
+    let containerList = byContainer.get(b.container_id);
+    if (!containerList) {
+      containerList = [];
+      byContainer.set(b.container_id, containerList);
+    }
+    containerList.push(b);
+
+    const tileTarget = pageTileTarget(b);
+    if (tileTarget !== null) tileTargetIds.add(tileTarget);
+
+    if (b.kind === "collection") {
+      const cfg = parseFlatDcfReadonly(b.config_dcf);
+      const colTag = (cfg.collection_tag || "").trim();
+      if (colTag) {
+        let tagList = collectionsByTag.get(colTag);
+        if (!tagList) {
+          tagList = [];
+          collectionsByTag.set(colTag, tagList);
+        }
+        tagList.push(b);
+      } else {
+        const modelsFilter = (cfg.models || cfg.model || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        let untagged = untaggedCollectionsByContainer.get(b.container_id);
+        if (!untagged) {
+          untagged = [];
+          untaggedCollectionsByContainer.set(b.container_id, untagged);
+        }
+        untagged.push({ block: b, rowView: collectionRowView(cfg), modelsFilter });
+      }
+    }
+  }
+
+  cached = {
+    byId,
+    byContainer,
+    collectionsByTag,
+    untaggedCollectionsByContainer,
+    tileTargetIds,
+  };
+  blockInheritanceCache.set(allBlocks, cached);
+  return cached;
+}
+
+export function getBlocksForContainer(allBlocks: PageBlock[], containerId: number): PageBlock[] {
+  return getBlockInheritanceIndex(allBlocks).byContainer.get(containerId) ?? EMPTY_BLOCKS;
+}
+
 /**
  * Resolve all collection blocks that own `node` (explicit collection template,
  * `_collection` tag match, or untagged local container collection match).
@@ -21,39 +97,36 @@ export function owningCollectionsForNode(
   node: TrackrNode,
   allBlocks: PageBlock[],
 ): PageBlock[] {
+  const idx = getBlockInheritanceIndex(allBlocks);
   const tplBlkId = templateCollectionId(node);
   if (tplBlkId !== null) {
-    const tplBlk = allBlocks.find((b) => b.id === tplBlkId);
+    const tplBlk = idx.byId.get(tplBlkId);
     return tplBlk ? [tplBlk] : [];
   }
   const colTag = String(node.props._collection ?? "").trim();
   if (colTag) {
-    return allBlocks.filter(
-      (b) => b.kind === "collection" && parseFlatDcfReadonly(b.config_dcf).collection_tag === colTag,
-    );
+    return idx.collectionsByTag.get(colTag) ?? EMPTY_BLOCKS;
   }
   // A page shown as a tile on its parent stands on its own: it never takes
   // fields from an untagged collection on the same page.
-  if (listsInUntaggedCollection(node)) {
-    const hasTile = allBlocks.some((b) => pageTileTarget(b) === node.id);
-    if (hasTile) return [];
+  if (listsInUntaggedCollection(node) && idx.tileTargetIds.has(node.id)) {
+    return EMPTY_BLOCKS;
   }
-  return allBlocks.filter((b) => {
-    if (b.kind !== "collection" || b.container_id !== node.parent_id) return false;
-    // The Templates folder itself is an organizer, not a schema-imposing collection over independent templates.
-    if (isTemplatesFolderNode(b.container_id)) return false;
-    const cfg = parseFlatDcfReadonly(b.config_dcf);
-    if ((cfg.collection_tag || "").trim()) return false;
-    if (!listsInUntaggedCollection(node, collectionRowView(cfg))) return false;
-    const modelsFilter = (cfg.models || cfg.model || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
+  if (node.parent_id === null) return EMPTY_BLOCKS;
+  // The Templates folder itself is an organizer, not a schema-imposing collection over independent templates.
+  if (isTemplatesFolderNode(node.parent_id)) return EMPTY_BLOCKS;
+  const candidates = idx.untaggedCollectionsByContainer.get(node.parent_id);
+  if (!candidates || candidates.length === 0) return EMPTY_BLOCKS;
+  const out: PageBlock[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const { block, rowView, modelsFilter } = candidates[i];
+    if (!listsInUntaggedCollection(node, rowView)) continue;
     if (modelsFilter.length > 0 && !modelsFilter.some((m) => node.models.includes(m))) {
-      return false;
+      continue;
     }
-    return true;
-  });
+    out.push(block);
+  }
+  return out;
 }
 
 export function collectionFieldsForNode(
@@ -82,7 +155,7 @@ export function collectionRowViewForNode(
 ): PageView | null {
   if (!node) return null;
   if (sourceBlockId) {
-    const srcBlk = allBlocks.find((b) => b.id === sourceBlockId);
+    const srcBlk = getBlockInheritanceIndex(allBlocks).byId.get(sourceBlockId);
     if (srcBlk) {
       const v = collectionRowView(parseFlatDcfReadonly(srcBlk.config_dcf));
       if (v) return v;
@@ -102,7 +175,7 @@ export function collectionDefaultFullWidthForNode(
 ): boolean {
   if (!node) return false;
   if (sourceBlockId) {
-    const srcBlk = allBlocks.find((b) => b.id === sourceBlockId);
+    const srcBlk = getBlockInheritanceIndex(allBlocks).byId.get(sourceBlockId);
     if (srcBlk) {
       const w = parseFlatDcfReadonly(srcBlk.config_dcf).item_width;
       if (w === "full") return true;
@@ -135,7 +208,7 @@ export function templateContextLabelForNode(
 ): string | undefined {
   const tplBlkId = templateCollectionId(node);
   if (tplBlkId !== null) {
-    const blk = allBlocks.find((b) => b.id === tplBlkId);
+    const blk = getBlockInheritanceIndex(allBlocks).byId.get(tplBlkId);
     if (blk) return parseFlatDcfReadonly(blk.config_dcf).title || "Collection";
   }
   return undefined;
@@ -158,7 +231,10 @@ export function siblingsForNode(
   sourceBlockId?: number,
 ): TrackrNode[] {
   const srcBlk = sourceBlockId
-    ? allBlocks.find((b) => b.id === sourceBlockId && b.kind === "collection")
+    ? (() => {
+        const b = getBlockInheritanceIndex(allBlocks).byId.get(sourceBlockId);
+        return b && b.kind === "collection" ? b : undefined;
+      })()
     : owningCollectionsForNode(node, allBlocks)[0];
   if (!srcBlk) return [];
   const cfg = parseFlatDcfReadonly(srcBlk.config_dcf);

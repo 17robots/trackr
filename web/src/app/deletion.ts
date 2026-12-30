@@ -35,6 +35,7 @@ import { listsInUntaggedCollection } from "../pageView";
 import { isPageTile, pageTileTarget } from "../pageTile";
 import { canEdit, VIEW_ONLY_MESSAGE } from "./access";
 import { isNetworkLikeError, queueOfflineDelete } from "./offlineEdits";
+import { resolveNodeId, waitForRealNodeId } from "./optimisticNodes";
 
 export interface DeletionDeps {
   workspace: Accessor<Workspace | null>;
@@ -186,12 +187,28 @@ export function createDeletionActions(deps: DeletionDeps) {
     };
   }
 
+  async function resolveServerIds(ids: number[]): Promise<number[]> {
+    const out: number[] = [];
+    for (const id of ids) {
+      const realId = id > 0 ? id : await waitForRealNodeId(id);
+      if (realId !== null && realId > 0) out.push(realId);
+    }
+    return out;
+  }
+
   /** Takes the step on the server once the text of the pages it touches is saved; null when it failed (rolled back). */
   async function sendStep(wsId: number, req: TrashRequest, hidden: PageBlock[], rollback: () => void): Promise<TrashStep | null> {
     try {
       flushText();
       await bodiesSettled(hidden.map((b) => b.container_id));
-      const step = await client().trashItems(wsId, req);
+      const needsResolve = Boolean(req.nodeIds?.some((id) => id <= 0));
+      let resolvedReq = req;
+      if (needsResolve && req.nodeIds) {
+        const resolvedNodeIds = await resolveServerIds(req.nodeIds);
+        if (resolvedNodeIds.length === 0 && !req.blockIds?.length) return null;
+        resolvedReq = { ...req, nodeIds: resolvedNodeIds };
+      }
+      const step = await client().trashItems(wsId, resolvedReq);
       // The server's stamp, the pages under them and the hosts' text as it left them.
       takeServerNodes(step.nodes);
       const gone = new Set(step.blocks);
@@ -276,18 +293,54 @@ export function createDeletionActions(deps: DeletionDeps) {
   async function moveAlong(ids: number[], to: MoveTo): Promise<MovedPages | null> {
     const ws = workspace();
     if (!ws || ids.length === 0) return null;
+    const idSet = new Set(ids);
+    const prevRaw = rawNodes();
+    const prevBlocks = allBlocks();
+    const hosts = prevBlocks.filter((b) => idSet.has(pageTileTarget(b))).map((b) => b.container_id);
+    // Apply optimistic parent/collection & tile updates immediately so drag/drop & moves feel instant.
+    const toPage = "page" in to;
+    const targetColBlk = !toPage ? prevBlocks.find((b) => b.id === to.collection_block) : undefined;
+    const optimisticParentId = toPage ? to.page : (targetColBlk?.container_id ?? null);
+    const optimisticColTag = !toPage && targetColBlk
+      ? (parseFlatDcf(targetColBlk.config_dcf).collection_tag || "").trim()
+      : "";
+    if (toPage || targetColBlk) {
+      setRawNodes((prev) =>
+        prev.map((n) => {
+          if (!idSet.has(n.id)) return n;
+          const nextProps = { ...n.props };
+          if (toPage) {
+            delete nextProps._collection;
+          } else if (optimisticColTag) {
+            nextProps._collection = optimisticColTag;
+          } else {
+            delete nextProps._collection;
+          }
+          return { ...n, parent_id: optimisticParentId, props: nextProps };
+        }),
+      );
+      if (hosts.length > 0) {
+        setAllBlocks((prev) => prev.filter((b) => !idSet.has(pageTileTarget(b))));
+      }
+    }
     try {
-      const idSet = new Set(ids);
-      const hosts = allBlocks().filter((b) => idSet.has(pageTileTarget(b))).map((b) => b.container_id);
       flushText();
-      await bodiesSettled([...hosts, ...("page" in to && to.page ? [to.page] : [])]);
-      const moved = await client().movePages(ws.id, ids, to);
+      await bodiesSettled([...hosts, ...(toPage && to.page ? [to.page] : [])]);
+      const resolvedIds = ids.some((id) => id <= 0) ? await resolveServerIds(ids) : ids;
+      if (resolvedIds.length === 0) return null;
+      const resolvedTo: MoveTo =
+        toPage && to.page !== null && to.page < 0
+          ? { page: (await waitForRealNodeId(to.page)) ?? resolveNodeId(to.page) }
+          : to;
+      const moved = await client().movePages(ws.id, resolvedIds, resolvedTo);
       const gone = new Set(moved.steps.flatMap((s) => s.blocks));
       setAllBlocks((prev) => [...prev.filter((b) => !gone.has(b.id)), ...moved.made]);
       takeServerNodes(moved.nodes);
       if (gone.size > 0) void refreshTrashedBlocks();
       return moved;
     } catch (e) {
+      setRawNodes(prevRaw);
+      setAllBlocks(prevBlocks);
       setGlobalError(e instanceof Error ? e.message : String(e));
       return null;
     }

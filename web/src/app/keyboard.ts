@@ -141,6 +141,7 @@ export interface AppKeyDeps {
   openNode: (n: TrackrNode) => void;
   peekNode: () => TrackrNode | null;
   handleDeletePageNode: (node: TrackrNode) => Promise<void>;
+  onStartSidebarRename?: (id: number, title: string) => void;
 }
 
 // The `:` command line shown when Vim mode is on and focus is outside the text editor
@@ -170,7 +171,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     setAddBlockKind, openAddBlock, newPageModal, setNewPageModal, createModal,
     modelModal, peekState, setPeekState, blueprintModal,
     setBlueprintModal, pageMenu, setPageMenu, showToast, performUndo,
-    performRedo, hasOpenModal, openNode, peekNode, handleDeletePageNode,
+    performRedo, hasOpenModal, openNode, peekNode, handleDeletePageNode, onStartSidebarRename,
   } = deps;
 
   // With a split view, shortcuts act on the pane that has focus, not the primary pane.
@@ -689,6 +690,17 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       (!hasOpenModal() || newItemOpen()) &&
       (low === "n" || e.code === "KeyN")
     ) {
+      const t = e.target as { classList?: { contains?: (c: string) => boolean }; value?: unknown } | null;
+      // Let EmptyTabView's search box handle Ctrl/⌘+N when the user typed a title there.
+      if (
+        mod &&
+        !e.altKey &&
+        t?.classList?.contains?.("empty-tab-search-input") &&
+        typeof t.value === "string" &&
+        t.value.trim().length > 0
+      ) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       if (!canEdit()) {
@@ -751,8 +763,10 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       e.stopPropagation();
       if (sidebarCollapsed()) setSidebarCollapsed(false);
       queueMicrotask(() => {
-        const first = document.querySelector(".sidebar .tree-item");
-        if (first instanceof HTMLElement) first.focus();
+        const target =
+          document.querySelector('.sidebar .tree-item[tabindex="0"]') ??
+          document.querySelector(".sidebar .tree-item");
+        if (target instanceof HTMLElement) target.focus();
       });
       return;
     }
@@ -974,22 +988,73 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         (el): el is HTMLElement => el instanceof HTMLElement && el.offsetParent !== null,
       );
       const curIdx = items.indexOf(activeEl);
-      if (e.key === "ArrowDown" || e.key === "j") {
+      const focusOpenedPageSurface = () => {
+        activeEl.blur();
+        const tryFocus = () => {
+          if (hasOpenModal()) return;
+          const curActive = document.activeElement;
+          if (
+            curActive instanceof HTMLElement &&
+            curActive !== document.body &&
+            !curActive.closest(".sidebar")
+          ) {
+            return;
+          }
+          const pane =
+            document.querySelector<HTMLElement>(".canvas-split-pane.pane-active") ??
+            document.querySelector<HTMLElement>(".canvas-primary-pane.pane-active") ??
+            document.querySelector<HTMLElement>(".app-main") ??
+            document.body;
+          const target =
+            pane.querySelector<HTMLElement>(".node-page-shell .cm-content") ??
+            pane.querySelector<HTMLElement>(".node-page-shell .page-title-input") ??
+            pane.querySelector<HTMLElement>(".node-page-shell .base-wrap") ??
+            pane.querySelector<HTMLElement>(".cd-viewport") ??
+            pane.querySelector<HTMLElement>(".page-title-input");
+          target?.focus({ preventScroll: true });
+        };
+        requestAnimationFrame(() => {
+          tryFocus();
+          requestAnimationFrame(tryFocus);
+        });
+      };
+      if (e.key === "ArrowDown" || (!mod && !e.altKey && e.key === "j")) {
         e.preventDefault();
         items[curIdx < 0 ? 0 : Math.min(curIdx + 1, items.length - 1)]?.focus();
         return;
       }
-      if (e.key === "ArrowUp" || e.key === "k") {
+      if (e.key === "ArrowUp" || (!mod && !e.altKey && e.key === "k")) {
         e.preventDefault();
         items[curIdx <= 0 ? 0 : curIdx - 1]?.focus();
         return;
       }
-      if (e.key === "Enter" || e.key === " ") {
+      if (mod && !e.altKey && e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        activeEl.dispatchEvent(
+          new MouseEvent("click", {
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: true,
+            metaKey: e.metaKey,
+          }),
+        );
+        focusOpenedPageSurface();
+        return;
+      }
+      if (!mod && !e.altKey && e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        activeEl.click();
+        focusOpenedPageSurface();
+        return;
+      }
+      if (!mod && !e.altKey && e.key === " ") {
         e.preventDefault();
         activeEl.click();
         return;
       }
-      if (e.key === "ArrowRight") {
+      if (e.key === "ArrowRight" || (!mod && !e.altKey && e.key === "l")) {
         const expandedState = activeEl.getAttribute("aria-expanded");
         if (expandedState === "false") {
           const chev = activeEl.querySelector(".tree-chevron");
@@ -1006,7 +1071,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         }
         return;
       }
-      if (e.key === "ArrowLeft") {
+      if (e.key === "ArrowLeft" || (!mod && !e.altKey && e.key === "h")) {
         const expandedState = activeEl.getAttribute("aria-expanded");
         if (expandedState === "true") {
           const chev = activeEl.querySelector(".tree-chevron");
@@ -1019,6 +1084,23 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
           if (parentEl) {
             e.preventDefault();
             parentEl.focus();
+          }
+        }
+        return;
+      }
+      if (e.key === "F2") {
+        if (!canEdit()) {
+          e.preventDefault();
+          showToast(VIEW_ONLY_MESSAGE);
+          return;
+        }
+        const nid = Number(activeEl.dataset.sidebarNodeId || 0);
+        if (nid > 0 && onStartSidebarRename) {
+          const target = nodesById().get(nid);
+          if (target) {
+            e.preventDefault();
+            e.stopPropagation();
+            onStartSidebarRename(target.id, target.title);
           }
         }
         return;

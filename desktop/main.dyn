@@ -198,6 +198,12 @@ fn start_local_server(argv0: str, target: str) LocalServer!io.IoErr in region {
     bind_host = sharing.host
   } else {
     preferred := kitwebview.deterministic_port(opening.folder, PortBase, PortSpan)
+    // Reuse an already-running local Trackr desktop server on the deterministic port
+    // instead of spawning a duplicate SQLite writer pool on a different origin.
+    if is_trackr_server(preferred) {
+      console.println("trackr-desktop: connecting to running local Trackr server on port {}", preferred)
+      return .{ running: false, url: strings.format("http://127.0.0.1:{}/{}", preferred, opening.page) }
+    }
     port = kitwebview.pick_available_port(preferred, PortBase, PortSpan)
     if port == 0 { fail .AlreadyExists }
   }

@@ -7,19 +7,140 @@ import {
   type TableAlign,
 } from "../markdownHelpers";
 import { appendSafeInlineDom, type LivePreviewCallbacks } from "./inlineWidgets";
+import { parseTsvGrid } from "./htmlPaste";
+
+/**
+ * Applies inline Markdown formatting shortcuts (`Mod+B`, `Mod+I`, `Mod+K`)
+ * inside a table cell textarea.
+ */
+export function applyTableCellFormatShortcut(
+  value: string,
+  selStart: number,
+  selEnd: number,
+  key: "b" | "i" | "k",
+): { value: string; nextStart: number; nextEnd: number } {
+  const from = Math.max(0, Math.min(value.length, Math.min(selStart, selEnd)));
+  const to = Math.max(from, Math.min(value.length, Math.max(selStart, selEnd)));
+  const selected = value.slice(from, to);
+
+  if (key === "k") {
+    if (/^https?:\/\//i.test(selected.trim())) {
+      const label = "link";
+      const insert = `[${label}](${selected.trim()})`;
+      return {
+        value: value.slice(0, from) + insert + value.slice(to),
+        nextStart: from + 1,
+        nextEnd: from + 1 + label.length,
+      };
+    }
+    const label = selected || "link";
+    const insert = `[${label}](https://)`;
+    const urlStart = from + label.length + 3;
+    return {
+      value: value.slice(0, from) + insert + value.slice(to),
+      nextStart: urlStart,
+      nextEnd: urlStart + 8,
+    };
+  }
+
+  const marker = key === "b" ? "**" : "*";
+  const mLen = marker.length;
+  const before = from >= mLen ? value.slice(from - mLen, from) : "";
+  const after = to + mLen <= value.length ? value.slice(to, to + mLen) : "";
+
+  if (before === marker && after === marker) {
+    return {
+      value: value.slice(0, from - mLen) + selected + value.slice(to + mLen),
+      nextStart: from - mLen,
+      nextEnd: to - mLen,
+    };
+  }
+
+  if (selected.length >= mLen * 2 && selected.startsWith(marker) && selected.endsWith(marker)) {
+    const unwrapped = selected.slice(mLen, selected.length - mLen);
+    return {
+      value: value.slice(0, from) + unwrapped + value.slice(to),
+      nextStart: from,
+      nextEnd: from + unwrapped.length,
+    };
+  }
+
+  const insert = `${marker}${selected}${marker}`;
+  return {
+    value: value.slice(0, from) + insert + value.slice(to),
+    nextStart: from + mLen,
+    nextEnd: to + mLen,
+  };
+}
+
+/**
+ * Pastes a 2D tab-separated grid (e.g., from Excel/Sheets/TableView) starting at
+ * `(startRow, startCol)` where `startRow === -1` is the header row. Automatically
+ * expands rows and columns to fit. Returns `null` if `tsvText` is not tabular TSV.
+ */
+export function applyTsvPasteToTable(
+  table: MarkdownTableData,
+  startRow: number,
+  startCol: number,
+  tsvText: string,
+): { next: MarkdownTableData; endRow: number; endCol: number } | null {
+  const grid = parseTsvGrid(tsvText);
+  if (!grid || grid.length === 0) return null;
+
+  const gridCols = grid.reduce((m, r) => Math.max(m, r.length), 0);
+  const colCount = Math.max(1, table.headers.length, startCol + gridCols);
+  const headers = Array.from({ length: colCount }, (_, i) => table.headers[i] ?? "");
+  const alignments: TableAlign[] = Array.from(
+    { length: colCount },
+    (_, i) => table.alignments[i] ?? "left",
+  );
+  const rows = table.rows.map((r) => Array.from({ length: colCount }, (_, i) => r[i] ?? ""));
+
+  const neededBodyRows = Math.max(rows.length, startRow + grid.length);
+  while (rows.length < neededBodyRows) {
+    rows.push(Array.from({ length: colCount }, () => ""));
+  }
+
+  let endRow = startRow;
+  let endCol = startCol;
+  for (let r = 0; r < grid.length; r++) {
+    const targetRow = startRow + r;
+    const gRow = grid[r];
+    for (let c = 0; c < gRow.length; c++) {
+      const targetCol = startCol + c;
+      const cellVal = gRow[c].replace(/\r\n?/g, "\n").replace(/\n/g, "<br>").trim();
+      if (targetRow === -1) {
+        headers[targetCol] = cellVal;
+      } else if (targetRow >= 0 && targetRow < rows.length) {
+        rows[targetRow][targetCol] = cellVal;
+      }
+      endRow = targetRow;
+      endCol = targetCol;
+    }
+  }
+
+  return {
+    next: { headers, alignments, rows },
+    endRow,
+    endCol,
+  };
+}
 
 // Live Preview table widget: renders a GFM pipe table as an editable grid and
 // writes edits back to the Markdown source.
 
-let pendingTableFocus: {
+type PendingTableFocus = {
   tableFrom: number;
   row: number;
   col: number;
   selectAll?: boolean;
-} | null = null;
+};
+
+let pendingTableFocus: PendingTableFocus | null = null;
+const pendingTableFocusByView = new WeakMap<EditorView, PendingTableFocus>();
 
 /** Lets the slash menu ask the next rendered table to focus a cell. */
-export function setPendingTableFocus(next: typeof pendingTableFocus) {
+export function setPendingTableFocus(next: PendingTableFocus | null) {
   pendingTableFocus = next;
 }
 
@@ -115,7 +236,11 @@ export class MarkdownTableWidget extends WidgetType {
         menuDismissHandler = null;
       }
     };
-    widgetCleanupMap.set(gap, closeMenu);
+    let destroyed = false;
+    widgetCleanupMap.set(gap, () => {
+      destroyed = true;
+      closeMenu();
+    });
 
     const commitData = (
       next: MarkdownTableData,
@@ -131,7 +256,11 @@ export class MarkdownTableWidget extends WidgetType {
         }
         return;
       }
-      pendingTableFocus = focusTarget ? { tableFrom: from, ...focusTarget } : null;
+      if (focusTarget) {
+        pendingTableFocusByView.set(view, { tableFrom: from, ...focusTarget });
+      } else {
+        pendingTableFocusByView.delete(view);
+      }
       view.dispatch({
         changes: { from, to, insert: nextMd },
       });
@@ -252,6 +381,29 @@ export class MarkdownTableWidget extends WidgetType {
       ta.addEventListener("input", autoSize);
 
       ta.addEventListener("keydown", (e) => {
+        const mod = e.metaKey || e.ctrlKey;
+        const lowKey = e.key.toLowerCase();
+        if (mod && !e.altKey && lowKey === "s") {
+          // Commit current cell edit and let Mod+S propagate to save without stopping propagation.
+          e.preventDefault();
+          finishActiveEditor(true, { row, col });
+          opts.onDocMutateSave?.(view.state.doc.toString());
+          return;
+        }
+        if (mod && !e.altKey && !e.shiftKey && (lowKey === "b" || lowKey === "i" || lowKey === "k")) {
+          e.preventDefault();
+          e.stopPropagation();
+          const res = applyTableCellFormatShortcut(
+            ta.value,
+            ta.selectionStart ?? 0,
+            ta.selectionEnd ?? 0,
+            lowKey,
+          );
+          ta.value = res.value;
+          ta.setSelectionRange?.(res.nextStart, res.nextEnd);
+          autoSize();
+          return;
+        }
         e.stopPropagation();
         const colCount = data.headers.length;
         const rowCount = data.rows.length;
@@ -326,9 +478,20 @@ export class MarkdownTableWidget extends WidgetType {
         }
         if (e.key === "Escape") {
           e.preventDefault();
-          finishActiveEditor(true, null);
+          finishActiveEditor(false, null);
           exitToEditor("below");
         }
+      });
+
+      ta.addEventListener("paste", (e) => {
+        const plain = e.clipboardData?.getData("text/plain") ?? "";
+        const pasted = applyTsvPasteToTable(data, row, col, plain);
+        if (!pasted) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (activeEditor) activeEditor.committed = true;
+        activeEditor = null;
+        commitData(pasted.next, { row: pasted.endRow, col: pasted.endCol });
       });
 
       ta.addEventListener("blur", () => {
@@ -585,10 +748,22 @@ export class MarkdownTableWidget extends WidgetType {
     });
     wrap.appendChild(addRowBtn);
 
-    if (pendingTableFocus && pendingTableFocus.tableFrom === initialFrom) {
+    const viewPending = pendingTableFocusByView.get(view);
+    if (viewPending && viewPending.tableFrom === initialFrom) {
+      pendingTableFocusByView.delete(view);
+      queueMicrotask(() => {
+        if (!destroyed && typeof document !== "undefined") {
+          activateCell(viewPending.row, viewPending.col, viewPending.selectAll);
+        }
+      });
+    } else if (pendingTableFocus && pendingTableFocus.tableFrom === initialFrom) {
       const target = pendingTableFocus;
       pendingTableFocus = null;
-      queueMicrotask(() => activateCell(target.row, target.col, target.selectAll));
+      queueMicrotask(() => {
+        if (!destroyed && typeof document !== "undefined") {
+          activateCell(target.row, target.col, target.selectAll);
+        }
+      });
     }
 
     return gap;

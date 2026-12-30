@@ -14,7 +14,7 @@ import {
   shallowArrayEqual,
   shallowRecordEqual,
 } from "../reactive";
-import { evictBodyLowEntry } from "../searchEngine";
+import { evictBodyLowEntry } from "./bodyLowCache";
 
 export interface NodeBodyEntry {
   body_md: string;

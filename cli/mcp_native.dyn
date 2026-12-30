@@ -1110,6 +1110,7 @@ fn mcp_http_req(cfg: *const McpNativeConfig, method: str, full_url: str, body: s
 
 fn mcp_http_vault_prefix(cfg: *const McpNativeConfig, args: *const json.Value) str in region {
   root := core.trim_trailing_path_slashes(cfg.base_url)
+  if strings.contains(root, "/v/") { return root }
   vault := strings.trim(mcp_json_str(args, "vault"))
   if vault.len == 0 { vault = cfg.vault }
   if vault.len > 0 {

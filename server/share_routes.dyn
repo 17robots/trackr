@@ -127,6 +127,7 @@ fn has_block_id(blocks: []const core.ContainerBlock, target: i64) bool {
 struct DeltaSyncResult {
   read_err: i64,
   latest: i64,
+  meta_sig: str,
   full_needed: bool,
   changed_nodes: []core.Node,
   deleted_ids: []i64,
@@ -144,6 +145,7 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
       return res
     }
   }
+  res.meta_sig = core.workspace_meta_sig(eng, ws_id)
   if res.latest <= since_seq { return res }
 
   events: []core.EventRecord
@@ -154,11 +156,13 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
     }
   }
   res.full_needed = events.len == 0 || events.len > DeltaEventsMax
-  changed_ids: [..]i64
-  deleted_ids: [..]i64
-  changed_block_ids: [..]i64
+  seen_node_ids: [..]i64
+  node_state: map[i64]i64
+  defer #clear(&node_state)
+  seen_block_ids: [..]i64
+  block_state: map[i64]i64
+  defer #clear(&block_state)
   changed_block_containers: [..]i64
-  deleted_block_ids: [..]i64
 
   if !res.full_needed {
     for ev in events {
@@ -168,15 +172,17 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
           break
         }
         nid := ev.node_id.value
+        if !(nid in node_state) { #push(&seen_node_ids, nid) }
         if ev.event_type == "node.deleted" {
-          if !has_i64(deleted_ids[..], nid) { #push(&deleted_ids, nid) }
+          node_state[nid] = -1
         } else {
-          if !has_i64(changed_ids[..], nid) { #push(&changed_ids, nid) }
+          node_state[nid] = 1
         }
       } else if is_delta_block_upsert_event(ev.event_type) {
         bid := event_payload_block_id(ev.payload_json)
         if bid > 0 {
-          if !has_i64(changed_block_ids[..], bid) { #push(&changed_block_ids, bid) }
+          if !(bid in block_state) { #push(&seen_block_ids, bid) }
+          block_state[bid] = 1
         } else if ev.node_id.valid && ev.node_id.value > 0 {
           cid := ev.node_id.value
           if !has_i64(changed_block_containers[..], cid) { #push(&changed_block_containers, cid) }
@@ -187,7 +193,8 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
       } else if ev.event_type == "block.deleted" {
         bid := event_payload_block_id(ev.payload_json)
         if bid > 0 {
-          if !has_i64(deleted_block_ids[..], bid) { #push(&deleted_block_ids, bid) }
+          if !(bid in block_state) { #push(&seen_block_ids, bid) }
+          block_state[bid] = -1
         } else {
           res.full_needed = true
           break
@@ -200,6 +207,25 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
     }
   }
   if res.full_needed { return res }
+
+  changed_ids: [..]i64
+  deleted_ids: [..]i64
+  for nid in seen_node_ids[..] {
+    if (node_state[nid] catch 0) < 0 {
+      #push(&deleted_ids, nid)
+    } else {
+      #push(&changed_ids, nid)
+    }
+  }
+  changed_block_ids: [..]i64
+  deleted_block_ids: [..]i64
+  for bid in seen_block_ids[..] {
+    if (block_state[bid] catch 0) < 0 {
+      #push(&deleted_block_ids, bid)
+    } else {
+      #push(&changed_block_ids, bid)
+    }
+  }
 
   live_ids: [..]i64
   #reserve(&live_ids, changed_ids.len)
@@ -266,10 +292,11 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
 
 fn encode_events_delta_result(d: *const DeltaSyncResult, since_seq: i64) str in region {
   if d.latest <= since_seq {
-    w := json.writer(#alloc([]u8, 96))
+    w := json.writer(#alloc([]u8, 128 + jsize(d.meta_sig)))
     json.object_begin(&w)
     json.field(&w, "seq", d.latest)
     json.field(&w, "mode", "noop")
+    if d.meta_sig.len > 0 { json.field(&w, "meta_sig", d.meta_sig) }
     json.object_end(&w)
     return finish_or_fail(&w)
   }
@@ -282,7 +309,7 @@ fn encode_events_delta_result(d: *const DeltaSyncResult, since_seq: i64) str in 
     return finish_or_fail(&w)
   }
 
-  size: usize = 384 + d.deleted_ids.len * 24 + d.deleted_block_ids.len * 24
+  size: usize = 384 + jsize(d.meta_sig) + d.deleted_ids.len * 24 + d.deleted_block_ids.len * 24
   for n in d.changed_nodes {
     size += core.node_json_size_opts(n, true)
   }
@@ -299,6 +326,7 @@ fn encode_events_delta_result(d: *const DeltaSyncResult, since_seq: i64) str in 
   json.object_begin(&w)
   json.field(&w, "seq", d.latest)
   json.field(&w, "mode", "delta")
+  if d.meta_sig.len > 0 { json.field(&w, "meta_sig", d.meta_sig) }
   json.key(&w, "nodes")
   json.array_begin(&w)
   for n in d.changed_nodes {

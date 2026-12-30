@@ -109,7 +109,13 @@ import type { NodePageViewProps } from "./NodePageView";
 import type { BodyChangeHow } from "./app/modalState";
 import { BLOCK_PLACE_REQUEST, type BlockPlaceRequest } from "./app/blockAdd";
 import { isSameLogicalNode } from "./app/optimisticNodes";
-import { getCachedAttachmentsEntry, invalidateAttachmentCache, setCachedAttachments } from "./app/viewStateMemory";
+import {
+  getCachedAttachmentsEntry,
+  invalidateAttachmentCache,
+  isNodeKnownAttachmentFree,
+  markNodeHasAttachments,
+  setCachedAttachments,
+} from "./app/viewStateMemory";
 import { bodyLinksVersion, isNodeBodyOmitted, peekNodeBodyEntry, resolveNodeBody } from "./app/nodeBodyStore";
 
 const MarkdownEditor = lazy(() => import("./MarkdownEditor"), { export: "MarkdownEditor" });
@@ -447,9 +453,14 @@ export function createPageBody(props: PageBodyProps) {
     // Clear previous page's attachments immediately on cache miss to prevent layout flicker.
     setAttachments(cached?.items ?? []);
     if (!force && cached?.fresh) return;
+    if (!force && !cached && isNodeKnownAttachmentFree(nodeId)) {
+      setCachedAttachments(nodeId, []);
+      return;
+    }
     try {
       const list = await props.onListAttachments(nodeId);
       setCachedAttachments(nodeId, list);
+      if (list.length > 0) markNodeHasAttachments(nodeId);
       if (isSameLogicalNode(props.node.id, nodeId)) setAttachments(list);
     } catch {
       if (isSameLogicalNode(props.node.id, nodeId) && !cached) setAttachments([]);
@@ -463,6 +474,7 @@ export function createPageBody(props: PageBodyProps) {
     try {
       const att = await props.onUploadFile(file, nodeId);
       if (att) {
+        markNodeHasAttachments(nodeId);
         if (isSameLogicalNode(props.node.id, nodeId)) {
           setAttachments((prev) => {
             const next = [att, ...prev.filter((a) => a.id !== att.id)];
@@ -690,12 +702,38 @@ export function createPageBody(props: PageBodyProps) {
   // --- Block rows: the text's marker lines, drawn by the block surface ---
 
   const EMPTY_BODY_ROWS: BodyRow[] = [];
-  const rows = createMemo(() => {
-    const text = editorText();
-    if (!text.includes(":::trackr-")) return EMPTY_BODY_ROWS;
-    const ids = docBlockIds();
-    return bodyRows(text, (id) => ids.includes(id));
-  });
+  const rows = createMemo(
+    () => {
+      const text = editorText();
+      if (!text.includes(":::trackr-")) return EMPTY_BODY_ROWS;
+      const ids = docBlockIds();
+      return bodyRows(text, (id) => ids.includes(id));
+    },
+    {
+      equals: (a, b) => {
+        if (a === b) return true;
+        if (a.length !== b.length) return false;
+        for (let i = 0; i < a.length; i++) {
+          const ra = a[i];
+          const rb = b[i];
+          if (ra.lead !== rb.lead || ra.line !== rb.line || ra.end !== rb.end) return false;
+          if (ra.row.length !== rb.row.length || ra.texts.size !== rb.texts.size) return false;
+          for (const [tk, tv] of ra.texts) {
+            if (rb.texts.get(tk) !== tv) return false;
+          }
+          for (let j = 0; j < ra.row.length; j++) {
+            const ca = ra.row[j];
+            const cb = rb.row[j];
+            if (ca.ids.length !== cb.ids.length || ca.w !== cb.w) return false;
+            for (let k = 0; k < ca.ids.length; k++) {
+              if (ca.ids[k] !== cb.ids[k]) return false;
+            }
+          }
+        }
+        return true;
+      },
+    },
+  );
   const rowOfBlock = (id: number): BodyRow | null =>
     rows().find((r) => r.row.some((c) => c.ids.includes(id))) ?? null;
   // The selected row and the block in it that the keys act on.
@@ -1082,7 +1120,7 @@ export function createPageBody(props: PageBodyProps) {
     if (!footerLinksVisible()) return [];
     return computeIncomingRelations(
       props.node,
-      props.structuralNodes ?? props.allNodes,
+      props.allNodes,
       props.formsByModel,
       props.allBlocks ?? [],
     );

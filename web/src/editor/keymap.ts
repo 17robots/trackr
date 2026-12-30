@@ -1,6 +1,7 @@
 import { Prec } from "@codemirror/state";
 import { type EditorView, keymap } from "@codemirror/view";
 import type { EditorAutocomplete } from "./autocomplete";
+import { handleAutoPairBackspace } from "./autoPairs";
 import {
   duplicateLinesDown,
   handleSmartBackspace,
@@ -55,9 +56,11 @@ export function createEditorKeymap(
     cancelPendingSave: () => void;
     /** Mod-e: mark the doc saved; the binding then saves and switches mode. */
     markClean: () => void;
+    /** Flush any pending debounced onChange/save before navigating away (e.g. Alt+Enter wikilink). */
+    flushBeforeNavigate?: () => void;
   },
 ) {
-  const { vimStatus, find, cancelPendingSave, markClean } = deps;
+  const { vimStatus, find, cancelPendingSave, markClean, flushBeforeNavigate } = deps;
   const isNormal = (view: EditorView) =>
     props.vimMode
       ? deps.isVimNormal
@@ -111,20 +114,24 @@ export function createEditorKeymap(
   const { enterEmbedSlot, focusAtBottomOfEditor } = deps.embeds;
   const {
     wikiSuggest,
-    setWikiSuggest,
     wikiIdx,
     setWikiIdx,
     slashSuggest,
-    setSlashSuggest,
     slashIdx,
     setSlashIdx,
     tokenSuggest,
-    setTokenSuggest,
     tokenIdx,
     setTokenIdx,
     selectionBar,
     setSelectionBar,
+    dismissWiki,
+    dismissSlash,
+    dismissToken,
+    wikiCanCreate,
+    wikiTotalCount,
     scrollSlashActiveIntoView,
+    scrollWikiActiveIntoView,
+    scrollTokenActiveIntoView,
     wikiMatches,
     slashMatches,
     tokenMatches,
@@ -249,9 +256,10 @@ export function createEditorKeymap(
       {
         key: "ArrowDown",
         run: (view) => {
-          const m = wikiMatches();
-          if (wikiSuggest() && m.length > 0) {
-            setWikiIdx((wikiIdx() + 1) % m.length);
+          const wt = wikiTotalCount();
+          if (wikiSuggest() && wt > 0) {
+            setWikiIdx((wikiIdx() + 1) % wt);
+            scrollWikiActiveIntoView();
             return true;
           }
           const sm = slashMatches();
@@ -263,6 +271,7 @@ export function createEditorKeymap(
           const tm = tokenMatches();
           if (tokenSuggest() && tm.length > 0) {
             setTokenIdx((tokenIdx() + 1) % tm.length);
+            scrollTokenActiveIntoView();
             return true;
           }
           const sel = view.state.selection.main;
@@ -289,9 +298,10 @@ export function createEditorKeymap(
       {
         key: "ArrowUp",
         run: (view) => {
-          const m = wikiMatches();
-          if (wikiSuggest() && m.length > 0) {
-            setWikiIdx((wikiIdx() - 1 + m.length) % m.length);
+          const wt = wikiTotalCount();
+          if (wikiSuggest() && wt > 0) {
+            setWikiIdx((wikiIdx() - 1 + wt) % wt);
+            scrollWikiActiveIntoView();
             return true;
           }
           const sm = slashMatches();
@@ -303,6 +313,7 @@ export function createEditorKeymap(
           const tm = tokenMatches();
           if (tokenSuggest() && tm.length > 0) {
             setTokenIdx((tokenIdx() - 1 + tm.length) % tm.length);
+            scrollTokenActiveIntoView();
             return true;
           }
           const sel = view.state.selection.main;
@@ -327,13 +338,29 @@ export function createEditorKeymap(
         },
       },
       {
+        key: "Shift-Enter",
+        run: () => {
+          const ws = wikiSuggest();
+          if (ws && ws.query.trim()) {
+            insertWikilinkTitle(ws.query.trim());
+            return true;
+          }
+          return false;
+        },
+      },
+      {
         key: "Enter",
         run: (view) => {
           const m = wikiMatches();
           const ws = wikiSuggest();
           if (ws) {
+            const idx = wikiIdx();
+            if (wikiCanCreate() && (idx === m.length || m.length === 0)) {
+              insertWikilinkTitle(ws.query.trim());
+              return true;
+            }
             if (m.length > 0) {
-              insertWikilink(m[wikiIdx()] ?? m[0]);
+              insertWikilink(m[idx] ?? m[0]);
               return true;
             }
             if (ws.query.trim()) {
@@ -371,6 +398,7 @@ export function createEditorKeymap(
               }
             }
           }
+          if (handleAutoPairBackspace(view)) return true;
           return handleSmartBackspace(view);
         },
       },
@@ -398,8 +426,13 @@ export function createEditorKeymap(
           const m = wikiMatches();
           const ws = wikiSuggest();
           if (ws) {
+            const idx = wikiIdx();
+            if (wikiCanCreate() && (idx === m.length || m.length === 0)) {
+              insertWikilinkTitle(ws.query.trim());
+              return true;
+            }
             if (m.length > 0) {
-              insertWikilink(m[wikiIdx()] ?? m[0]);
+              insertWikilink(m[idx] ?? m[0]);
               return true;
             }
             if (ws.query.trim()) {
@@ -432,15 +465,15 @@ export function createEditorKeymap(
         key: "Escape",
         run: (view) => {
           if (wikiSuggest()) {
-            setWikiSuggest(null);
+            dismissWiki();
             return true;
           }
           if (slashSuggest()) {
-            setSlashSuggest(null);
+            dismissSlash();
             return true;
           }
           if (tokenSuggest()) {
-            setTokenSuggest(null);
+            dismissToken();
             return true;
           }
           if (selectionBar()) {
@@ -537,6 +570,7 @@ export function createEditorKeymap(
           const hit = findLinkAtPos(view.state.doc, view.state.selection.main.head);
           if (!hit) return false;
           if (hit.kind === "wikilink") {
+            flushBeforeNavigate?.();
             props.onOpenWikilink?.(hit.target, false);
           } else {
             window.open(hit.url, "_blank", "noopener,noreferrer");
@@ -550,6 +584,7 @@ export function createEditorKeymap(
           const hit = findLinkAtPos(view.state.doc, view.state.selection.main.head);
           if (!hit) return false;
           if (hit.kind === "wikilink") {
+            flushBeforeNavigate?.();
             props.onOpenWikilink?.(hit.target, true);
           } else {
             window.open(hit.url, "_blank", "noopener,noreferrer");

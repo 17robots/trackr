@@ -385,9 +385,9 @@ export function PageMenu(props: PageMenuProps) {
                     <IconSettings size={13} />,
                     "Page settings",
                     run(() => props.onOpenSettings?.()),
-                    <span class="popover-item-meta">
-                      {(props.settingsCount ?? 0) > 0 ? `${props.settingsCount} · Ctrl,` : "Ctrl,"}
-                    </span>,
+                    <Show when={(props.settingsCount ?? 0) > 0}>
+                      <span class="popover-item-meta">{props.settingsCount}</span>
+                    </Show>,
                   )}
                 </Show>
                 <Show when={props.onOpenGraph}>
@@ -460,7 +460,6 @@ export function PageMenu(props: PageMenuProps) {
                     "≡",
                     <>{props.outlineOpen ? "Hide outline" : "Show outline"}</>,
                     run(() => props.onToggleOutline?.()),
-                    <span class="popover-item-meta">⌘⇧O</span>,
                   )}
                 </Show>
                 <Show when={props.onTogglePin && canEdit()}>

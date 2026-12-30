@@ -220,14 +220,16 @@ pub fn encode_bootstrap_preloaded_with_forms_json(
   all_models: []const core.NodeModelRow,
   all_props: []const core.NodeProp,
   blocks: []const core.ContainerBlock,
+  attachment_node_ids: []const i64,
   event_seq: i64,
+  meta_sig: str,
   max_body_bytes: i64,
   body_omitted: []const bool,
 ) str in region {
   all_included := true
   safe_forms := "{}"
   if forms_json.len > 0 { safe_forms = forms_json }
-  size: usize = 16 * MemberSize + jsize(version) + safe_forms.len + 32
+  size: usize = 16 * MemberSize + jsize(version) + jsize(meta_sig) + safe_forms.len + 96 + attachment_node_ids.len * 24
   for ws in workspaces {
     size += workspace_size(ws)
   }
@@ -258,6 +260,7 @@ pub fn encode_bootstrap_preloaded_with_forms_json(
   json.field(&w, "auth", "local")
   json.field(&w, "workspace_id", ws_id)
   json.field(&w, "event_seq", event_seq)
+  json.field(&w, "meta_sig", meta_sig)
   json.field(&w, "bodies_included", all_included)
 
   json.key(&w, "workspaces")
@@ -290,6 +293,13 @@ pub fn encode_bootstrap_preloaded_with_forms_json(
   json.array_begin(&w)
   for b in blocks {
     core.write_block(&w, b)
+  }
+  json.array_end(&w)
+
+  json.key(&w, "attachment_node_ids")
+  json.array_begin(&w)
+  for aid in attachment_node_ids {
+    json.integer(&w, aid)
   }
   json.array_end(&w)
 

@@ -69,9 +69,18 @@ export function nodeIconOf(n: TrackrNode | undefined, fallback: string): string 
   return typeof raw === "string" && raw.trim() ? raw.trim() : fallback;
 }
 
-export function sortNodesBySidebarOrder(list: TrackrNode[], ord: number[]): TrackrNode[] {
-  if (ord.length === 0) return list;
-  const rank = new Map(ord.map((id, i) => [id, i]));
+export function buildSidebarOrderRank(ord: number[]): Map<number, number> {
+  const rank = new Map<number, number>();
+  for (let i = 0; i < ord.length; i++) rank.set(ord[i], i);
+  return rank;
+}
+
+export function sortNodesBySidebarOrder(
+  list: TrackrNode[],
+  ord: number[] | ReadonlyMap<number, number>,
+): TrackrNode[] {
+  const rank = ord instanceof Map ? ord : buildSidebarOrderRank(ord as number[]);
+  if (rank.size === 0) return list;
   return [...list].sort((a, b) => {
     const ra = rank.get(a.id);
     const rb = rank.get(b.id);

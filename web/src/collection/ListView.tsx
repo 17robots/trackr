@@ -27,6 +27,7 @@ export interface ListViewProps {
   onOpenQuickAdd?: () => void;
   quickAddText: string;
   dragRowId: number | null;
+  focusedNodeId?: number | null;
   isRowFocused: (id: number) => boolean;
   isCellFocused: (key: string) => boolean;
   isRowDragOver: (id: number) => boolean;
@@ -73,11 +74,18 @@ export function ListView(props: ListViewProps) {
       if (rows.length < VIRTUAL_TABLE_MIN_ROWS) {
         return { items: rows, topPad: 0, bottomPad: 0 };
       }
+      const fid = props.focusedNodeId;
+      const focusIdx =
+        fid !== undefined
+          ? fid !== null
+            ? rows.findIndex((r) => r.id === fid)
+            : -1
+          : rows.findIndex((r) => props.isRowFocused(r.id));
       return virtualSliceWindow(
         rows,
         listScroll.viewportHeight(),
         listScroll.scrollTop(),
-        -1,
+        focusIdx,
         VIRTUAL_TABLE_MIN_ROWS,
         40,
       );
@@ -96,11 +104,18 @@ export function ListView(props: ListViewProps) {
       if (items.length < VIRTUAL_TABLE_MIN_ROWS) {
         return { items, topPad: 0, bottomPad: 0 };
       }
+      const fid = props.focusedNodeId;
+      const focusIdx =
+        fid !== undefined
+          ? fid !== null
+            ? items.findIndex((it) => it.kind === "row" && it.node.id === fid)
+            : -1
+          : items.findIndex((it) => it.kind === "row" && props.isRowFocused(it.node.id));
       return virtualSliceWindow(
         items,
         listScroll.viewportHeight(),
         listScroll.scrollTop(),
-        -1,
+        focusIdx,
         VIRTUAL_TABLE_MIN_ROWS,
         40,
       );

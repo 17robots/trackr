@@ -10,9 +10,9 @@ import {
   collectPinnedBodyIds,
   createBatchedBodyHydrator,
   evictColdBodies,
-  mergeSearchHitsWithServerFts,
   setPinnedViewBodyIds,
 } from "../src/app/workspaceData";
+import { mergeSearchHitsWithServerFts } from "../src/searchEngine";
 import {
   buildCollectionGraph,
   computeGraphSpatialCellSize,

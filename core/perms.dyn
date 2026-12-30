@@ -3,6 +3,7 @@
 // collections and locked rows can still be mutated by authorized automations).
 
 use json "core/encoding/json"
+use "core/slice"
 use "core/strings"
 use orm "../deps/dyn_orm/orm"
 
@@ -385,7 +386,100 @@ fn list_custom_perm_collection_blocks(eng: *const Engine, ws_id: i64) []Containe
   )
 }
 
+fn encode_perm_blocks_cache(blocks: []const ContainerBlock) str in region {
+  size: usize = 64
+  for b in blocks {
+    size += 96 + b.kind.len * 2 + b.config_dcf.len * 6
+  }
+  w := json.writer(#alloc([]u8, size))
+  json.array_begin(&w)
+  for b in blocks {
+    json.object_begin(&w)
+    json.field(&w, "id", b.id)
+    json.field(&w, "ws", b.workspace_id)
+    json.field(&w, "cid", b.container_id)
+    json.field(&w, "k", b.kind)
+    json.field(&w, "c", b.config_dcf)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  return json.finish(&w) catch ""
+}
+
+fn decode_perm_blocks_cache(raw: []const u8) []ContainerBlock in region {
+  doc := json.parse_borrowed_bytes(raw) catch &json.Nil
+  if !json.is_array(doc) { return [] }
+  out: [..]ContainerBlock
+  cur := doc.first
+  for cur != nil {
+    item := cur
+    cur = cur.next
+    #push(&out, .{
+      id: json.get<i64>(item, "id") catch 0,
+      workspace_id: json.get<i64>(item, "ws") catch 0,
+      container_id: json.get<i64>(item, "cid") catch 0,
+      kind: #clone(json.get<str>(item, "k") catch ""),
+      config_dcf: #clone(json.get<str>(item, "c") catch ""),
+    })
+  }
+  return out[..]
+}
+
+// Caches both negative AND positive workspace permission summaries (policies and
+// relevant collection blocks) inside `eng.perm_cache_buf` so repeated edits/moves/
+// deletes avoid rescanning container_blocks until invalidated by a block or _perm_policy write.
+pub fn prime_workspace_perm_flags(eng: *Engine, ws_id: i64) in region {
+  if eng.is_readonly { return }
+  if eng.perm_flags_valid && eng.perm_flags_ws == ws_id { return }
+  eng.perm_flags_valid = false
+  eng.perm_cache_stored = false
+  eng.perm_cache_len = 0
+  has_pol := has_any_perm_policy(eng, ws_id)
+  has_custom := false
+  blocks: []ContainerBlock
+  if !has_pol {
+    blocks = list_custom_perm_collection_blocks(eng, ws_id) catch []
+    has_custom = blocks.len > 0
+  } else {
+    blocks = list_collection_blocks(eng, ws_id) catch []
+  }
+  if blocks.len == 0 {
+    eng.perm_cache_len = 0
+    eng.perm_cache_stored = true
+  } else {
+    encoded := encode_perm_blocks_cache(blocks)
+    if encoded.len > 0 && encoded.len <= eng.perm_cache_buf.len {
+      eng.perm_cache_len = slice.copy(eng.perm_cache_buf[..], encoded)
+      eng.perm_cache_stored = true
+    }
+  }
+  eng.perm_flags_ws = ws_id
+  eng.perm_has_policies = has_pol
+  eng.perm_has_custom_blocks = has_custom
+  eng.perm_flags_valid = true
+}
+
 pub fn load_workspace_perm_ctx(eng: *const Engine, ws_id: i64) WorkspacePermCtx in region {
+  if !eng.is_readonly && eng.perm_flags_valid && eng.perm_flags_ws == ws_id {
+    if !eng.perm_has_policies && !eng.perm_has_custom_blocks {
+      return .{
+        collection_blocks: [],
+        has_policies: false,
+      }
+    }
+    if eng.perm_cache_stored {
+      if eng.perm_cache_len == 0 {
+        return .{
+          collection_blocks: [],
+          has_policies: eng.perm_has_policies,
+        }
+      }
+      return .{
+        collection_blocks: decode_perm_blocks_cache(eng.perm_cache_buf[..eng.perm_cache_len]),
+        has_policies: eng.perm_has_policies,
+      }
+    }
+  }
   has_pol := has_any_perm_policy(eng, ws_id)
   if !has_pol {
     return .{
@@ -397,6 +491,11 @@ pub fn load_workspace_perm_ctx(eng: *const Engine, ws_id: i64) WorkspacePermCtx 
     collection_blocks: list_collection_blocks(eng, ws_id) catch [],
     has_policies: true,
   }
+}
+
+pub fn load_workspace_perm_ctx_mut(eng: *Engine, ws_id: i64) WorkspacePermCtx in region {
+  prime_workspace_perm_flags(eng, ws_id)
+  return load_workspace_perm_ctx(eng, ws_id)
 }
 
 pub struct CreatePermsResult {

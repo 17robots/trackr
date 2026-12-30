@@ -1392,10 +1392,24 @@ fn cmd_capture(args: []const str) i32 in region {
     }
   }
 
+  vault := strings.trim(flag_value(args, "--vault", process.environment_or("TRACKR_VAULT", "")))
   server_raw := flag_value(args, "--server", process.environment_or("TRACKR_URL", ""))
+  explicit_db := flag_value(args, "--db", "")
+  if strings.trim(server_raw).len == 0 && strings.trim(explicit_db).len == 0 {
+    // Auto-discover the running desktop server so quick capture gets instant HTTP POST,
+    // live SSE updates in open windows, and automations without cold-opening SQLite.
+    // For --vaults desktop servers, inspect /api/v1/meta and pick the active/default/first
+    // vault automatically (or fall back to local --db if no vaults exist).
+    probe := mcp_discover_desktop_probe()
+    if probe.reachable {
+      resolved := mcp_resolve_vault_url(probe, vault)
+      if resolved.len > 0 {
+        server_raw = resolved
+      }
+    }
+  }
   if strings.trim(server_raw).len > 0 {
     base := core.trim_trailing_slashes(strings.trim(server_raw))
-    vault := strings.trim(flag_value(args, "--vault", process.environment_or("TRACKR_VAULT", "")))
     if vault.len > 0 && !strings.contains(base, "/v/") {
       if !is_valid_vault_name(vault) {
         console.eprintln("trackr: invalid --vault name \"{}\"", vault)
@@ -1831,8 +1845,11 @@ fn cmd_open(args: []const str) i32 in region {
     }
   }
 
-  running_url := mcp_discover_desktop_url()
-  if running_url.len == 0 && mcp_probe_trackr_url("http://127.0.0.1:7331") {
+  probe := mcp_discover_desktop_probe()
+  running_url := ""
+  if probe.reachable {
+    running_url = probe.origin
+  } else if mcp_probe_trackr_url("http://127.0.0.1:7331") {
     running_url = "http://127.0.0.1:7331"
   }
 

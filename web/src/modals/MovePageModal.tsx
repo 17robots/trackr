@@ -3,7 +3,7 @@ import type { TrackrNode } from "../api";
 import { pageIcon } from "../pageView";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
 import type { CaptureCollectionTarget } from "../paletteHelpers";
-import { backdropCloser, useDialogA11y } from "./backdropCloser";
+import { backdropCloser, scrollActiveItemIntoView, useDialogA11y } from "./backdropCloser";
 
 /* ============================================================================
  * Move a page (Mod+M / Alt+M): under another page, to top level, or into a collection
@@ -32,7 +32,8 @@ export function MovePageModal(props: {
   const [busy, setBusy] = createSignal(false);
   const hoverGuard = createPointerHoverGuard();
   let dialogRef: HTMLDivElement | undefined;
-  useDialogA11y(() => dialogRef);
+  let resultsEl: HTMLDivElement | undefined;
+  useDialogA11y(() => dialogRef, { onEscape: () => props.onClose() });
 
   const titleById = createMemo(() => new Map(props.pages.map((n) => [n.id, n.title])));
 
@@ -120,13 +121,19 @@ export function MovePageModal(props: {
     if (e.key === "ArrowDown") {
       e.preventDefault();
       hoverGuard.lock();
-      if (list.length > 0) setActiveIdx((activeIdx() + 1) % list.length);
+      if (list.length > 0) {
+        setActiveIdx((activeIdx() + 1) % list.length);
+        queueMicrotask(() => scrollActiveItemIntoView(resultsEl, ".cmd-item.active"));
+      }
       return;
     }
     if (e.key === "ArrowUp") {
       e.preventDefault();
       hoverGuard.lock();
-      if (list.length > 0) setActiveIdx((activeIdx() - 1 + list.length) % list.length);
+      if (list.length > 0) {
+        setActiveIdx((activeIdx() - 1 + list.length) % list.length);
+        queueMicrotask(() => scrollActiveItemIntoView(resultsEl, ".cmd-item.active"));
+      }
       return;
     }
     if (e.key === "Enter") {
@@ -169,7 +176,7 @@ export function MovePageModal(props: {
           <span class="subtle-tag" style="flex-shrink: 0">Alt+M</span>
         </div>
 
-        <div class="cmd-results">
+        <div ref={(el) => { resultsEl = el; }} class="cmd-results">
           <Show
             when={options().length > 0}
             fallback={

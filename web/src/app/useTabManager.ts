@@ -394,7 +394,14 @@ export function createTabManager(deps: UseTabManagerDeps) {
         next === "split" ? ".canvas-split-pane" : ".canvas-primary-pane",
       );
       if (pane instanceof HTMLElement) {
-        pane.focus({ preventScroll: true });
+        const target = pane.querySelector<HTMLElement>(
+          '.cm-content[contenteditable="true"], .empty-tab-search-input, .page-title-input',
+        );
+        if (target && target.offsetParent !== null) {
+          target.focus({ preventScroll: true });
+        } else {
+          pane.focus({ preventScroll: true });
+        }
       }
     });
   }

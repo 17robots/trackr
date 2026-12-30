@@ -60,7 +60,8 @@ export interface BrowserSyncDeps {
   focusedTab: () => WorkspaceTab | null;
   currentPageId: Accessor<number | null>;
   nodesById: Accessor<Map<number, TrackrNode>>;
-  openNode: (n: TrackrNode) => void;
+  openNode: (n: TrackrNode, opts?: { skipNavRecord?: boolean }) => void;
+  focusTabForNode?: (nodeId: number) => boolean;
   onCaptureHash?: (prefill: CapturePrefill) => void;
   onDailyHash?: () => void;
   onSearchHash?: () => void;
@@ -76,6 +77,7 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
     currentPageId,
     nodesById,
     openNode,
+    focusTabForNode,
     onCaptureHash,
     onDailyHash,
     onSearchHash,
@@ -153,30 +155,38 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
 
   // Sync browser/PWA document title and URL hash (#node/<id>) with the active page
   let suppressHashPush = false;
+  let replaceNextHash = false;
+  let lastSyncedTabId: string | null = null;
   createEffect(
     () => {
       const ws = workspace();
       const ft = focusedTab();
-      if (!ws || !connected()) return { title: "Trackr", nodeId: null as number | null };
+      const tabId = ft?.id ?? null;
+      if (!ws || !connected()) return { title: "Trackr", nodeId: null as number | null, tabId };
       if (!ft || ft.containerTab === "empty") {
-        return { title: `New Tab — ${ws.name} — Trackr`, nodeId: null as number | null };
+        return { title: `New Tab — ${ws.name} — Trackr`, nodeId: null as number | null, tabId };
       }
       if (ft.containerTab === "graph") {
-        return { title: `Knowledge Graph — ${ws.name} — Trackr`, nodeId: null as number | null };
+        return { title: `Knowledge Graph — ${ws.name} — Trackr`, nodeId: null as number | null, tabId };
       }
       if (ft.containerTab === "health") {
-        return { title: `Vault Health — ${ws.name} — Trackr`, nodeId: null as number | null };
+        return { title: `Vault Health — ${ws.name} — Trackr`, nodeId: null as number | null, tabId };
       }
       const node = ft.containerId > 0 ? nodesById().get(ft.containerId) : undefined;
       return {
         title: node ? `${node.title} — ${ws.name} — Trackr` : `${ws.name} — Trackr`,
         nodeId: node ? node.id : null,
+        tabId,
       };
     },
-    ({ title, nodeId }) => {
+    ({ title, nodeId, tabId }) => {
       if (typeof document !== "undefined") {
         document.title = title;
       }
+      const switchedTab = lastSyncedTabId !== null && tabId !== lastSyncedTabId;
+      lastSyncedTabId = tabId;
+      const shouldReplace = replaceNextHash || switchedTab;
+      replaceNextHash = false;
       if (
         typeof window !== "undefined" &&
         nodeId !== null &&
@@ -186,7 +196,7 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
       ) {
         const desiredHash = buildNodeHash(nodeId);
         if (window.location.hash !== desiredHash) {
-          if (!window.location.hash) {
+          if (!window.location.hash || shouldReplace) {
             window.history.replaceState({ nodeId }, "", desiredHash);
           } else {
             window.history.pushState({ nodeId }, "", desiredHash);
@@ -211,7 +221,9 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
     if (!targetNode) return;
     suppressHashPush = true;
     try {
-      openNode(targetNode);
+      if (!focusTabForNode?.(targetId)) {
+        openNode(targetNode, { skipNavRecord: true });
+      }
       flush();
     } finally {
       suppressHashPush = false;
@@ -231,6 +243,9 @@ export function createBrowserSync(deps: BrowserSyncDeps) {
     intakeFormId, openIntakeForm, closeIntakeForm,
     setSuppressHashPush: (on: boolean) => {
       suppressHashPush = on;
+    },
+    replaceNextHashUpdate: () => {
+      replaceNextHash = true;
     },
   };
 }

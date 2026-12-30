@@ -84,12 +84,15 @@ fn doctor_check_active_server() kit.DoctorCheck in region {
     }
   }
 
-  desktop_url := mcp_discover_desktop_url()
-  if desktop_url.len > 0 {
+  probe := mcp_discover_desktop_probe()
+  if probe.reachable {
+    resolved := mcp_resolve_vault_url(probe, process.environment_or("TRACKR_VAULT", ""))
+    detail_url := probe.origin
+    if resolved.len > 0 { detail_url = resolved }
     return .{
       name: "active server",
       status: .Ok,
-      detail: strings.format("Trackr Desktop reachable at {}", desktop_url),
+      detail: strings.format("Trackr Desktop reachable at {}", detail_url),
     }
   }
 

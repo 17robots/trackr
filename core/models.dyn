@@ -739,8 +739,8 @@ pub fn rename_model_field(
   )
   if target_nodes.len == 0 { return 0 }
 
-  tx := try orm.begin(&eng.db)
-  defer orm.rollback_if_open(&tx)
+  tx := try begin_tx(eng)
+  defer rollback_tx_if_open(eng, &tx)
   migrated: i64 = 0
   for row in target_nodes {
     before_val := current_prop_text(eng, row.id, ok_old)
@@ -756,7 +756,7 @@ pub fn rename_model_field(
     try emit_event(eng, workspace_id, "prop.updated", orm.some<i64>(row.id), actor, prop_event_payload(ok_new, "", before_val))
     migrated += 1
   }
-  try orm.commit(&tx)
+  try commit_tx(eng, &tx)
   return migrated
 }
 

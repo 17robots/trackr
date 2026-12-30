@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import { countBacklinks, type ModelForm, type TrackrNode } from "./api";
+import { bodyLinksVersion, resolveNodeBody } from "./app/nodeBodyStore";
 import { isCanvasPageNode } from "./pageView";
 import { CURSOR_POS_EVENT, type CursorPosDetail } from "./editor/editorCommands";
 import { isCollectionPage } from "./pageView";
@@ -70,14 +71,52 @@ export function StatusBar(props: StatusBarProps) {
   const stats = createMemo(() => {
     const n = props.currentNode;
     if (!n || !isTextPage()) return null;
-    return computeMarkdownStats(n.body_md || "");
+    return computeMarkdownStats(resolveNodeBody(n));
   });
 
-  const backlinkCount = createMemo(() => {
-    const n = props.currentNode;
-    if (!n) return 0;
-    return countBacklinks(n, props.allNodes, props.formsByModel);
-  });
+  // Compute backlink counts lazily on idle so cold boot and structural edits never
+  // block first paint or typing with a synchronous full-vault backlink scan.
+  const [backlinkCount, setBacklinkCount] = createSignal(0);
+  createEffect(
+    () => {
+      const n = props.currentNode;
+      const all = props.allNodes;
+      const forms = props.formsByModel;
+      const v = bodyLinksVersion();
+      return { n, all, forms, v };
+    },
+    ({ n, all, forms }) => {
+      if (!n) {
+        setBacklinkCount(0);
+        return;
+      }
+      let cancelled = false;
+      const run = () => {
+        if (cancelled) return;
+        setBacklinkCount(countBacklinks(n, all, forms));
+      };
+      const ric =
+        typeof window !== "undefined"
+          ? (window as unknown as {
+              requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+              cancelIdleCallback?: (id: number) => void;
+            }).requestIdleCallback
+          : undefined;
+      if (ric) {
+        const id = ric(run, { timeout: 600 });
+        onCleanup(() => {
+          cancelled = true;
+          (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(id);
+        });
+      } else {
+        const id = setTimeout(run, 16);
+        onCleanup(() => {
+          cancelled = true;
+          clearTimeout(id);
+        });
+      }
+    },
+  );
 
   const backlinksActive = () =>
     props.rightSidebarOpen && props.rightSidebarTab === "backlinks";

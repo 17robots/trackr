@@ -1198,11 +1198,19 @@ class TransclusionWidget extends WidgetType {
   }
 }
 
-interface RichBlocks {
+export interface RichBlocks {
   decos: DecorationSet;
   /** Every block range whose rendering depends on whether the selection touches it. */
   regions: [number, number][];
   hasToc: boolean;
+  /**
+   * Closed multi-line delimiter blocks (fenced code, `%%` comment, multi-line `$$` math,
+   * `<details>...</details>`) in sorted document order so dirty-range parsing knows
+   * block boundaries without rescanning from line 1.
+   */
+  opaqueRanges?: [number, number][];
+  /** True when the document has an unclosed fence/comment/math/details delimiter. */
+  hasUnclosedDelimiter?: boolean;
 }
 
 /**
@@ -1220,13 +1228,25 @@ function selectionTouches(sel: EditorSelection, from: number, to: number): boole
   return sel.ranges.some((r) => r.from <= to && r.to >= from);
 }
 
-function buildRichBlockDecorations(
+interface ParsedRangeResult {
+  decos: Range<Decoration>[];
+  regions: [number, number][];
+  opaqueRanges: [number, number][];
+  hasToc: boolean;
+  hasUnclosedDelimiter: boolean;
+}
+
+function parseRichBlocksInLineRange(
   state: EditorState,
   opts: LivePreviewCallbacks,
-): RichBlocks {
+  startLn: number,
+  endLn: number,
+): ParsedRangeResult {
   const decos: Range<Decoration>[] = [];
   const regions: [number, number][] = [];
+  const opaqueRanges: [number, number][] = [];
   const doc = state.doc;
+  const maxLn = Math.min(doc.lines, endLn);
   const touches = (from: number, to: number) => {
     regions.push([from, to]);
     return selectionTouches(state.selection, from, to);
@@ -1235,8 +1255,9 @@ function buildRichBlockDecorations(
   let inCode = false;
   let inComment = false;
   let hasToc = false;
-  let ln = 1;
-  while (ln <= doc.lines) {
+  let hasUnclosedDelimiter = false;
+  let ln = Math.max(1, startLn);
+  while (ln <= maxLn) {
     const line = doc.line(ln);
     const trimmed = line.text.trim();
 
@@ -1248,20 +1269,21 @@ function buildRichBlockDecorations(
     if (trimmed.startsWith("```")) {
       if (!inCode) {
         const fenceLang = trimmed.slice(3).trim().toLowerCase();
-        if (fenceLang === "mermaid") {
-          let endLn = ln + 1;
-          const buf: string[] = [];
-          while (endLn <= doc.lines && !doc.line(endLn).text.trim().startsWith("```")) {
-            buf.push(doc.line(endLn).text);
-            endLn++;
-          }
-          if (endLn <= doc.lines) {
+        let closeLn = ln + 1;
+        const buf: string[] = [];
+        while (closeLn <= maxLn && !doc.line(closeLn).text.trim().startsWith("```")) {
+          if (fenceLang === "mermaid") buf.push(doc.line(closeLn).text);
+          closeLn++;
+        }
+        if (closeLn <= maxLn) {
+          const blockFrom = line.from;
+          const blockTo = doc.line(closeLn).to;
+          opaqueRanges.push([blockFrom, blockTo]);
+          if (fenceLang === "mermaid") {
             const code = buf.join("\n").trim();
-            const blockFrom = line.from;
-            const blockTo = doc.line(endLn).to;
             const svg = renderMermaidCachedSync(code);
             if (code && svg !== "" && !touches(blockFrom, blockTo)) {
-              const editPos = endLn > ln + 1 ? doc.line(ln + 1).from : line.to;
+              const editPos = closeLn > ln + 1 ? doc.line(ln + 1).from : line.to;
               decos.push(
                 Decoration.replace({
                   widget: new MermaidBlockWidget(code, svg, editPos),
@@ -1269,10 +1291,11 @@ function buildRichBlockDecorations(
                 }).range(blockFrom, blockTo),
               );
             }
-            ln = endLn + 1;
-            continue;
           }
+          ln = closeLn + 1;
+          continue;
         }
+        hasUnclosedDelimiter = true;
       }
       inCode = !inCode;
       ln++;
@@ -1283,6 +1306,18 @@ function buildRichBlockDecorations(
       continue;
     }
     if (trimmed === "%%") {
+      if (!inComment) {
+        let closeLn = ln + 1;
+        while (closeLn <= maxLn && doc.line(closeLn).text.trim() !== "%%") {
+          closeLn++;
+        }
+        if (closeLn <= maxLn) {
+          opaqueRanges.push([line.from, doc.line(closeLn).to]);
+          ln = closeLn + 1;
+          continue;
+        }
+        hasUnclosedDelimiter = true;
+      }
       inComment = !inComment;
       ln++;
       continue;
@@ -1295,28 +1330,28 @@ function buildRichBlockDecorations(
     // 1. Folded callout bodies (> [!type]- Title)
     const callout = parseCalloutHeader(line.text);
     if (callout && callout.fold === "closed") {
-      let endLn = ln;
+      let blockEndLn = ln;
       while (
-        endLn < doc.lines &&
-        /^\s*>/.test(doc.line(endLn + 1).text) &&
-        !CALLOUT_HEAD_RE.test(doc.line(endLn + 1).text)
+        blockEndLn < maxLn &&
+        /^\s*>/.test(doc.line(blockEndLn + 1).text) &&
+        !CALLOUT_HEAD_RE.test(doc.line(blockEndLn + 1).text)
       ) {
-        endLn++;
+        blockEndLn++;
       }
-      if (endLn > ln) {
+      if (blockEndLn > ln) {
         const bodyStart = doc.line(ln + 1).from;
-        const bodyEnd = doc.line(endLn).to;
+        const bodyEnd = doc.line(blockEndLn).to;
         if (!touches(bodyStart, bodyEnd)) {
           decos.push(Decoration.replace({}).range(line.to, bodyEnd));
         }
-        ln = endLn + 1;
+        ln = blockEndLn + 1;
         continue;
       }
     }
 
     // 2. Block math ($$...$$ single-line or multi-line)
     if (trimmed.startsWith("$$")) {
-      let endLn = ln;
+      let blockEndLn = ln;
       let expr = "";
       if (trimmed.length > 4 && trimmed.endsWith("$$")) {
         expr = trimmed.slice(2, -2).trim();
@@ -1324,24 +1359,26 @@ function buildRichBlockDecorations(
         const buf: string[] = [];
         const firstRest = trimmed.slice(2).trim();
         if (firstRest) buf.push(firstRest);
-        endLn = ln + 1;
-        while (endLn <= doc.lines && !doc.line(endLn).text.trim().endsWith("$$")) {
-          buf.push(doc.line(endLn).text);
-          endLn++;
+        blockEndLn = ln + 1;
+        while (blockEndLn <= maxLn && !doc.line(blockEndLn).text.trim().endsWith("$$")) {
+          buf.push(doc.line(blockEndLn).text);
+          blockEndLn++;
         }
-        if (endLn <= doc.lines) {
-          const endTrim = doc.line(endLn).text.trim();
+        if (blockEndLn <= maxLn) {
+          const endTrim = doc.line(blockEndLn).text.trim();
           const beforeClose = endTrim.slice(0, -2).trim();
           if (beforeClose) buf.push(beforeClose);
+          opaqueRanges.push([line.from, doc.line(blockEndLn).to]);
         } else {
-          endLn = doc.lines;
+          hasUnclosedDelimiter = true;
+          blockEndLn = maxLn;
         }
         expr = buf.join("\n").trim();
       }
       const blockFrom = line.from;
-      const blockTo = doc.line(endLn).to;
+      const blockTo = doc.line(blockEndLn).to;
       if (expr && !touches(blockFrom, blockTo)) {
-        const editPos = endLn > ln ? doc.line(ln + 1).from : line.from + 2;
+        const editPos = blockEndLn > ln ? doc.line(ln + 1).from : line.from + 2;
         decos.push(
           Decoration.replace({
             widget: new MathBlockWidget(expr, editPos),
@@ -1349,7 +1386,7 @@ function buildRichBlockDecorations(
           }).range(blockFrom, blockTo),
         );
       }
-      ln = endLn + 1;
+      ln = blockEndLn + 1;
       continue;
     }
 
@@ -1374,10 +1411,11 @@ function buildRichBlockDecorations(
       const open = /\bopen\b/i.test(trimmed);
       let summary = "Toggle";
       const bodyLines: string[] = [];
-      let endLn = ln;
+      let blockEndLn = ln;
       const inlineSum = trimmed.match(/<summary>([\s\S]*?)<\/summary>/i);
       if (inlineSum) summary = inlineSum[1].trim() || "Toggle";
-      if (/<\/details>\s*$/i.test(trimmed)) {
+      const closedOnSameLine = /<\/details>\s*$/i.test(trimmed);
+      if (closedOnSameLine) {
         const inner = trimmed
           .replace(/^<details[^>]*>/i, "")
           .replace(/<summary>[\s\S]*?<\/summary>/i, "")
@@ -1386,10 +1424,10 @@ function buildRichBlockDecorations(
         if (inner) bodyLines.push(inner);
       } else {
         let scan = ln + 1;
-        while (scan <= doc.lines) {
+        while (scan <= maxLn) {
           const st = doc.line(scan).text;
           if (/^<\/details>\s*$/i.test(st.trim())) {
-            endLn = scan;
+            blockEndLn = scan;
             break;
           }
           const sm = st.trim().match(/^<summary>([\s\S]*?)<\/summary>$/i);
@@ -1400,10 +1438,14 @@ function buildRichBlockDecorations(
           }
           scan++;
         }
+        if (blockEndLn === ln) {
+          hasUnclosedDelimiter = true;
+        }
       }
-      if (endLn > ln || /<\/details>\s*$/i.test(trimmed)) {
+      if (blockEndLn > ln || closedOnSameLine) {
         const blockFrom = line.from;
-        const blockTo = doc.line(endLn).to;
+        const blockTo = doc.line(blockEndLn).to;
+        if (blockEndLn > ln) opaqueRanges.push([blockFrom, blockTo]);
         if (!touches(blockFrom, blockTo)) {
           decos.push(
             Decoration.replace({
@@ -1419,7 +1461,7 @@ function buildRichBlockDecorations(
             }).range(blockFrom, blockTo),
           );
         }
-        ln = endLn + 1;
+        ln = blockEndLn + 1;
         continue;
       }
     }
@@ -1493,22 +1535,22 @@ function buildRichBlockDecorations(
     // 4. Rendered GFM Pipe Table (when cursor is outside the table)
     if (
       line.text.includes("|") &&
-      ln < doc.lines &&
+      ln < maxLn &&
       isMarkdownTableSeparator(doc.line(ln + 1).text)
     ) {
       const headers = splitMarkdownTableRow(line.text);
       const alignments = parseTableAlignments(doc.line(ln + 1).text, headers.length);
       const rows: string[][] = [];
-      let endLn = ln + 1;
-      while (endLn < doc.lines && doc.line(endLn + 1).text.trim().includes("|")) {
-        endLn++;
-        const rLine = doc.line(endLn);
+      let blockEndLn = ln + 1;
+      while (blockEndLn < maxLn && doc.line(blockEndLn + 1).text.trim().includes("|")) {
+        blockEndLn++;
+        const rLine = doc.line(blockEndLn);
         const cells = splitMarkdownTableRow(rLine.text);
         while (cells.length < headers.length) cells.push("");
         rows.push(cells.slice(0, headers.length));
       }
       const tableFrom = line.from;
-      const tableTo = doc.line(endLn).to;
+      const tableTo = doc.line(blockEndLn).to;
       if (!touches(tableFrom, tableTo)) {
         decos.push(
           Decoration.replace({
@@ -1524,14 +1566,28 @@ function buildRichBlockDecorations(
           }).range(tableFrom, tableTo),
         );
       }
-      ln = endLn + 1;
+      ln = blockEndLn + 1;
       continue;
     }
 
     ln++;
   }
 
-  return { decos: Decoration.set(decos, true), regions, hasToc };
+  return { decos, regions, opaqueRanges, hasToc, hasUnclosedDelimiter };
+}
+
+export function buildRichBlockDecorations(
+  state: EditorState,
+  opts: LivePreviewCallbacks,
+): RichBlocks {
+  const res = parseRichBlocksInLineRange(state, opts, 1, state.doc.lines);
+  return {
+    decos: Decoration.set(res.decos, true),
+    regions: res.regions,
+    opaqueRanges: res.opaqueRanges,
+    hasToc: res.hasToc,
+    hasUnclosedDelimiter: res.hasUnclosedDelimiter,
+  };
 }
 
 /**
@@ -1604,6 +1660,271 @@ export function canMapRichBlocksIncrementally(blocks: RichBlocks, tr: Transactio
   return !needsRescan;
 }
 
+const BLOCK_CONTINUATION_RE = /\||^\s*>|^\s*(?:```|%%|\$\$|<\/?(?:details|summary)\b)/i;
+const TOC_LINE_RE = /^(?:\[\[_TOC_\]\]|\[TOC\])$/i;
+
+interface DelimiterCounts {
+  fences: number;
+  comments: number;
+  mathLines: number;
+  detailsOpen: number;
+  detailsClose: number;
+  tocLines: number;
+}
+
+function countBoundaryDelimiters(doc: EditorState["doc"], startLn: number, endLn: number): DelimiterCounts {
+  const counts: DelimiterCounts = {
+    fences: 0,
+    comments: 0,
+    mathLines: 0,
+    detailsOpen: 0,
+    detailsClose: 0,
+    tocLines: 0,
+  };
+  const lo = Math.max(1, startLn);
+  const hi = Math.min(doc.lines, endLn);
+  for (let ln = lo; ln <= hi; ln++) {
+    const trimmed = doc.line(ln).text.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith("```")) counts.fences++;
+    else if (trimmed === "%%") counts.comments++;
+    if (trimmed.startsWith("$$") || trimmed.endsWith("$$")) counts.mathLines++;
+    if (/^<details(?:\s+open)?>/i.test(trimmed)) counts.detailsOpen++;
+    if (/<\/details>\s*$/i.test(trimmed)) counts.detailsClose++;
+    if (TOC_LINE_RE.test(trimmed)) counts.tocLines++;
+  }
+  return counts;
+}
+
+/**
+ * Incrementally re-parses only the contiguous block range around `tr.changes`
+ * (expanding outward to blank/block boundaries so multi-line tables, callouts,
+ * blockquotes, and `$$` math blocks remain exact), while preserving existing
+ * decorations outside `[dirtyFrom, dirtyTo]` via `tr.changes`.
+ *
+ * Returns `null` when a fence/comment/math/details delimiter count changed across
+ * the boundary (or an unclosed delimiter / TOC heading edit requires a full scan).
+ */
+export function updateRichBlocksInDirtyRange(
+  blocks: RichBlocks,
+  tr: Transaction,
+  opts: LivePreviewCallbacks,
+): RichBlocks | null {
+  if (blocks.hasUnclosedDelimiter || !blocks.opaqueRanges) return null;
+
+  const oldDoc = tr.startState.doc;
+  const newDoc = tr.state.doc;
+
+  let minFromA = Infinity;
+  let maxToA = -1;
+  let minFromB = Infinity;
+  let maxToB = -1;
+  let totalInsertedLines = 0;
+
+  tr.changes.iterChanges((fromA, toA, fromB, toB, inserted) => {
+    if (fromA < minFromA) minFromA = fromA;
+    if (toA > maxToA) maxToA = toA;
+    if (fromB < minFromB) minFromB = fromB;
+    if (toB > maxToB) maxToB = toB;
+    totalInsertedLines += inserted.lines;
+  });
+
+  if (minFromB === Infinity || totalInsertedLines > 80) return null;
+  const oldSpanStartLn = oldDoc.lineAt(minFromA).number;
+  const oldSpanEndLn = oldDoc.lineAt(maxToA).number;
+  if (oldSpanEndLn - oldSpanStartLn > 80) return null;
+
+  if (blocks.hasToc) {
+    const newSpanStartLn = newDoc.lineAt(minFromB).number;
+    const newSpanEndLn = newDoc.lineAt(maxToB).number;
+    for (let ln = oldSpanStartLn; ln <= oldSpanEndLn; ln++) {
+      const t = oldDoc.line(ln).text;
+      if (/^\s*#{1,6}\s/.test(t) || TOC_LINE_RE.test(t.trim())) return null;
+    }
+    for (let ln = newSpanStartLn; ln <= newSpanEndLn; ln++) {
+      const t = newDoc.line(ln).text;
+      if (/^\s*#{1,6}\s/.test(t) || TOC_LINE_RE.test(t.trim())) return null;
+    }
+  }
+
+  // Map existing regions and opaqueRanges into newDoc coordinates
+  const mappedRegions: [number, number][] = blocks.regions.map(([from, to]) => [
+    tr.changes.mapPos(from, -1),
+    tr.changes.mapPos(to, 1),
+  ]);
+  const mappedOpaque: [number, number][] = blocks.opaqueRanges.map(([from, to]) => [
+    tr.changes.mapPos(from, -1),
+    tr.changes.mapPos(to, 1),
+  ]);
+
+  let dirtyStartLn = newDoc.lineAt(minFromB).number;
+  let dirtyEndLn = newDoc.lineAt(maxToB).number;
+
+  // Include any existing region or opaque block that touched the edited span in oldDoc
+  const oldEditFrom = oldDoc.line(oldSpanStartLn).from;
+  const oldEditTo = oldDoc.line(oldSpanEndLn).to;
+  for (let i = 0; i < blocks.regions.length; i++) {
+    const [rFrom, rTo] = blocks.regions[i];
+    if (oldEditFrom <= rTo + 1 && oldEditTo >= rFrom - 1) {
+      const [mFrom, mTo] = mappedRegions[i];
+      dirtyStartLn = Math.min(dirtyStartLn, newDoc.lineAt(Math.max(0, Math.min(newDoc.length, mFrom))).number);
+      dirtyEndLn = Math.max(dirtyEndLn, newDoc.lineAt(Math.max(0, Math.min(newDoc.length, mTo))).number);
+    }
+  }
+  for (let i = 0; i < blocks.opaqueRanges.length; i++) {
+    const [oFrom, oTo] = blocks.opaqueRanges[i];
+    if (oldEditFrom <= oTo + 1 && oldEditTo >= oFrom - 1) {
+      const [mFrom, mTo] = mappedOpaque[i];
+      dirtyStartLn = Math.min(dirtyStartLn, newDoc.lineAt(Math.max(0, Math.min(newDoc.length, mFrom))).number);
+      dirtyEndLn = Math.max(dirtyEndLn, newDoc.lineAt(Math.max(0, Math.min(newDoc.length, mTo))).number);
+    }
+  }
+
+  // Expand outward to contiguous block boundaries and any overlapping mapped ranges
+  const MAX_DIRTY_LINES = 300;
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    // Include 1 non-blank neighbor above (e.g. table header above a newly typed separator)
+    if (dirtyStartLn > 1 && newDoc.line(dirtyStartLn - 1).text.trim().length > 0) {
+      const prevText = newDoc.line(dirtyStartLn - 1).text;
+      const curText = newDoc.line(dirtyStartLn).text;
+      if (BLOCK_CONTINUATION_RE.test(prevText) || BLOCK_CONTINUATION_RE.test(curText)) {
+        dirtyStartLn--;
+        expanded = true;
+      }
+    }
+    while (dirtyStartLn > 1 && BLOCK_CONTINUATION_RE.test(newDoc.line(dirtyStartLn - 1).text)) {
+      dirtyStartLn--;
+      expanded = true;
+      if (dirtyEndLn - dirtyStartLn > MAX_DIRTY_LINES) return null;
+    }
+
+    if (dirtyEndLn < newDoc.lines && newDoc.line(dirtyEndLn + 1).text.trim().length > 0) {
+      const nextText = newDoc.line(dirtyEndLn + 1).text;
+      const curText = newDoc.line(dirtyEndLn).text;
+      if (BLOCK_CONTINUATION_RE.test(nextText) || BLOCK_CONTINUATION_RE.test(curText)) {
+        dirtyEndLn++;
+        expanded = true;
+      }
+    }
+    while (dirtyEndLn < newDoc.lines && BLOCK_CONTINUATION_RE.test(newDoc.line(dirtyEndLn + 1).text)) {
+      dirtyEndLn++;
+      expanded = true;
+      if (dirtyEndLn - dirtyStartLn > MAX_DIRTY_LINES) return null;
+    }
+
+    const curFrom = newDoc.line(dirtyStartLn).from;
+    const curTo = newDoc.line(dirtyEndLn).to;
+    for (let i = 0; i < mappedRegions.length; i++) {
+      const [mFrom, mTo] = mappedRegions[i];
+      if (mFrom <= curTo + 1 && mTo >= curFrom - 1) {
+        const sLn = newDoc.lineAt(Math.max(0, Math.min(newDoc.length, mFrom))).number;
+        const eLn = newDoc.lineAt(Math.max(0, Math.min(newDoc.length, mTo))).number;
+        if (sLn < dirtyStartLn) {
+          dirtyStartLn = sLn;
+          expanded = true;
+        }
+        if (eLn > dirtyEndLn) {
+          dirtyEndLn = eLn;
+          expanded = true;
+        }
+      }
+    }
+    for (let i = 0; i < mappedOpaque.length; i++) {
+      const [mFrom, mTo] = mappedOpaque[i];
+      if (mFrom <= curTo + 1 && mTo >= curFrom - 1) {
+        const sLn = newDoc.lineAt(Math.max(0, Math.min(newDoc.length, mFrom))).number;
+        const eLn = newDoc.lineAt(Math.max(0, Math.min(newDoc.length, mTo))).number;
+        if (sLn < dirtyStartLn) {
+          dirtyStartLn = sLn;
+          expanded = true;
+        }
+        if (eLn > dirtyEndLn) {
+          dirtyEndLn = eLn;
+          expanded = true;
+        }
+      }
+    }
+    if (dirtyEndLn - dirtyStartLn > MAX_DIRTY_LINES) return null;
+  }
+
+  const dirtyFrom = newDoc.line(dirtyStartLn).from;
+  const dirtyTo = newDoc.line(dirtyEndLn).to;
+
+  // Verify fence / comment / math / details / TOC delimiter parity across the dirty boundary
+  const inv = tr.changes.invert(oldDoc);
+  const oldDirtyFrom = Math.max(0, Math.min(oldDoc.length, inv.mapPos(dirtyFrom, -1)));
+  const oldDirtyTo = Math.max(oldDirtyFrom, Math.min(oldDoc.length, inv.mapPos(dirtyTo, 1)));
+  const oldDirtyStartLn = oldDoc.lineAt(oldDirtyFrom).number;
+  const oldDirtyEndLn = oldDoc.lineAt(oldDirtyTo).number;
+
+  const oldCounts = countBoundaryDelimiters(oldDoc, oldDirtyStartLn, oldDirtyEndLn);
+  const newCounts = countBoundaryDelimiters(newDoc, dirtyStartLn, dirtyEndLn);
+  if (
+    oldCounts.fences !== newCounts.fences ||
+    oldCounts.comments !== newCounts.comments ||
+    oldCounts.mathLines !== newCounts.mathLines ||
+    oldCounts.detailsOpen !== newCounts.detailsOpen ||
+    oldCounts.detailsClose !== newCounts.detailsClose ||
+    oldCounts.tocLines !== newCounts.tocLines
+  ) {
+    return null;
+  }
+
+  // If selection flipped on any region strictly OUTSIDE [dirtyFrom, dirtyTo], fall back to full scan
+  const beforeSel = tr.startState.selection;
+  const afterSel = tr.state.selection;
+  for (let i = 0; i < blocks.regions.length; i++) {
+    const [mFrom, mTo] = mappedRegions[i];
+    if (mTo < dirtyFrom || mFrom > dirtyTo) {
+      const [oldFrom, oldTo] = blocks.regions[i];
+      if (selectionTouches(beforeSel, oldFrom, oldTo) !== selectionTouches(afterSel, mFrom, mTo)) {
+        return null;
+      }
+    }
+  }
+
+  // Re-parse ONLY [dirtyStartLn .. dirtyEndLn]
+  const parsed = parseRichBlocksInLineRange(tr.state, opts, dirtyStartLn, dirtyEndLn);
+  if (parsed.hasUnclosedDelimiter) return null;
+
+  // Splice decorations: keep existing mapped decos outside [dirtyFrom, dirtyTo] and insert parsed decos
+  const nextDecos = blocks.decos.map(tr.changes).update({
+    filter: (from, to) => to < dirtyFrom || from > dirtyTo,
+    add: parsed.decos,
+    sort: true,
+  });
+
+  const nextRegions: [number, number][] = [];
+  for (let i = 0; i < mappedRegions.length; i++) {
+    const [mFrom, mTo] = mappedRegions[i];
+    if (mTo < dirtyFrom || mFrom > dirtyTo) nextRegions.push([mFrom, mTo]);
+  }
+  for (let i = 0; i < parsed.regions.length; i++) {
+    nextRegions.push(parsed.regions[i]);
+  }
+  nextRegions.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  const nextOpaque: [number, number][] = [];
+  for (let i = 0; i < mappedOpaque.length; i++) {
+    const [mFrom, mTo] = mappedOpaque[i];
+    if (mTo < dirtyFrom || mFrom > dirtyTo) nextOpaque.push([mFrom, mTo]);
+  }
+  for (let i = 0; i < parsed.opaqueRanges.length; i++) {
+    nextOpaque.push(parsed.opaqueRanges[i]);
+  }
+  nextOpaque.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  return {
+    decos: nextDecos,
+    regions: nextRegions,
+    opaqueRanges: nextOpaque,
+    hasToc: blocks.hasToc || parsed.hasToc,
+    hasUnclosedDelimiter: false,
+  };
+}
+
 export function makeRichBlockExtension(opts: LivePreviewCallbacks) {
   const field = StateField.define<RichBlocks>({
     create(state) {
@@ -1622,10 +1943,14 @@ export function makeRichBlockExtension(opts: LivePreviewCallbacks) {
         return buildRichBlockDecorations(tr.state, opts);
       }
 
-      // Fast path: typing plain prose (including colons and Enter) outside rich blocks maps
+      // Fast path 1: typing plain prose (including colons and Enter) outside rich blocks maps
       // existing decorations & regions through `tr.changes` in O(R) without rescanning the document.
       if (canMapRichBlocksIncrementally(blocks, tr)) {
         const mappedRegions: [number, number][] = blocks.regions.map(([from, to]) => [
+          tr.changes.mapPos(from, 1),
+          tr.changes.mapPos(to, -1),
+        ]);
+        const mappedOpaque: [number, number][] | undefined = blocks.opaqueRanges?.map(([from, to]) => [
           tr.changes.mapPos(from, 1),
           tr.changes.mapPos(to, -1),
         ]);
@@ -1644,10 +1969,17 @@ export function makeRichBlockExtension(opts: LivePreviewCallbacks) {
           return {
             decos: blocks.decos.map(tr.changes),
             regions: mappedRegions,
+            opaqueRanges: mappedOpaque,
             hasToc: blocks.hasToc,
+            hasUnclosedDelimiter: blocks.hasUnclosedDelimiter,
           };
         }
       }
+
+      // Fast path 2: incremental dirty-range re-parse around `tr.changes` (tables, callouts,
+      // blockquotes, existing math blocks) without rescanning the rest of the document.
+      const partial = updateRichBlocksInDirtyRange(blocks, tr, opts);
+      if (partial) return partial;
 
       return buildRichBlockDecorations(tr.state, opts);
     },

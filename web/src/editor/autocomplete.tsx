@@ -3,11 +3,7 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import { Portal } from "@solidjs/web";
 import {
   getNodeTitleMap,
-  getUnresolvedWikilinkTargets,
-  isTemplateNode,
   isTextTemplate,
-  isTrashedNode,
-  parseNodeAliases,
   type BlockPlace,
   type PageTemplate,
 } from "../api";
@@ -20,7 +16,7 @@ import {
   resolveTemplateForSlashInsert,
   type OpenInsertTemplateDetail,
 } from "./templateInsert";
-import { BASE_SLASH_COMMANDS, type SlashCommandItem } from "./slashCommands";
+import { BASE_SLASH_COMMANDS, rankSlashCommands, type SlashCommandItem } from "./slashCommands";
 import { setPendingTableFocus } from "./tableWidget";
 import {
   buildInlineTokenSuggestions,
@@ -31,8 +27,10 @@ import {
 } from "./inlineSuggest";
 import type { InlineAiMode } from "./AiPromptPopover";
 import type { MarkdownEditorProps } from "./types";
-import { pageIcon } from "../pageView";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
+import { computeWikiMatches, type WikiMatchItem } from "./wikiMatch";
+
+export { computeWikiMatches, type WikiMatchItem };
 
 /**
  * Caret-anchored popups that follow typing: the `[[wikilink]]` suggestions,
@@ -100,6 +98,31 @@ export function createEditorAutocomplete(
     return setSlashIdxRaw(v);
   }) as typeof setSlashIdxRaw;
   let slashMenuEl: HTMLDivElement | undefined;
+  let wikiMenuEl: HTMLDivElement | undefined;
+  let tokenMenuEl: HTMLDivElement | undefined;
+  let dismissedTrigger: {
+    kind: "wiki" | "slash" | "token";
+    startIdx: number;
+    tokenKind?: InlineTokenKind;
+  } | null = null;
+
+  function dismissWiki() {
+    const cur = wikiSuggest();
+    if (cur) dismissedTrigger = { kind: "wiki", startIdx: cur.startIdx };
+    setWikiSuggest(null);
+  }
+
+  function dismissSlash() {
+    const cur = slashSuggest();
+    if (cur) dismissedTrigger = { kind: "slash", startIdx: cur.startIdx };
+    setSlashSuggest(null);
+  }
+
+  function dismissToken() {
+    const cur = tokenSuggest();
+    if (cur) dismissedTrigger = { kind: "token", startIdx: cur.startIdx, tokenKind: cur.kind };
+    setTokenSuggest(null);
+  }
 
   // Floating inline token autocomplete (`#tag`, `@date`/`@mention`, `!priority`)
   const [tokenSuggest, setTokenSuggest] = createSignal<{
@@ -181,21 +204,33 @@ export function createEditorAutocomplete(
     return { left, top, maxHeight };
   }
 
-  function scrollSlashActiveIntoView() {
+  function scrollMenuActiveIntoView(container: HTMLElement | null | undefined, selector: string) {
     queueMicrotask(() => {
-      const list = slashMenuEl?.querySelector(".slash-menu-list");
-      const active = slashMenuEl?.querySelector(".slash-item.active");
-      if (!(list instanceof HTMLElement) || !(active instanceof HTMLElement)) return;
+      if (!container) return;
+      const active = container.querySelector(selector);
+      if (!(active instanceof HTMLElement)) return;
       // Scroll ONLY the menu list itself (never call Element.scrollIntoView, which can
       // scroll ancestor .node-page-scroll / window behind the popup!).
-      const itemTop = active.offsetTop;
-      const itemBottom = itemTop + active.offsetHeight;
-      if (itemTop < list.scrollTop) {
-        list.scrollTop = itemTop;
-      } else if (itemBottom > list.scrollTop + list.clientHeight) {
-        list.scrollTop = itemBottom - list.clientHeight;
+      const cRect = container.getBoundingClientRect();
+      const aRect = active.getBoundingClientRect();
+      if (aRect.top < cRect.top) {
+        container.scrollTop -= cRect.top - aRect.top + 4;
+      } else if (aRect.bottom > cRect.bottom) {
+        container.scrollTop += aRect.bottom - cRect.bottom + 4;
       }
     });
+  }
+
+  function scrollSlashActiveIntoView() {
+    scrollMenuActiveIntoView(slashMenuEl?.querySelector<HTMLElement>(".slash-menu-list"), ".slash-item.active");
+  }
+
+  function scrollWikiActiveIntoView() {
+    scrollMenuActiveIntoView(wikiMenuEl, ".popover-item.active");
+  }
+
+  function scrollTokenActiveIntoView() {
+    scrollMenuActiveIntoView(tokenMenuEl, ".popover-item.active");
   }
 
   const wikiMatches = createMemo(
@@ -263,75 +298,22 @@ export function createEditorAutocomplete(
           }));
       }
 
-      const q = rawQuery.toLowerCase();
-      const out: Array<{
-        title: string;
-        insertValue?: string;
-        icon: string;
-        meta: string;
-        unresolved?: boolean;
-        rank: number;
-      }> = [];
-      const seen = new Set<string>();
-
-      for (const n of props.allNodes) {
-        if (isTemplateNode(n) || isTrashedNode(n)) continue;
-        const title = (n.title || "").trim();
-        if (!title) continue;
-        const low = title.toLowerCase();
-        if (!q || low.includes(q)) {
-          if (!seen.has(low)) {
-            seen.add(low);
-            out.push({
-              title,
-              insertValue: title,
-              icon: pageIcon(n),
-              meta: n.models[0] ?? n.kind,
-              rank: q && low.startsWith(q) ? 0 : 2,
-            });
-          }
-        }
-        // Match page aliases (shows `Alias → Canonical` and inserts `[[Canonical|Alias]]`)
-        if (q) {
-          for (const alias of parseNodeAliases(n)) {
-            const alLow = alias.toLowerCase();
-            if (!alLow.includes(q) || alLow === low) continue;
-            const key = `${low}::${alLow}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            out.push({
-              title: `${alias} → ${title}`,
-              insertValue: `${title}|${alias}`,
-              icon: "↪",
-              meta: `Alias · ${n.models[0] ?? n.kind}`,
-              rank: alLow.startsWith(q) ? 1 : 2.5,
-            });
-          }
-        }
-      }
-
-      for (const u of getUnresolvedWikilinkTargets(props.allNodes)) {
-        const low = u.title.toLowerCase();
-        if (q && !low.includes(q)) continue;
-        if (seen.has(low)) continue;
-        seen.add(low);
-        const refWord = u.count === 1 ? "ref" : "refs";
-        out.push({
-          title: u.title,
-          insertValue: u.title,
-          icon: "◌",
-          meta: `Uncreated · ${u.count} ${refWord}`,
-          unresolved: true,
-          rank: q && low.startsWith(q) ? 1 : 3,
-        });
-      }
-
-      out.sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title, undefined, { sensitivity: "base" }));
-      return out.slice(0, 10);
+      return computeWikiMatches(props.allNodes, rawQuery, 10);
     },
   );
 
-  const slashMatches = (): SlashCommandItem[] => {
+  const wikiCanCreate = createMemo(() => {
+    const ws = wikiSuggest();
+    if (!ws) return false;
+    const qText = ws.query.trim();
+    if (!qText) return false;
+    const low = qText.toLowerCase();
+    return !wikiMatches().some((n) => n.title.toLowerCase() === low);
+  });
+
+  const wikiTotalCount = () => wikiMatches().length + (wikiCanCreate() ? 1 : 0);
+
+  const slashMatches = createMemo((): SlashCommandItem[] => {
     const s = slashSuggest();
     if (!s) return [];
     const q = s.query.trim().toLowerCase();
@@ -603,16 +585,45 @@ export function createEditorAutocomplete(
         : []),
     ];
     const tplItems: SlashCommandItem[] = props.onInsertTemplate
-      ? (props.pageTemplates ?? []).filter(isTextTemplate).map((t) => ({
-          id: `tpl_${t.id}`,
-          category: "Templates",
-          label: t.name,
-          hint: "Template",
-          icon: t.icon || "⊞",
-          keywords: `template ${t.name.toLowerCase()}`,
-          insert: () => ({ text: "" }),
-          action: () => insertTemplateHere(t),
-        }))
+      ? [
+          {
+            id: "tpl_browse",
+            category: "Templates" as const,
+            label: "Insert template…",
+            hint: "Browse & merge fields",
+            icon: "⊞",
+            keywords: "template insert boilerplate snippet merge properties",
+            insert: () => ({ text: "" }),
+            action: () => {
+              const cur = slashSuggest();
+              const cmView = getView();
+              setSlashSuggest(null);
+              if (cur && cmView) {
+                cmView.dispatch({
+                  changes: { from: cur.startIdx, to: cur.cursorIdx, insert: "" },
+                  selection: { anchor: cur.startIdx },
+                });
+              }
+              if (typeof window !== "undefined") {
+                window.dispatchEvent(
+                  new CustomEvent<OpenInsertTemplateDetail>(OPEN_INSERT_TEMPLATE_EVENT, {
+                    detail: { targetNode: props.currentNode, handled: false },
+                  }),
+                );
+              }
+            },
+          },
+          ...(props.pageTemplates ?? []).filter(isTextTemplate).map((t) => ({
+            id: `tpl_${t.id}`,
+            category: "Templates" as const,
+            label: t.name,
+            hint: "Template",
+            icon: t.icon || "⊞",
+            keywords: `template ${t.name.toLowerCase()}`,
+            insert: () => ({ text: "" }),
+            action: () => insertTemplateHere(t),
+          })),
+        ]
       : [];
     const aiAction = (mode: InlineAiMode) => () => {
       const cur = slashSuggest();
@@ -680,15 +691,9 @@ export function createEditorAutocomplete(
           },
         ]
       : [];
-    const all = [...aiItems, ...BASE_SLASH_COMMANDS, ...embedItems, ...mediaItems, ...tplItems];
-    if (!q) return all;
-    return all.filter(
-      (c) =>
-        c.label.toLowerCase().includes(q) ||
-        c.keywords.includes(q) ||
-        c.category.toLowerCase().includes(q),
-    );
-  };
+    const all = [...BASE_SLASH_COMMANDS, ...embedItems, ...mediaItems, ...tplItems, ...aiItems];
+    return rankSlashCommands(all, q);
+  });
 
   /**
    * Puts a template where `/` was typed. A template page goes in on the
@@ -749,6 +754,7 @@ export function createEditorAutocomplete(
   function detectAutocompleteInView(view: EditorView) {
     const { main } = view.state.selection;
     if (!main.empty) {
+      dismissedTrigger = null;
       setWikiSuggest(null);
       setSlashSuggest(null);
       setTokenSuggest(null);
@@ -781,6 +787,13 @@ export function createEditorAutocomplete(
       const between = before.slice(open + 2);
       if (!between.includes("]]")) {
         const startIdx = line.from + open;
+        if (dismissedTrigger?.kind === "wiki" && dismissedTrigger.startIdx === startIdx) {
+          setWikiSuggest(null);
+          setSlashSuggest(null);
+          setTokenSuggest(null);
+          return;
+        }
+        if (dismissedTrigger?.kind === "wiki") dismissedTrigger = null;
         const prev = wikiSuggest();
         setSlashSuggest(null);
         setTokenSuggest(null);
@@ -817,6 +830,7 @@ export function createEditorAutocomplete(
         return;
       }
     }
+    if (dismissedTrigger?.kind === "wiki") dismissedTrigger = null;
     setWikiSuggest(null);
 
     // 2. Check `/` slash command (at start of line or after whitespace, single token query)
@@ -824,6 +838,12 @@ export function createEditorAutocomplete(
     if (slashMatch) {
       const slashPosInLine = before.length - slashMatch[2].length - 1;
       const anchorPos = line.from + slashPosInLine;
+      if (dismissedTrigger?.kind === "slash" && dismissedTrigger.startIdx === anchorPos) {
+        setSlashSuggest(null);
+        setTokenSuggest(null);
+        return;
+      }
+      if (dismissedTrigger?.kind === "slash") dismissedTrigger = null;
       const prev = slashSuggest();
       setTokenSuggest(null);
       if (prev && prev.startIdx === anchorPos && prev.hasCoords) {
@@ -858,11 +878,21 @@ export function createEditorAutocomplete(
       setSlashIdx(0);
       return;
     }
+    if (dismissedTrigger?.kind === "slash") dismissedTrigger = null;
     setSlashSuggest(null);
 
     // 3. Check `#tag`, `@date`/`@page`, `!priority` inline token triggers
     const tok = detectInlineTokenTrigger(before, line.from, pos);
     if (tok) {
+      if (
+        dismissedTrigger?.kind === "token" &&
+        dismissedTrigger.startIdx === tok.startIdx &&
+        dismissedTrigger.tokenKind === tok.kind
+      ) {
+        setTokenSuggest(null);
+        return;
+      }
+      if (dismissedTrigger?.kind === "token") dismissedTrigger = null;
       const prev = tokenSuggest();
       if (prev && prev.kind === tok.kind && prev.startIdx === tok.startIdx && prev.hasCoords) {
         setTokenSuggest({ ...prev, cursorIdx: tok.cursorIdx, query: tok.query });
@@ -891,6 +921,7 @@ export function createEditorAutocomplete(
       setTokenIdx(0);
       return;
     }
+    if (dismissedTrigger?.kind === "token") dismissedTrigger = null;
     setTokenSuggest(null);
   }
 
@@ -944,6 +975,7 @@ export function createEditorAutocomplete(
     const closing = after === "]]" ? "" : "]]";
     const inserted = `[[${title}${closing}`;
     const nextCaret = s.startIdx + inserted.length + (closing ? 0 : 2);
+    dismissedTrigger = null;
     setWikiSuggest(null);
     cmView.dispatch({
       changes: { from: s.startIdx, to: s.cursorIdx, insert: inserted },
@@ -961,6 +993,7 @@ export function createEditorAutocomplete(
     const s = tokenSuggest();
     if (!s || !cmView) return;
     const nextCaret = s.startIdx + item.insertText.length;
+    dismissedTrigger = null;
     setTokenSuggest(null);
     cmView.dispatch({
       changes: { from: s.startIdx, to: s.cursorIdx, insert: item.insertText },
@@ -990,7 +1023,20 @@ export function createEditorAutocomplete(
     setSlashMenuEl: (el: HTMLDivElement) => {
       slashMenuEl = el;
     },
+    setWikiMenuEl: (el: HTMLDivElement) => {
+      wikiMenuEl = el;
+    },
+    setTokenMenuEl: (el: HTMLDivElement) => {
+      tokenMenuEl = el;
+    },
+    dismissWiki,
+    dismissSlash,
+    dismissToken,
+    wikiCanCreate,
+    wikiTotalCount,
     scrollSlashActiveIntoView,
+    scrollWikiActiveIntoView,
+    scrollTokenActiveIntoView,
     wikiMatches,
     slashMatches,
     tokenMatches,
@@ -1005,8 +1051,16 @@ export function createEditorAutocomplete(
 export type EditorAutocomplete = ReturnType<typeof createEditorAutocomplete>;
 
 export function WikilinkSuggestMenu(props: { ac: EditorAutocomplete }) {
-  const { wikiSuggest, wikiIdx, onWikiHoverMove, wikiMatches, insertWikilink, insertWikilinkTitle } =
-    props.ac;
+  const {
+    wikiSuggest,
+    wikiIdx,
+    onWikiHoverMove,
+    wikiMatches,
+    wikiCanCreate,
+    insertWikilink,
+    insertWikilinkTitle,
+    setWikiMenuEl,
+  } = props.ac;
   return (
     <Show
       when={
@@ -1016,11 +1070,12 @@ export function WikilinkSuggestMenu(props: { ac: EditorAutocomplete }) {
     >
       {(() => {
         const qText = () => wikiSuggest()!.query.trim();
-        const hasExact = () =>
-          wikiMatches().some((n) => n.title.toLowerCase() === qText().toLowerCase());
         return (
           <Portal>
             <div
+              ref={(el) => {
+                setWikiMenuEl(el);
+              }}
               class="wikilink-suggest floating"
               style={{
                 position: "fixed",
@@ -1052,10 +1107,15 @@ export function WikilinkSuggestMenu(props: { ac: EditorAutocomplete }) {
                   </button>
                 )}
               </For>
-              <Show when={qText().length > 0 && !hasExact()}>
+              <Show when={wikiCanCreate()}>
                 <button
                   type="button"
-                  class="popover-item add-view-btn"
+                  class={
+                    wikiIdx() === wikiMatches().length
+                      ? "popover-item add-view-btn active"
+                      : "popover-item add-view-btn"
+                  }
+                  onMouseMove={(e) => onWikiHoverMove(e, wikiMatches().length)}
                   onMouseDown={(e) => {
                     e.preventDefault();
                     insertWikilinkTitle(qText());
@@ -1077,7 +1137,7 @@ export function WikilinkSuggestMenu(props: { ac: EditorAutocomplete }) {
 export function SlashMenu(props: { ac: EditorAutocomplete }) {
   const {
     slashSuggest,
-    setSlashSuggest,
+    dismissSlash,
     slashIdx,
     onSlashHoverMove,
     slashMatches,
@@ -1122,7 +1182,7 @@ export function SlashMenu(props: { ac: EditorAutocomplete }) {
                   onPointerDown={(e) => e.preventDefault()}
                   onMouseDown={(e) => {
                     e.preventDefault();
-                    setSlashSuggest(null);
+                    dismissSlash();
                   }}
                 >
                   ×
@@ -1165,7 +1225,14 @@ export function SlashMenu(props: { ac: EditorAutocomplete }) {
 }
 
 export function TokenSuggestMenu(props: { ac: EditorAutocomplete }) {
-  const { tokenSuggest, tokenIdx, onTokenHoverMove, tokenMatches, insertTokenSuggestion } = props.ac;
+  const {
+    tokenSuggest,
+    tokenIdx,
+    onTokenHoverMove,
+    tokenMatches,
+    insertTokenSuggestion,
+    setTokenMenuEl,
+  } = props.ac;
   const heading = () => {
     const k = tokenSuggest()?.kind;
     if (k === "tag") return "Tags · ↵";
@@ -1176,6 +1243,9 @@ export function TokenSuggestMenu(props: { ac: EditorAutocomplete }) {
     <Show when={tokenSuggest() && tokenMatches().length > 0}>
       <Portal>
         <div
+          ref={(el) => {
+            setTokenMenuEl(el);
+          }}
           class="wikilink-suggest floating token-suggest"
           style={{
             position: "fixed",

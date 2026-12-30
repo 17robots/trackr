@@ -67,6 +67,30 @@ interface AttachmentCacheEntry {
 }
 
 const attachmentCache = new Map<number, AttachmentCacheEntry>();
+let knownAttachmentNodeIds: Set<number> | null = null;
+
+/** Seeds the known set of node IDs that have ≥1 attachment (from `/bootstrap`). */
+export function setKnownAttachmentNodeIds(ids: readonly number[] | null | undefined): void {
+  if (!Array.isArray(ids)) {
+    knownAttachmentNodeIds = null;
+    return;
+  }
+  knownAttachmentNodeIds = new Set(ids.filter((id) => Number.isFinite(id) && id > 0));
+}
+
+/** Marks a node as potentially having attachments (e.g. after an upload or external event). */
+export function markNodeHasAttachments(nodeId: number): void {
+  if (!knownAttachmentNodeIds) return;
+  const id = resolveNodeId(nodeId);
+  if (id > 0) knownAttachmentNodeIds.add(id);
+}
+
+/** True when bootstrap confirmed this vault's attachment index and `nodeId` has 0 attachments. */
+export function isNodeKnownAttachmentFree(nodeId: number): boolean {
+  if (!knownAttachmentNodeIds) return false;
+  const id = resolveNodeId(nodeId);
+  return id > 0 && !knownAttachmentNodeIds.has(id);
+}
 
 export function getCachedAttachments(nodeId: number): Attachment[] | undefined {
   return attachmentCache.get(resolveNodeId(nodeId))?.items;
@@ -101,11 +125,18 @@ export function setCachedAttachments(
 }
 
 export function invalidateAttachmentCache(nodeId?: number): void {
-  if (nodeId === undefined) attachmentCache.clear();
-  else attachmentCache.delete(resolveNodeId(nodeId));
+  if (nodeId === undefined) {
+    attachmentCache.clear();
+    knownAttachmentNodeIds = null;
+  } else {
+    const id = resolveNodeId(nodeId);
+    attachmentCache.delete(id);
+    if (knownAttachmentNodeIds && id > 0) knownAttachmentNodeIds.add(id);
+  }
 }
 
 export function resetViewStateMemoryForTests(): void {
   viewStates.clear();
   attachmentCache.clear();
+  knownAttachmentNodeIds = null;
 }

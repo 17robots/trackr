@@ -124,21 +124,64 @@ export function computeNodeFieldDiffs(
   return diffs;
 }
 
+interface ConflictNodesIndex {
+  copiesByBase: Map<string, TrackrNode[]>;
+  byTitle: Map<string, TrackrNode[]>;
+  hasCopies: boolean;
+}
+
+const conflictIndexCache = new WeakMap<TrackrNode[], ConflictNodesIndex>();
+
+function getConflictIndex(allNodes: TrackrNode[]): ConflictNodesIndex {
+  let cached = conflictIndexCache.get(allNodes);
+  if (cached) return cached;
+  const copiesByBase = new Map<string, TrackrNode[]>();
+  const byTitle = new Map<string, TrackrNode[]>();
+  for (let i = 0; i < allNodes.length; i++) {
+    const n = allNodes[i];
+    if (isTrashedNode(n)) continue;
+    const raw = n.title;
+    if (raw.includes("(conflicted copy")) {
+      const parsed = parseConflictCopyTitle(raw);
+      if (parsed) {
+        const key = parsed.baseTitle.toLowerCase();
+        let list = copiesByBase.get(key);
+        if (!list) {
+          list = [];
+          copiesByBase.set(key, list);
+        }
+        list.push(n);
+      }
+    }
+    const low = raw.trim().toLowerCase();
+    if (low) {
+      let list = byTitle.get(low);
+      if (!list) {
+        list = [];
+        byTitle.set(low, list);
+      }
+      list.push(n);
+    }
+  }
+  cached = { copiesByBase, byTitle, hasCopies: copiesByBase.size > 0 };
+  conflictIndexCache.set(allNodes, cached);
+  return cached;
+}
+
 /**
  * Finds sync conflict counterparts for `node`:
  * - If `node` itself is a "(conflicted copy from X)" page, locates its original page.
  * - If `node` is an original page, locates any active conflicted copy pages matching its title.
  */
 export function findConflictsForNode(node: TrackrNode, allNodes: TrackrNode[]): ConflictInfo | null {
-  const active = allNodes.filter((n) => !isTrashedNode(n));
-  const parsed = parseConflictCopyTitle(node.title);
+  const idx = getConflictIndex(allNodes);
+  const parsed = node.title.includes("(conflicted copy") ? parseConflictCopyTitle(node.title) : null;
   if (parsed) {
     const lowBase = parsed.baseTitle.toLowerCase();
+    const candidates = idx.byTitle.get(lowBase) ?? [];
     const original =
-      active.find(
-        (n) => n.id !== node.id && n.parent_id === node.parent_id && n.title.trim().toLowerCase() === lowBase,
-      ) ??
-      active.find((n) => n.id !== node.id && n.title.trim().toLowerCase() === lowBase) ??
+      candidates.find((n) => n.id !== node.id && n.parent_id === node.parent_id) ??
+      candidates.find((n) => n.id !== node.id) ??
       null;
     return {
       role: "copy",
@@ -149,13 +192,12 @@ export function findConflictsForNode(node: TrackrNode, allNodes: TrackrNode[]): 
     };
   }
 
+  if (!idx.hasCopies) return null;
   const lowTitle = node.title.trim().toLowerCase();
   if (!lowTitle) return null;
-  const copies = active.filter((n) => {
-    if (n.id === node.id) return false;
-    const p = parseConflictCopyTitle(n.title);
-    return p !== null && p.baseTitle.toLowerCase() === lowTitle;
-  });
+  const rawCopies = idx.copiesByBase.get(lowTitle);
+  if (!rawCopies || rawCopies.length === 0) return null;
+  const copies = rawCopies.filter((n) => n.id !== node.id);
   if (copies.length === 0) return null;
   const first = copies[0];
   const firstParsed = parseConflictCopyTitle(first.title)!;
@@ -548,4 +590,259 @@ export function mergeConflictBodies(
   const left = normOrig.trimEnd();
   const right = normCopy.trim();
   return `${left}\n\n---\n\n> Merged from conflicted copy (${sourceLabel})\n\n${right}\n`;
+}
+
+export type HunkChoice = "original" | "copy" | "both" | "markers";
+export type FieldChoice = "original" | "copy";
+
+export interface ConflictHunk {
+  id: number;
+  kind: "same" | "conflict";
+  lines: string[];
+  originalLines: string[];
+  copyLines: string[];
+  leftStartLine?: number;
+  rightStartLine?: number;
+}
+
+/**
+ * Splits two (or three, when `baseBody` is available) document bodies into
+ * ordered unchanged (`same`) and conflicting (`conflict`) hunks for interactive
+ * per-hunk conflict resolution.
+ */
+export function computeConflictHunks(
+  originalBody: string,
+  copyBody: string,
+  baseBody?: string,
+): ConflictHunk[] {
+  const normOrig = (originalBody || "").replace(/\r\n/g, "\n");
+  const normCopy = (copyBody || "").replace(/\r\n/g, "\n");
+
+  if (normOrig === normCopy) {
+    if (normOrig === "") return [];
+    return [
+      {
+        id: 0,
+        kind: "same",
+        lines: normOrig.split("\n"),
+        originalLines: [],
+        copyLines: [],
+        leftStartLine: 1,
+        rightStartLine: 1,
+      },
+    ];
+  }
+
+  const rawHunks: Array<Omit<ConflictHunk, "id">> = [];
+  const pushSame = (lines: string[], leftStartLine?: number, rightStartLine?: number) => {
+    if (lines.length === 0) return;
+    const prev = rawHunks[rawHunks.length - 1];
+    if (prev && prev.kind === "same") {
+      prev.lines.push(...lines);
+      return;
+    }
+    rawHunks.push({
+      kind: "same",
+      lines: [...lines],
+      originalLines: [],
+      copyLines: [],
+      leftStartLine,
+      rightStartLine,
+    });
+  };
+
+  if (baseBody !== undefined) {
+    const normBase = (baseBody || "").replace(/\r\n/g, "\n");
+    if (normOrig === normBase) {
+      return [
+        {
+          id: 0,
+          kind: "same",
+          lines: splitLinesForMerge(normCopy),
+          originalLines: [],
+          copyLines: [],
+          leftStartLine: 1,
+          rightStartLine: 1,
+        },
+      ];
+    }
+    if (normCopy === normBase) {
+      return [
+        {
+          id: 0,
+          kind: "same",
+          lines: splitLinesForMerge(normOrig),
+          originalLines: [],
+          copyLines: [],
+          leftStartLine: 1,
+          rightStartLine: 1,
+        },
+      ];
+    }
+
+    const B = splitLinesForMerge(normBase);
+    const O = splitLinesForMerge(normOrig);
+    const T = splitLinesForMerge(normCopy);
+    const bToO = alignLinesLcs(B, O);
+    const bToT = alignLinesLcs(B, T);
+
+    let bi = 0;
+    let oi = 0;
+    let ti = 0;
+    while (bi < B.length || oi < O.length || ti < T.length) {
+      if (bi < B.length && bToO[bi] === oi && bToT[bi] === ti) {
+        pushSame([B[bi]], oi + 1, ti + 1);
+        bi++;
+        oi++;
+        ti++;
+        continue;
+      }
+
+      let syncBi = B.length;
+      let syncOi = O.length;
+      let syncTi = T.length;
+      for (let k = bi; k < B.length; k++) {
+        if (bToO[k] >= oi && bToT[k] >= ti) {
+          syncBi = k;
+          syncOi = bToO[k];
+          syncTi = bToT[k];
+          break;
+        }
+      }
+
+      const baseChunk = B.slice(bi, syncBi);
+      const oursChunk = O.slice(oi, syncOi);
+      const theirsChunk = T.slice(ti, syncTi);
+
+      if (linesEqual(oursChunk, theirsChunk)) {
+        pushSame(oursChunk, oi + 1, ti + 1);
+      } else if (linesEqual(oursChunk, baseChunk)) {
+        pushSame(theirsChunk, oi + 1, ti + 1);
+      } else if (linesEqual(theirsChunk, baseChunk)) {
+        pushSame(oursChunk, oi + 1, ti + 1);
+      } else {
+        rawHunks.push({
+          kind: "conflict",
+          lines: [],
+          originalLines: oursChunk,
+          copyLines: theirsChunk,
+          leftStartLine: oi + 1,
+          rightStartLine: ti + 1,
+        });
+      }
+
+      bi = syncBi;
+      oi = syncOi;
+      ti = syncTi;
+    }
+  } else {
+    const diff = computeLineDiff(normOrig, normCopy);
+    const lines = diff.lines;
+    let i = 0;
+    while (i < lines.length) {
+      if (lines[i].kind === "same") {
+        pushSame([lines[i].text], lines[i].leftNum, lines[i].rightNum);
+        i++;
+        continue;
+      }
+      const origLines: string[] = [];
+      const copyLines: string[] = [];
+      let leftStart: number | undefined;
+      let rightStart: number | undefined;
+      while (i < lines.length && lines[i].kind !== "same") {
+        const cur = lines[i];
+        if (cur.kind === "del") {
+          if (leftStart === undefined) leftStart = cur.leftNum;
+          origLines.push(cur.text);
+        } else {
+          if (rightStart === undefined) rightStart = cur.rightNum;
+          copyLines.push(cur.text);
+        }
+        i++;
+      }
+      rawHunks.push({
+        kind: "conflict",
+        lines: [],
+        originalLines: origLines,
+        copyLines,
+        leftStartLine: leftStart,
+        rightStartLine: rightStart,
+      });
+    }
+  }
+
+  return rawHunks.map((h, idx) => ({ ...h, id: idx }));
+}
+
+/** Smart non-destructive default resolution for a single conflict hunk. */
+export function defaultHunkChoice(hunk: ConflictHunk): HunkChoice {
+  if (hunk.originalLines.length === 0 && hunk.copyLines.length > 0) return "copy";
+  if (hunk.copyLines.length === 0 && hunk.originalLines.length > 0) return "original";
+  return "both";
+}
+
+/**
+ * Produces clean resolved Markdown by applying per-hunk selections.
+ * Only inserts `<<<<<<< / ======= / >>>>>>>` markers if `"markers"` is explicitly chosen.
+ */
+export function resolveConflictHunks(
+  hunks: readonly ConflictHunk[],
+  choices: Readonly<Record<number, HunkChoice>>,
+  opts?: { originalLabel?: string; copyLabel?: string },
+): string {
+  const out: string[] = [];
+  const origLabel = opts?.originalLabel ?? "Server";
+  const copyLabel = opts?.copyLabel ?? "Local";
+
+  for (const h of hunks) {
+    if (h.kind === "same") {
+      out.push(...h.lines);
+      continue;
+    }
+    const choice = choices[h.id] ?? defaultHunkChoice(h);
+    if (choice === "original") {
+      out.push(...h.originalLines);
+    } else if (choice === "copy") {
+      out.push(...h.copyLines);
+    } else if (choice === "both") {
+      out.push(...h.originalLines, ...h.copyLines);
+    } else {
+      out.push(`<<<<<<< ${origLabel}`);
+      out.push(...h.originalLines);
+      out.push("=======");
+      out.push(...h.copyLines);
+      out.push(`>>>>>>> ${copyLabel}`);
+    }
+  }
+
+  return out.join("\n");
+}
+
+/**
+ * Computes resolved title and property patch from per-field `"original" | "copy"` choices.
+ */
+export function resolveConflictFields(
+  original: TrackrNode | null,
+  copy: TrackrNode,
+  diffs: readonly ConflictFieldDiff[],
+  fieldChoices: Readonly<Record<string, FieldChoice>>,
+): { title?: string; propsPatch: Record<string, unknown> } {
+  const propsPatch: Record<string, unknown> = {};
+  let title: string | undefined;
+  if (!original) return { propsPatch };
+
+  const parsedCopy = parseConflictCopyTitle(copy.title ?? "");
+  const cleanCopyTitle = (parsedCopy ? parsedCopy.baseTitle : copy.title ?? "").trim();
+
+  for (const fd of diffs) {
+    const choice = fieldChoices[fd.key] ?? "original";
+    if (choice !== "copy") continue;
+    if (fd.field === "title") {
+      title = cleanCopyTitle;
+    } else {
+      propsPatch[fd.key] = copy.props?.[fd.key] ?? "";
+    }
+  }
+
+  return { title, propsPatch };
 }

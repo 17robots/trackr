@@ -4,7 +4,7 @@ import { IconChevronsUpDown, IconX } from "../Icons";
 import { isCollectionPage, pageIcon } from "../pageView";
 import type { CaptureCollectionTarget } from "../paletteHelpers";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
-import { backdropCloser, useDialogA11y } from "./backdropCloser";
+import { backdropCloser, scrollActiveItemIntoView, useDialogA11y } from "./backdropCloser";
 
 export type NewItemLocation =
   | { kind: "root" }
@@ -81,6 +81,7 @@ export function NewItemModal(props: {
   let dialogRef: HTMLFormElement | undefined;
   let nameInputRef: HTMLInputElement | undefined;
   let locSearchRef: HTMLInputElement | undefined;
+  let locListRef: HTMLDivElement | undefined;
   useDialogA11y(() => dialogRef);
 
   onSettled(() => {
@@ -248,11 +249,17 @@ export function NewItemModal(props: {
     if (e.key === "ArrowDown") {
       e.preventDefault();
       hoverGuard.lock();
-      if (list.length > 0) setLocActiveIdx((locActiveIdx() + 1) % list.length);
+      if (list.length > 0) {
+        setLocActiveIdx((locActiveIdx() + 1) % list.length);
+        queueMicrotask(() => scrollActiveItemIntoView(locListRef, ".new-item-loc-item.active"));
+      }
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
       hoverGuard.lock();
-      if (list.length > 0) setLocActiveIdx((locActiveIdx() - 1 + list.length) % list.length);
+      if (list.length > 0) {
+        setLocActiveIdx((locActiveIdx() - 1 + list.length) % list.length);
+        queueMicrotask(() => scrollActiveItemIntoView(locListRef, ".new-item-loc-item.active"));
+      }
     } else if (e.key === "Enter") {
       e.preventDefault();
       const target = list[locActiveIdx()] ?? list[0];
@@ -348,7 +355,7 @@ export function NewItemModal(props: {
                   }}
                   onKeyDown={handleLocSearchKeyDown}
                 />
-                <div class="new-item-loc-list">
+                <div ref={(el) => { locListRef = el; }} class="new-item-loc-list">
                   <Show
                     when={options().length > 0}
                     fallback={<div class="new-item-loc-empty">No matching locations</div>}

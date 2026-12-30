@@ -2,12 +2,17 @@
 
 /* --- App Shell (collapsible sidebar) --- */
 
+.tool-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
 .shell {
   display: grid;
   grid-template-columns: var(--sidebar-w) 1fr;
   height: 100vh;
   overflow: hidden;
-  transition: grid-template-columns 210ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .shell.resizing-sidebar {
@@ -1096,12 +1101,8 @@
 
 @keyframes obsTabOpen {
   0% {
-    max-width: 0;
-    min-width: 0;
-    padding-left: 0;
-    padding-right: 0;
     opacity: 0;
-    transform: translateY(3px);
+    transform: translateY(2px);
   }
   100% {
     opacity: 1;
@@ -1169,14 +1170,10 @@
   cursor: pointer;
   position: relative;
   transition:
-    background 110ms ease,
-    color 110ms ease,
-    border-color 110ms ease,
-    opacity 130ms ease,
-    max-width 140ms cubic-bezier(0.4, 0, 0.2, 1),
-    min-width 140ms cubic-bezier(0.4, 0, 0.2, 1),
-    flex-basis 140ms cubic-bezier(0.4, 0, 0.2, 1),
-    padding 140ms cubic-bezier(0.4, 0, 0.2, 1);
+    background 90ms ease,
+    color 90ms ease,
+    border-color 90ms ease,
+    opacity 90ms ease;
 }
 
 .tab-strip.is-width-locked .ws-tab:not(.is-pinned):not(.is-closing) {
@@ -1185,7 +1182,7 @@
 }
 
 .ws-tab.is-opening {
-  animation: obsTabOpen 175ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
+  animation: obsTabOpen 90ms cubic-bezier(0.2, 0.9, 0.25, 1) both;
 }
 
 .ws-tab.is-closing {

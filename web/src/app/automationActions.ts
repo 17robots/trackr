@@ -423,14 +423,16 @@ export function createAutomationActions(deps: AutomationActionsDeps) {
     }
   }
 
-  function notifyRemoteEvents() {
+  function notifyRemoteEvents(sseConnected = false) {
     if (automations().length === 0) return;
-    void pollRuns();
+    // When SSE is connected, the server already pushes dedicated `event: run` frames
+    // whenever an automation starts/finishes; skip redundant double polling.
+    if (sseConnected) return;
     if (trailingPollTimer !== undefined) window.clearTimeout(trailingPollTimer);
     trailingPollTimer = window.setTimeout(() => {
       trailingPollTimer = undefined;
       void pollRuns();
-    }, 600);
+    }, 300);
   }
 
   function startRunPolling(): () => void {

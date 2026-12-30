@@ -258,6 +258,7 @@ export interface AppModalsCtx {
   }) => Promise<void>;
   handleQuickBodyChange: (node: TrackrNode, body: string) => Promise<void>;
   handleQuickPropsChange: (node: TrackrNode, patch: Record<string, PropValue>) => Promise<void>;
+  runHistoryGroup?: <T>(label: string, fn: () => Promise<T>) => Promise<T>;
   setMoveNodeTarget: Setter<TrackrNode | null>;
   newItemOpen: Accessor<boolean>;
   allCollectionTargets: () => CaptureCollectionTarget[];

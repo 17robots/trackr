@@ -26,18 +26,11 @@ import {
   type PageTemplate,
   type TrackrNode,
 } from "../api";
-import { evictBodyLowEntry } from "../searchEngine";
+import { evictBodyLowEntry } from "./bodyLowCache";
 import { todayIso } from "../dates";
-import { isRow, pageViewOf } from "../pageView";
-import { shallowArrayEqual, shallowRecordEqual } from "../reactive";
+import { isRow } from "../pageView";
+import { shallowArrayEqual } from "../reactive";
 import { isReportBlock } from "../reports";
-import {
-  getSearchIndex,
-  parseSearchQuery,
-  searchWorkspaceMatches,
-  type GlobalSearchOptions,
-  type SearchNodeHit,
-} from "../searchEngine";
 import {
   collectionBadgeLabelForNode as resolveCollectionBadgeLabel,
   collectionDefaultFullWidthForNode as resolveCollectionDefaultFullWidth,
@@ -46,7 +39,7 @@ import {
   owningCollectionsForNode as resolveOwningCollections,
   siblingsForNode as resolveSiblingsForNode,
 } from "./nodeInheritance";
-import { sortNodesBySidebarOrder, type NodesUpdate } from "./workspaceHelpers";
+import { buildSidebarOrderRank, sortNodesBySidebarOrder, type NodesUpdate } from "./workspaceHelpers";
 import { syncNodeBodyStoreWithMap } from "./nodeBodyStore";
 
 export interface WorkspaceDataDeps {
@@ -275,169 +268,6 @@ export function evictColdBodies(
   return changed ? next : nodes;
 }
 
-export type SearchMode = "fts" | "hybrid" | "semantic";
-
-function semanticExcerptForNode(node: TrackrNode): string {
-  const raw = (node.body_md || "").trim();
-  if (!raw) return "";
-  for (const line of raw.split(/\r?\n/)) {
-    const clean = line.replace(/^#+\s+/, "").replace(/^[-*+]\s+\[[ xX]\]\s+/, "").trim();
-    if (clean && !clean.startsWith("```") && !clean.startsWith("<!--")) {
-      return clean.length > 140 ? `${clean.slice(0, 137)}…` : clean;
-    }
-  }
-  return "";
-}
-
-function matchesSearchFilters(node: TrackrNode, opts: GlobalSearchOptions): boolean {
-  if (isTrashedNode(node) || isTemplateNode(node)) return false;
-  if (opts.viewFilter && opts.viewFilter !== "all" && pageViewOf(node) !== opts.viewFilter) return false;
-  const mf = (opts.modelFilter ?? "").trim().toLowerCase();
-  if (mf && !(node.models ?? []).some((m) => m.toLowerCase() === mf)) return false;
-  return true;
-}
-
-function makeSemanticHit(
-  node: TrackrNode,
-  localIndex: ReturnType<typeof getSearchIndex>,
-  rank: number,
-): SearchNodeHit {
-  const entry = localIndex.byId.get(node.id);
-  const breadcrumb = entry?.breadcrumb ?? "";
-  const excerpt = semanticExcerptForNode(node);
-  const matches = excerpt
-    ? [
-        {
-          kind: "body" as const,
-          lineNum: 1,
-          lineNumber: 1,
-          text: excerpt,
-          matchStart: 0,
-          matchEnd: 0,
-          ranges: [] as Array<[number, number]>,
-        },
-      ]
-    : [];
-  const snippets = excerpt
-    ? [
-        {
-          lineNumber: 1,
-          kind: "body" as const,
-          text: excerpt,
-          ranges: [] as Array<[number, number]>,
-        },
-      ]
-    : [];
-  return {
-    node: entry?.node && !entry.node.body_omitted ? entry.node : node,
-    breadcrumb,
-    matches,
-    snippets,
-    totalMatches: 0,
-    score: Math.max(1, 100 - rank),
-    semanticMatch: true,
-  };
-}
-
-/**
- * Runs local search directly against `nodes` (preserving `searchEngine.ts`'s `WeakMap<TrackrNode[], ...>`
- * index cache!) and overlays server FTS / Hybrid / Semantic hits via a tiny separate pass.
- */
-export function mergeSearchHitsWithServerFts(
-  nodes: TrackrNode[],
-  query: string,
-  opts: GlobalSearchOptions,
-  ftsExtraNodes: TrackrNode[],
-  ftsRankMap: ReadonlyMap<number, number>,
-  mode: SearchMode = "fts",
-): SearchNodeHit[] {
-  const local = mode === "semantic" && ftsExtraNodes.length > 0
-    ? []
-    : searchWorkspaceMatches(nodes, query, opts);
-  let merged = local;
-
-  if (ftsExtraNodes.length > 0) {
-    const ftsBodyMap = new Map<number, string>();
-    for (let i = 0; i < ftsExtraNodes.length; i++) {
-      const fn = ftsExtraNodes[i];
-      if (fn.body_md) ftsBodyMap.set(fn.id, fn.body_md);
-    }
-    const ftsHits = searchWorkspaceMatches(ftsExtraNodes, query, opts);
-    const ftsById = new Map<number, SearchNodeHit>();
-    for (let i = 0; i < ftsHits.length; i++) ftsById.set(ftsHits[i].node.id, ftsHits[i]);
-
-    const next: SearchNodeHit[] = [];
-    const seen = new Set<number>();
-
-    if (mode === "semantic") {
-      const localIndex = getSearchIndex(nodes);
-      for (let i = 0; i < ftsExtraNodes.length; i++) {
-        const fn = ftsExtraNodes[i];
-        if (seen.has(fn.id) || !matchesSearchFilters(fn, opts)) continue;
-        seen.add(fn.id);
-        const literal = ftsById.get(fn.id);
-        if (literal) {
-          next.push(literal);
-        } else {
-          next.push(makeSemanticHit(fn, localIndex, ftsRankMap.get(fn.id) ?? i));
-        }
-      }
-      merged = next;
-    } else {
-      for (let i = 0; i < local.length; i++) {
-        const cur = local[i];
-        seen.add(cur.node.id);
-        const ftsMatch = ftsById.get(cur.node.id);
-        if (cur.node.body_omitted && ftsMatch && ftsMatch.totalMatches >= cur.totalMatches) {
-          next.push(ftsMatch);
-        } else {
-          next.push(cur);
-        }
-      }
-      for (let i = 0; i < ftsHits.length; i++) {
-        const fh = ftsHits[i];
-        if (!seen.has(fh.node.id) && ftsBodyMap.has(fh.node.id)) {
-          seen.add(fh.node.id);
-          next.push(fh);
-        }
-      }
-      if (mode === "hybrid") {
-        const parsed = parseSearchQuery(query, Boolean(opts.caseSensitive));
-        const hasStrictOperators =
-          parsed.regexes.length > 0 ||
-          parsed.negatedRegexes.length > 0 ||
-          parsed.taskFilters.length > 0 ||
-          parsed.negatedTasks.length > 0 ||
-          parsed.negatedTerms.length > 0 ||
-          parsed.negatedTags.length > 0 ||
-          parsed.negatedPaths.length > 0 ||
-          parsed.negatedModels.length > 0 ||
-          parsed.negatedProps.length > 0 ||
-          parsed.pathFilters.length > 0 ||
-          parsed.propFilters.length > 0 ||
-          parsed.tags.length > 0;
-        if (!hasStrictOperators) {
-          const localIndex = getSearchIndex(nodes);
-          for (let i = 0; i < ftsExtraNodes.length; i++) {
-            const fn = ftsExtraNodes[i];
-            if (seen.has(fn.id) || !matchesSearchFilters(fn, opts)) continue;
-            seen.add(fn.id);
-            next.push(makeSemanticHit(fn, localIndex, ftsRankMap.get(fn.id) ?? i));
-          }
-        }
-      }
-      merged = next;
-    }
-  }
-
-  if (ftsRankMap.size === 0) return merged;
-  return [...merged].sort((a, b) => {
-    const ra = ftsRankMap.get(a.node.id) ?? 9999;
-    const rb = ftsRankMap.get(b.node.id) ?? 9999;
-    return ra - rb;
-  });
-}
-
 export function createWorkspaceData(deps: WorkspaceDataDeps) {
   const { sidebarOrder, templatesNodeId } = deps;
 
@@ -528,13 +358,39 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
 
   const nodes = createMemo(() => rawPartition().active);
 
-  // Structural view of nodes that ignores body_md / updated_at / body_omitted changes so typing,
-  // autosave and cold-body eviction never force O(N log N) sidebar sorts, ancestor walks, due-today
-  // scans or structural WeakMap cache rebuilds.
+  // Structural view of nodes that ignores body_md / updated_at / body_omitted AND
+  // non-structural user property changes (status, done, priority, tags, due, etc.)
+  // so typing, autosave, cold-body eviction, and inline collection/property clicks never
+  // force O(N log N) sidebar sorts, ancestor walks, or structural WeakMap cache rebuilds.
+  const isStructuralPropKey = (k: string): boolean =>
+    k.charCodeAt(0) === 95 /* '_' */ || k === "icon" || k === "alias" || k === "aliases";
+
+  const structuralPropsEqual = (
+    a: TrackrNode["props"] | undefined,
+    b: TrackrNode["props"] | undefined,
+  ): boolean => {
+    if (a === b) return true;
+    if (!a || !b) {
+      const rec = a ?? b;
+      if (!rec) return true;
+      for (const k in rec) {
+        if (isStructuralPropKey(k) && rec[k] !== undefined) return false;
+      }
+      return true;
+    }
+    for (const k in a) {
+      if (isStructuralPropKey(k) && a[k] !== b[k]) return false;
+    }
+    for (const k in b) {
+      if (isStructuralPropKey(k) && !(k in a) && b[k] !== undefined) return false;
+    }
+    return true;
+  };
+
   const structuralNodes = createMemo<TrackrNode[]>((prev) => {
     const cur = nodes();
     if (!prev || prev.length !== cur.length) return cur;
-    let bodyDiff: Map<number, TrackrNode> | null = null;
+    let nonStructuralDiff: Map<number, TrackrNode> | null = null;
     for (let i = 0; i < cur.length; i++) {
       const a = prev[i];
       const b = cur[i];
@@ -546,14 +402,14 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
         a.parent_id !== b.parent_id ||
         a.view_mode !== b.view_mode ||
         !shallowArrayEqual(a.models, b.models) ||
-        !shallowRecordEqual(a.props, b.props)
+        !structuralPropsEqual(a.props, b.props)
       ) {
         return cur;
       }
-      if (!bodyDiff) bodyDiff = new Map();
-      bodyDiff.set(b.id, b);
+      if (!nonStructuralDiff) nonStructuralDiff = new Map();
+      nonStructuralDiff.set(b.id, b);
     }
-    linkStructuralNodes(cur, prev, bodyDiff ?? undefined);
+    linkStructuralNodes(cur, prev, nonStructuralDiff ?? undefined);
     return prev;
   });
 
@@ -715,7 +571,7 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     (): TrackrNode[] => {
       templateFolderVersion();
       const today = todayIso();
-      return structuralNodes().filter((n) => {
+      return nodes().filter((n) => {
         if (isTemplateNode(n)) return false;
         for (const [k, v] of Object.entries(n.props)) {
           if (k.startsWith("_")) continue;
@@ -749,15 +605,19 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     return docBlocksByPageId().get(nodeId) ?? EMPTY_DOC_BLOCKS;
   }
 
+  const sidebarOrderRank = createMemo(() => buildSidebarOrderRank(sidebarOrder()));
+
   function sortBySidebarOrder(list: TrackrNode[]): TrackrNode[] {
-    return sortNodesBySidebarOrder(list, sidebarOrder());
+    return sortNodesBySidebarOrder(list, sidebarOrderRank());
   }
 
   // The sidebar tree: every page by parent. Collection rows (and the pages
   // under them), unmigrated legacy `_page_template` pages, and sidebar-hidden
   // pages stay out; pages inside the `Templates` folder show normally in the tree.
+  let prevPagesByParentId = new Map<number | null, TrackrNode[]>();
   const pagesByParentId = createMemo(() => {
     templateFolderVersion();
+    const rank = sidebarOrderRank();
     const structIdx = getVaultStructureIndex(structuralNodes());
     const byId = structIdx.byId;
     const grouped = new Map<number | null, TrackrNode[]>();
@@ -792,8 +652,11 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     }
     const sorted = new Map<number | null, TrackrNode[]>();
     for (const [pid, list] of grouped) {
-      sorted.set(pid, sortBySidebarOrder(list));
+      const next = sortNodesBySidebarOrder(list, rank);
+      const prev = prevPagesByParentId.get(pid);
+      sorted.set(pid, prev && shallowArrayEqual(prev, next) ? prev : next);
     }
+    prevPagesByParentId = sorted;
     return sorted;
   });
 
@@ -871,16 +734,15 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
   }
 
   const siblingsForNode = (node: TrackrNode, sourceBlockId?: number) => {
-    const inCollection = resolveSiblingsForNode(node, structuralNodes(), allBlocks(), sourceBlockId);
+    const inCollection = resolveSiblingsForNode(node, nodes(), allBlocks(), sourceBlockId);
     if (inCollection.length > 0) return inCollection;
     // Pages outside a collection step through their sidebar siblings (including
     // sibling templates when browsing inside the Templates folder).
     if (isRow(node)) return [];
     const nodeIsTpl = isTemplateNode(node);
+    const sameParent = getVaultStructureIndex(structuralNodes()).byParent.get(node.parent_id) ?? [];
     return sortBySidebarOrder(
-      structuralNodes().filter(
-        (n) => n.parent_id === node.parent_id && !isRow(n) && isTemplateNode(n) === nodeIsTpl,
-      ),
+      sameParent.filter((n) => !isRow(n) && isTemplateNode(n) === nodeIsTpl),
     );
   };
 
@@ -890,7 +752,7 @@ export function createWorkspaceData(deps: WorkspaceDataDeps) {
     const scope = cfg.scope || "local";
     const explicitPages = (cfg.source_containers || "").trim();
     if (scope !== "local" || explicitPages.length > 0) return [];
-    return resolveCollectionNodes(block, structuralNodes(), allBlocks()).filter(
+    return resolveCollectionNodes(block, nodes(), allBlocks()).filter(
       (n) => n.parent_id === block.container_id,
     );
   }

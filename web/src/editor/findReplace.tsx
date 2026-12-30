@@ -274,6 +274,7 @@ export function FindReplaceBar(props: { find: FindReplace }) {
     findIdx,
     setFindIdx,
     findMatches,
+    openFindBar,
     closeFindBar,
     stepFindMatch,
     replaceCurrentMatch,
@@ -290,6 +291,19 @@ export function FindReplaceBar(props: { find: FindReplace }) {
             e.preventDefault();
             e.stopPropagation();
             closeFindBar(true);
+            return;
+          }
+          if ((e.metaKey || e.ctrlKey) && !e.shiftKey) {
+            const low = e.key.toLowerCase();
+            if (low === "f" && !e.altKey) {
+              e.preventDefault();
+              e.stopPropagation();
+              openFindBar(false);
+            } else if ((low === "h" && !e.altKey) || (low === "f" && e.altKey)) {
+              e.preventDefault();
+              e.stopPropagation();
+              openFindBar(true);
+            }
           }
         }}
       >

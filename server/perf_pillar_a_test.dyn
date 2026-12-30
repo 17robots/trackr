@@ -317,7 +317,7 @@ fn test_server_lazy_open_vaults_idle_eviction_and_in_process_lifecycle() {
     beta_slot := vault_slot(beta_idx)
     testing.expect(is_vault_slot_opened(beta_slot), "beta is now opened")
     testing.expect(beta_slot.app.engine != nil, "beta has live writer engine")
-    testing.expect(beta_slot.app.reader_count > 0, "beta initialized WAL reader pool")
+    testing.expect(reader_pool_count(&beta_slot.app) > 0, "beta initialized WAL reader pool")
     testing.expect_equal(vault_slot_title(beta_slot), "Vault beta", "beta loaded actual workspace display title on open")
     for i in 0..3 {
       if i == beta_idx { continue }
@@ -326,13 +326,74 @@ fn test_server_lazy_open_vaults_idle_eviction_and_in_process_lifecycle() {
 
     // 4. Idle reader-pool eviction closes pooled readers cleanly, and next access reopens them!
     evict_idle_reader_pool(&beta_slot.app)
-    testing.expect_equal(beta_slot.app.reader_count, 0, "idle eviction closed all pooled readers")
+    testing.expect_equal(reader_pool_count(&beta_slot.app), 0, "idle eviction closed all pooled readers")
     testing.expect(atomic.load_u32(&beta_slot.app.readers_evicted, atomic.Acquire) != 0, "readers_evicted flag set")
     ensure_vault_slot_opened(beta_idx) catch {
       testing.expect(false, "reopen readers failed")
       return
     }
-    testing.expect(beta_slot.app.reader_count > 0, "readers lazily reopened on next request")
+    testing.expect(reader_pool_count(&beta_slot.app) > 0, "readers lazily reopened on next request")
     testing.expect(atomic.load_u32(&beta_slot.app.readers_evicted, atomic.Acquire) == 0, "readers_evicted flag cleared")
+  }
+}
+
+fn test_server_pass3_delta_block_deleted_reader_try_checkout_and_wal_snapshots() {
+  region {
+    // 1. block.deleted with {"block_id":<id>} stays in delta mode (no full reload).
+    eng := core.open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer core.close_engine(eng)
+    ws := core.ensure_workspace(eng, "default", "DeltaDel") catch .{}
+    host := core.create_node(eng, .{ workspace_id: ws.id, title: "Home" }) catch .{}
+    added := core.add_block(eng, .{ workspace_id: ws.id, page: host.id, kind: "collection", config_dcf: "title = List\nscope = local" }, "test") catch .{}
+    since := core.latest_event_seq(eng, ws.id) catch 0
+    step := core.trash_items(eng, ws.id, [], [added.block.id], "test") catch .{}
+    d := compute_events_delta(eng, ws.id, since)
+    testing.expect(d.read_err == 0 && !d.full_needed, "block.deleted stays in delta mode with block_id payload")
+    testing.expect(d.deleted_block_ids.len == 1 && d.deleted_block_ids[0] == added.block.id, "deleted_block_ids carries trashed block id")
+
+    // Restoring the block in the same delta window must keep it in updated_blocks (not deleted_block_ids).
+    _ = core.restore_trash(eng, ws.id, step.stamp, 0, "test") catch .{}
+    d_restored := compute_events_delta(eng, ws.id, since)
+    testing.expect(d_restored.read_err == 0 && !d_restored.full_needed, "trash+restore stays in delta mode")
+    testing.expect(d_restored.deleted_block_ids.len == 0, "restored block is not dropped as deleted")
+    testing.expect(d_restored.updated_blocks.len == 1 && d_restored.updated_blocks[0].id == added.block.id, "restored block is delivered in updated_blocks")
+
+    // 2. acquire_reader probes sibling slots via try_checkout when slot 0 is busy,
+    //    and WAL snapshot backups/sync snapshots run without needing db_gate.
+    dir := strings.format("/tmp/trackr-srv-pass3-{}", core.random_token() catch "p3")
+    fs.make_directory_all(dir) catch {}
+    defer fs.remove_tree_in(dir) catch {}
+    db_file := strings.format("{}/vault.trackr", dir)
+    disk_eng := core.open_sqlite(db_file) catch {
+      testing.expect(false, "open_sqlite failed")
+      return
+    }
+    defer core.close_engine(disk_eng)
+    dws := core.ensure_workspace(disk_eng, "default", "DiskVault") catch .{}
+    _ = core.create_node(disk_eng, .{ workspace_id: dws.id, title: "Page 1", body_md: "Hello" }) catch .{}
+
+    app := ServerApp{ engine: disk_eng }
+    init_reader_pool(&app)
+    defer close_reader_pool(&app)
+    testing.expect(reader_pool_count(&app) >= 2, "initialized >=2 pooled WAL readers")
+
+    // Hold reader slot 0 busy; acquire_reader must immediately hand out a different free slot!
+    sq.checkout(&app.readers[0].gate)
+    lease := acquire_reader(&app)
+    testing.expect(lease.engine != nil && lease.gate != &app.readers[0].gate && lease.gate != &app.db_gate, "try_checkout skips busy reader slot without blocking")
+    release_reader(lease)
+    sq.checkin(&app.readers[0].gate)
+
+    // Hold writer db_gate AND verify dedicated WAL snapshot handle succeeds without touching db_gate!
+    sq.checkout(&app.db_gate)
+    snap_path := strings.format("{}/join-snap.trackr", dir)
+    snap_seq := core.write_snapshot_with_seq_from_path(core.db_path(app.engine), snap_path) catch -1
+    testing.expect(snap_seq >= 0 && fs.exists(snap_path), "write_snapshot_with_seq_from_path works while db_gate is held")
+    bk_ok := core.ensure_daily_backup_snapshot(core.db_path(app.engine), core.backups_dir(app.engine), BackupsKept)
+    testing.expect(bk_ok, "ensure_daily_backup_snapshot works while db_gate is held")
+    sq.checkin(&app.db_gate)
   }
 }

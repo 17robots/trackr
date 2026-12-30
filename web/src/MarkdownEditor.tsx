@@ -115,9 +115,12 @@ import {
   foldLess,
   foldMore,
   headingFolding,
+  isLineInCodeFence,
   toggleFoldAtCursor,
   unfoldAll,
 } from "./editor/headingFold";
+import { handleAutoPairKey } from "./editor/autoPairs";
+import { convertClipboardHtmlToMarkdown, tsvToMarkdownTable } from "./editor/htmlPaste";
 import {
   COLLAB_CRDT_LOCAL_OPS_EVENT,
   COLLAB_CRDT_REMOTE_EVENT,
@@ -174,6 +177,11 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   let hostEl: HTMLDivElement | undefined;
   let cmView: EditorView | undefined;
   let saveTimer: number | undefined;
+  let changeTimer: number | undefined;
+  let pendingChange = false;
+  let pendingChangeNodeId: number | undefined;
+  let plainPastePending = false;
+  let plainPasteTimer: number | undefined;
   let dirty = false;
   // The page the unsaved edit was made on. A pending save never goes out once the editor
   // shows another page: the parent saves its own draft against the right page instead.
@@ -194,6 +202,57 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     }
   };
   const editingSamePage = () => isSameLogicalNode(currentNodeId(), dirtyNodeId);
+  const ON_CHANGE_DEBOUNCE_MS = 150;
+
+  function cancelPendingChange() {
+    pendingChange = false;
+    if (changeTimer !== undefined) {
+      window.clearTimeout(changeTimer);
+      changeTimer = undefined;
+    }
+  }
+
+  function flushPendingChange(): string | null {
+    if (changeTimer !== undefined) {
+      window.clearTimeout(changeTimer);
+      changeTimer = undefined;
+    }
+    if (!pendingChange || !cmView) {
+      pendingChange = false;
+      return null;
+    }
+    const samePage = isSameLogicalNode(currentNodeId(), pendingChangeNodeId);
+    pendingChange = false;
+    if (!samePage) return null;
+    const next = cmView.state.doc.toString();
+    lastEmittedValue = next;
+    props.onChange(next);
+    return next;
+  }
+
+  function scheduleChange() {
+    pendingChange = true;
+    pendingChangeNodeId = currentNodeId() ?? undefined;
+    if (changeTimer !== undefined) window.clearTimeout(changeTimer);
+    changeTimer = window.setTimeout(() => {
+      changeTimer = undefined;
+      flushPendingChange();
+    }, ON_CHANGE_DEBOUNCE_MS);
+  }
+
+  function isDebouncableTypingUpdate(transactions: readonly Transaction[]): boolean {
+    let hasDocChange = false;
+    for (const tr of transactions) {
+      if (!tr.docChanged) continue;
+      hasDocChange = true;
+      const isTyping =
+        tr.isUserEvent("input.type") ||
+        tr.isUserEvent("delete.backward") ||
+        tr.isUserEvent("delete.forward");
+      if (!isTyping) return false;
+    }
+    return hasDocChange;
+  }
 
   const liveCompartment = new Compartment();
   const embedCompartment = new Compartment();
@@ -239,9 +298,14 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   let focusAcRaf = 0;
   let cursorPosRaf = 0;
   let pendingVimOverride: string | undefined;
+  const isEditorFocused = (v: EditorView) =>
+    v.hasFocus ||
+    (typeof document !== "undefined" &&
+      document.activeElement !== null &&
+      (v.contentDOM === document.activeElement || v.dom.contains(document.activeElement)));
   const scheduleCursorPosEmit = (view: EditorView | undefined = cmView, vimOverride?: string) => {
     if (!view || typeof window === "undefined") return;
-    if (props.compact && !view.hasFocus) return;
+    if (props.compact && !isEditorFocused(view)) return;
     if (vimOverride !== undefined) pendingVimOverride = vimOverride;
     if (cursorPosRaf) return;
     cursorPosRaf = window.requestAnimationFrame(() => {
@@ -250,22 +314,27 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       pendingVimOverride = undefined;
       const v = cmView;
       if (!v) return;
-      if (props.compact && !v.hasFocus) return;
+      if (props.compact && !isEditorFocused(v)) return;
       const sel = v.state.selection.main;
       const head = sel.head;
       const ln = v.state.doc.lineAt(head);
+      const col = head - ln.from + 1;
+      const resolvedVim = props.vimMode ? (override ?? readLiveVimMode(v)) : null;
       window.dispatchEvent(
         new CustomEvent<CursorPosDetail>(CURSOR_POS_EVENT, {
           detail: {
             line: ln.number,
-            col: head - ln.from + 1,
+            col,
             pos: head,
             anchor: sel.anchor,
             nodeId: currentNodeId() ?? null,
-            vimMode: props.vimMode ? (override ?? readLiveVimMode(v)) : null,
+            vimMode: resolvedVim,
           },
         }),
       );
+      if (props.vimMode && resolvedVim && props.onVimStatusChange) {
+        props.onVimStatusChange({ mode: resolvedVim, line: ln.number, col });
+      }
     });
   };
   const cancelPopupBlur = () => {
@@ -337,16 +406,6 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     const resolved = mode ?? readLiveVimMode(cmView);
     if (resolved !== vimStatus()) setVimStatus(resolved);
     scheduleCursorPosEmit(cmView, resolved);
-    if (!props.onVimStatusChange) return;
-    let line = 1;
-    let col = 1;
-    if (cmView) {
-      const head = cmView.state.selection.main.head;
-      const ln = cmView.state.doc.lineAt(head);
-      line = ln.number;
-      col = head - ln.from + 1;
-    }
-    props.onVimStatusChange({ mode: resolved, line, col });
   }
 
   let vimModeCm: { off?: (ev: string, fn: (ev: { mode?: string; subMode?: string }) => void) => void } | null = null;
@@ -507,6 +566,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       });
     }
     const nextDoc = cmView.state.doc.toString();
+    cancelPendingChange();
     lastEmittedValue = nextDoc;
     props.onChange(nextDoc);
     dirty = false;
@@ -627,7 +687,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     detectAutocompleteInView,
   } = ac;
 
-  function scheduleSave(docText: string) {
+  function scheduleSave(docText?: string) {
     dirty = true;
     dirtyNodeId = currentNodeId() ?? undefined;
     if (saveTimer !== undefined) window.clearTimeout(saveTimer);
@@ -635,7 +695,17 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       saveTimer = undefined;
       if (dirty) {
         dirty = false;
-        if (editingSamePage()) props.onSave(cmView ? cmView.state.doc.toString() : docText);
+        if (editingSamePage()) {
+          const text = cmView ? cmView.state.doc.toString() : docText;
+          if (text !== undefined) {
+            if (pendingChange && isSameLogicalNode(currentNodeId(), pendingChangeNodeId)) {
+              cancelPendingChange();
+              lastEmittedValue = text;
+              props.onChange(text);
+            }
+            props.onSave(text);
+          }
+        }
       }
     }, 600);
   }
@@ -1072,9 +1142,22 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       window.clearTimeout(saveTimer);
       saveTimer = undefined;
     }
-    if (dirty && cmView) {
+    const hadPending = pendingChange;
+    const pendingSame = hadPending && isSameLogicalNode(currentNodeId(), pendingChangeNodeId);
+    cancelPendingChange();
+    if (!cmView) return;
+    if ((pendingSame || (dirty && editingSamePage()))) {
+      const text = cmView.state.doc.toString();
+      if (pendingSame) {
+        lastEmittedValue = text;
+        props.onChange(text);
+      }
+      if (dirty) {
+        dirty = false;
+        if (editingSamePage()) props.onSave(text);
+      }
+    } else if (dirty) {
       dirty = false;
-      if (editingSamePage()) props.onSave(cmView.state.doc.toString());
     }
   }
 
@@ -1188,16 +1271,24 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   const liveCallbacks: LivePreviewCallbacks = {
     getAllNodes: () => props.allNodes ?? [],
     getBlobBaseUrl: () => props.blobBaseUrl,
-    onOpenWikilink: (target, inNewTab) => props.onOpenWikilink?.(target, inNewTab),
+    onOpenWikilink: (target, inNewTab) => {
+      flushSave();
+      props.onOpenWikilink?.(target, inNewTab);
+    },
     onJumpToHeading: (heading) => jumpToHeading(heading),
     onClickTag: (tag) => props.onClickTag?.(tag),
     onOpenLightbox: (src, alt) => setLightbox({ src, alt }),
     getInlineComments: () => unresolvedInlineComments(),
     isFocusMode: () => focusModeOn() && !props.compact,
     onDocMutateSave: (nextDoc) => {
+      cancelPendingChange();
       lastEmittedValue = nextDoc;
       props.onChange(nextDoc);
       dirty = false;
+      if (saveTimer !== undefined) {
+        window.clearTimeout(saveTimer);
+        saveTimer = undefined;
+      }
       props.onSave(nextDoc);
     },
   };
@@ -1217,6 +1308,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       ac,
       find,
       cancelPendingSave: () => {
+        flushPendingChange();
         dirty = false;
         if (saveTimer !== undefined) {
           window.clearTimeout(saveTimer);
@@ -1224,7 +1316,15 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         }
       },
       markClean: () => {
+        flushPendingChange();
         dirty = false;
+        if (saveTimer !== undefined) {
+          window.clearTimeout(saveTimer);
+          saveTimer = undefined;
+        }
+      },
+      flushBeforeNavigate: () => {
+        flushSave();
       },
     });
 
@@ -1288,16 +1388,24 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
           if (update.docChanged) {
             recordTextSteps(update.view, update.transactions);
             if (!applyingExternalValue) {
-              const prev = lastEmittedValue;
-              const next = update.state.doc.toString();
-              lastEmittedValue = next;
-              props.onChange(next);
-              scheduleSave(next);
+              if (isDebouncableTypingUpdate(update.transactions)) {
+                // Keep CodeMirror's rope as live source of truth while typing: debounce
+                // `doc.toString()` + `props.onChange` instead of flattening on every keystroke.
+                scheduleChange();
+                scheduleSave();
+              } else {
+                // Structural / programmatic / paste / autocomplete / undo edits flush immediately.
+                cancelPendingChange();
+                const next = update.state.doc.toString();
+                lastEmittedValue = next;
+                props.onChange(next);
+                scheduleSave(next);
+              }
               const nid = currentNodeId();
               if (nid && !props.compact && typeof window !== "undefined") {
                 if (isCollabActiveForNode(nid)) {
                   if (!crdtDoc) {
-                    crdtDoc = new TextCrdt(getLocalCollabClientId(), prev);
+                    crdtDoc = new TextCrdt(getLocalCollabClientId(), update.startState.doc.toString());
                   }
                   const crdtOps: CrdtOp[] = [];
                   let offsetDelta = 0;
@@ -1323,7 +1431,9 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
                 }
               }
             }
-            syncEmbedMounts();
+            if (props.renderEmbed && (props.embedBlockIds?.length ?? 0) > 0) {
+              syncEmbedMounts();
+            }
             if (find.findOpen()) find.setDocTick((n) => n + 1);
           }
           if (update.focusChanged) {
@@ -1369,6 +1479,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
             });
             setActiveVimWriteHandler(() => {
               if (!cmView) return;
+              flushPendingChange();
               dirty = false;
               if (saveTimer !== undefined) {
                 window.clearTimeout(saveTimer);
@@ -1400,11 +1511,26 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
             return false;
           },
           keydown: (e, view) => {
+            if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "v") {
+              plainPastePending = true;
+              if (plainPasteTimer !== undefined) window.clearTimeout(plainPasteTimer);
+              plainPasteTimer = window.setTimeout(() => {
+                plainPastePending = false;
+                plainPasteTimer = undefined;
+              }, 200);
+              return false;
+            }
             if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return false;
             if (inOwnSlot(e.target)) return false;
-            if (props.vimMode && vimStatus() === "NORMAL") return false;
+            if (props.vimMode && isVimNormalLive(view)) return false;
             const sel = view.state.selection.main;
-            if (sel.empty) return false;
+            if (sel.empty) {
+              if (handleAutoPairKey(view, e.key)) {
+                e.preventDefault();
+                return true;
+              }
+              return false;
+            }
             const selectedText = view.state.doc.sliceString(sel.from, sel.to);
             const wrapped = computeSelectionWrap(selectedText, sel.from, sel.to, e.key);
             if (!wrapped) return false;
@@ -1416,6 +1542,12 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
             return true;
           },
           paste: (e, view) => {
+            const isPlainPaste = plainPastePending;
+            plainPastePending = false;
+            if (plainPasteTimer !== undefined) {
+              window.clearTimeout(plainPasteTimer);
+              plainPasteTimer = undefined;
+            }
             const dt = e.clipboardData;
             if (!dt) return false;
             // 1) Smart URL paste: pasting an http(s) URL over selected text creates [text](url)
@@ -1433,7 +1565,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
                 }
               }
             }
-            if (files.length === 0 && !sel.empty) {
+            if (files.length === 0 && !sel.empty && !isPlainPaste) {
               const pastedText = dt.getData("text/plain");
               const selectedText = view.state.doc.sliceString(sel.from, sel.to);
               const mdLink = formatSmartUrlPaste(selectedText, pastedText);
@@ -1442,12 +1574,13 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
                 view.dispatch({
                   changes: { from: sel.from, to: sel.to, insert: mdLink },
                   selection: { anchor: sel.from + mdLink.length },
+                  annotations: Transaction.userEvent.of("input.paste"),
                 });
                 return true;
               }
             }
             // 1b) Standalone URL paste: insert the URL cleanly and offer Create Embed / Create Bookmark pill
-            if (files.length === 0 && sel.empty) {
+            if (files.length === 0 && sel.empty && !isPlainPaste) {
               const pastedUrl = parseSinglePastedUrl(dt.getData("text/plain") ?? "");
               if (pastedUrl) {
                 const line = view.state.doc.lineAt(sel.from);
@@ -1459,6 +1592,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
                   view.dispatch({
                     changes: { from, to: from, insert: pastedUrl },
                     selection: { anchor: to },
+                    annotations: Transaction.userEvent.of("input.paste"),
                   });
                   const embedInfo = resolveExternalEmbed(pastedUrl, "");
                   requestAnimationFrame(() => {
@@ -1471,6 +1605,26 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
                     clearPasteOffer();
                     setPasteEmbedOffer({ url: pastedUrl, from, to, left, top, embedInfo });
                     pasteOfferTimer = window.setTimeout(() => clearPasteOffer(), 9000);
+                  });
+                  return true;
+                }
+              }
+            }
+            // 1c) Rich HTML-to-Markdown paste & TSV tabular paste (skipped on Mod+Shift+V or inside code fences)
+            if (files.length === 0 && !isPlainPaste) {
+              const curLineNum = view.state.doc.lineAt(sel.from).number;
+              if (!isLineInCodeFence(view.state.doc, curLineNum)) {
+                const html = dt.getData("text/html") ?? "";
+                const plain = dt.getData("text/plain") ?? "";
+                const mdFromHtml = html ? convertClipboardHtmlToMarkdown(html, plain) : null;
+                const converted = mdFromHtml ?? (plain.includes("\t") ? tsvToMarkdownTable(plain) : null);
+                if (converted !== null) {
+                  e.preventDefault();
+                  view.dispatch({
+                    changes: { from: sel.from, to: sel.to, insert: converted },
+                    selection: { anchor: sel.from + converted.length },
+                    annotations: Transaction.userEvent.of("input.paste"),
+                    scrollIntoView: true,
                   });
                   return true;
                 }
@@ -1647,6 +1801,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
           });
         }
         const mergedText = cmView.state.doc.toString();
+        cancelPendingChange();
         lastEmittedValue = mergedText;
         props.onChange(mergedText);
         if (dirty) {
@@ -1736,18 +1891,26 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         cmView.focus();
       }
       if (vimInsert && props.vimMode) {
-        const enterInsert = () => {
+        const enterInsert = (retries = 4) => {
           const runtime = getLoadedVim();
           if (!runtime || !cmView) return;
-          const cm = runtime.getCM(cmView);
-          if (cm && cm.state.vim && !cm.state.vim.insertMode) {
-            try {
-              const key = vimInsert === "a" && cmView.state.doc.length > 0 ? "A" : "i";
-              runtime.Vim.handleKey(cm as Parameters<typeof runtime.Vim.handleKey>[0], key, "user");
-              emitVimStatus();
-            } catch {
-              // ignore if Vim state is not ready
+          let cm = runtime.getCM(cmView);
+          if (!cm) {
+            applyLoadedVimExtension(cmView);
+            cm = runtime.getCM(cmView);
+          }
+          if (cm && cm.state.vim) {
+            if (!cm.state.vim.insertMode) {
+              try {
+                const key = vimInsert === "a" && cmView.state.doc.length > 0 ? "A" : "i";
+                runtime.Vim.handleKey(cm as Parameters<typeof runtime.Vim.handleKey>[0], key, "user");
+                emitVimStatus();
+              } catch {
+                // ignore if Vim state is not ready
+              }
             }
+          } else if (retries > 0) {
+            requestAnimationFrame(() => enterInsert(retries - 1));
           }
         };
         if (getLoadedVim()) enterInsert();
@@ -1849,8 +2012,20 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         }
       }
       if (!cmView || props.mode === "preview" || !cmView.hasFocus) return;
+      // Flush pending debounced onChange before any modifier shortcut (Alt+Left, Cmd+K,
+      // Ctrl+Tab, Cmd+S, etc.) so page/tab switches never drop in-flight typing.
+      if (
+        pendingChange &&
+        (e.metaKey || e.ctrlKey || e.altKey) &&
+        e.key !== "Meta" &&
+        e.key !== "Control" &&
+        e.key !== "Alt" &&
+        e.key !== "Shift"
+      ) {
+        flushPendingChange();
+      }
       if (e.altKey) return;
-      if (wikiSuggest() || slashSuggest()) return;
+      if (wikiSuggest() || slashSuggest() || tokenSuggest()) return;
       if (inOwnSlot(e.target, ".cm-embed-slot, .cm-vim-panel")) return;
 
       const mod = e.metaKey || e.ctrlKey;
@@ -1914,6 +2089,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
             if (!ref.page && ref.heading) {
               jumpToHeading(ref.heading);
             } else {
+              flushSave();
               props.onOpenWikilink(target, mod);
             }
             return;
@@ -1999,7 +2175,12 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         }
       }
     };
-    const onDocPointerDown = embeds.handleDocPointerDown;
+    const onDocPointerDown = (e: PointerEvent) => {
+      if (pendingChange && cmView && !(e.target instanceof Node && cmView.dom.contains(e.target))) {
+        flushPendingChange();
+      }
+      embeds.handleDocPointerDown(e);
+    };
     const host = hostEl;
     const wrap = wrapEl;
     const canAcceptLayout = (payload: LayoutDragPayload) =>
@@ -2141,6 +2322,8 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     cmView?.dispatch({ effects: [] });
   };
   window.addEventListener("trackr:flush-text", onFlushText);
+  window.addEventListener("beforeunload", onFlushText);
+  window.addEventListener("pagehide", onFlushText);
   window.addEventListener(SPELLCHECK_CHANGE_EVENT, onSpellcheckChange);
   window.addEventListener(TYPEWRITER_CHANGE_EVENT, onTypewriterChange);
   window.addEventListener(FOCUS_MODE_CHANGE_EVENT, onFocusModeChange);
@@ -2148,10 +2331,14 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     cleanupCollabListeners?.();
     cleanupCollabListeners = undefined;
     window.removeEventListener("trackr:flush-text", onFlushText);
+    window.removeEventListener("beforeunload", onFlushText);
+    window.removeEventListener("pagehide", onFlushText);
     window.removeEventListener(SPELLCHECK_CHANGE_EVENT, onSpellcheckChange);
     window.removeEventListener(TYPEWRITER_CHANGE_EVENT, onTypewriterChange);
     window.removeEventListener(FOCUS_MODE_CHANGE_EVENT, onFocusModeChange);
     if (saveTimer !== undefined) window.clearTimeout(saveTimer);
+    if (changeTimer !== undefined) window.clearTimeout(changeTimer);
+    if (plainPasteTimer !== undefined) window.clearTimeout(plainPasteTimer);
   });
 
   createEffect(
@@ -2211,30 +2398,50 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
 
   // Sync external value changes (e.g., switching to a different page)
   let valueNodeId = currentNodeId();
+  let persistedFoldNodeId: number | null | undefined = valueNodeId;
   createEffect(
     () => props.value,
     (nextVal) => {
       const lastNodeId = valueNodeId;
       valueNodeId = currentNodeId();
       if (!cmView) {
+        cancelPendingChange();
         lastEmittedValue = nextVal;
         return;
       }
-      if (nextVal === lastEmittedValue) return;
+      const samePage = isSameLogicalNode(lastNodeId, valueNodeId);
+      if (!samePage) {
+        // Switching to a different page: cancel any stale timers for the previous node
+        // (live changes were already flushed on blur/pointerdown/shortcut) before syncing.
+        cancelPendingChange();
+        if (saveTimer !== undefined) {
+          window.clearTimeout(saveTimer);
+          saveTimer = undefined;
+        }
+        dirty = false;
+      } else if (nextVal === lastEmittedValue) {
+        return;
+      }
       const cur = cmView.state.doc.toString();
       if (nextVal !== cur) {
-        // Never clobber an active editor's open newline / trailing whitespace with a trimmed save echo
-        if (cmView.hasFocus && nextVal.trim() === cur.trim()) {
+        // Never clobber an active editor's open newline / trailing whitespace or in-flight
+        // debounced local typing with a trimmed save echo of our previous emitted value.
+        if (
+          samePage &&
+          cmView.hasFocus &&
+          (nextVal.trim() === cur.trim() ||
+            (pendingChange && nextVal.trim() === lastEmittedValue.trim()))
+        ) {
           lastEmittedValue = nextVal;
           return;
         }
+        cancelPendingChange();
         lastEmittedValue = nextVal;
         // Kept out of undo history so Ctrl+Z can't bring back the previous page's text.
         // On the same page only the part that differs is replaced, so the rest (a
         // row's widget with a text cell being typed in, the cursor, undo of other
         // edits) stays as it is, and an edit not yet saved still saves (the page's
         // own fix of it, such as a row put back at the end, included).
-        const samePage = isSameLogicalNode(lastNodeId, valueNodeId);
         if (!samePage) {
           dirty = false;
           resetUndoSession(cmView);
@@ -2263,20 +2470,27 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
             tail < max - head &&
             cur.charCodeAt(cur.length - 1 - tail) === nextVal.charCodeAt(nextVal.length - 1 - tail)
           ) tail += 1;
+          const needsFoldReconfigure = !samePage && !isSameLogicalNode(persistedFoldNodeId, valueNodeId);
+          if (needsFoldReconfigure) persistedFoldNodeId = valueNodeId;
           cmView.dispatch({
             changes: { from: head, to: cur.length - tail, insert: nextVal.slice(head, nextVal.length - tail) },
             annotations: Transaction.addToHistory.of(false),
-            ...(!samePage
+            ...(needsFoldReconfigure
               ? { effects: persistedFoldCompartment.reconfigure(persistedFoldExtensionFor(valueNodeId)) }
               : {}),
           });
         } finally {
           applyingExternalValue = false;
         }
-      } else if (!isSameLogicalNode(lastNodeId, valueNodeId)) {
-        cmView.dispatch({
-          effects: persistedFoldCompartment.reconfigure(persistedFoldExtensionFor(valueNodeId)),
-        });
+      } else {
+        cancelPendingChange();
+        lastEmittedValue = nextVal;
+        if (!isSameLogicalNode(persistedFoldNodeId, valueNodeId)) {
+          persistedFoldNodeId = valueNodeId;
+          cmView.dispatch({
+            effects: persistedFoldCompartment.reconfigure(persistedFoldExtensionFor(valueNodeId)),
+          });
+        }
       }
     },
     { defer: true },
@@ -2292,10 +2506,19 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         return;
       }
       lastVimNodeId = nextId;
+      cancelPendingChange();
+      if (saveTimer !== undefined) {
+        window.clearTimeout(saveTimer);
+        saveTimer = undefined;
+      }
+      dirty = false;
       if (!cmView) return;
-      cmView.dispatch({
-        effects: persistedFoldCompartment.reconfigure(persistedFoldExtensionFor(nextId)),
-      });
+      if (!isSameLogicalNode(persistedFoldNodeId, nextId)) {
+        persistedFoldNodeId = nextId;
+        cmView.dispatch({
+          effects: persistedFoldCompartment.reconfigure(persistedFoldExtensionFor(nextId)),
+        });
+      }
       scheduleCursorPosEmit(cmView);
       if (!props.vimMode) return;
       exitVimInsertIfLoaded(cmView);
@@ -2322,23 +2545,25 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     () => props.scrollToHeading,
     (target) => {
       if (!target) return;
-      window.setTimeout(() => jumpToHeading(target), 60);
+      const rafId = window.requestAnimationFrame(() => jumpToHeading(target));
+      onCleanup(() => window.cancelAnimationFrame(rafId));
     },
   );
 
   const endsWithEmbedRow = createMemo(() => {
     if (!props.renderEmbed) return false;
+    const valid = props.embedBlockIds ?? [];
+    if (valid.length === 0) return false;
     const value = props.value;
-    const lastMarker = Math.max(value.lastIndexOf(":::trackr-embed"), value.lastIndexOf(":::trackr-row"));
-    if (lastMarker === -1) return false;
     const trimmed = value.trimEnd();
     if (!trimmed) return false;
-    const markerLineEnd = trimmed.indexOf("\n", lastMarker);
-    if (markerLineEnd !== -1) {
-      const markerLine = trimmed.slice(lastMarker, markerLineEnd).trimEnd();
-      if (markerLine.endsWith(":::")) return false;
-    }
-    const valid = props.embedBlockIds ?? [];
+    // Fast O(1) tail check: an embed row can only end the document if the last
+    // non-empty line is itself a `:::` closing fence or `:::trackr-embed` line.
+    const lastNl = trimmed.lastIndexOf("\n");
+    const lastLine = trimmed.slice(lastNl + 1).trim();
+    if (lastLine !== ":::" && !lastLine.startsWith(":::trackr-embed")) return false;
+    const lastMarker = Math.max(value.lastIndexOf(":::trackr-embed"), value.lastIndexOf(":::trackr-row"));
+    if (lastMarker === -1) return false;
     let lastLineIdx = 0;
     for (let i = 0; i < trimmed.length; i++) {
       if (trimmed.charCodeAt(i) === 10) lastLineIdx++;

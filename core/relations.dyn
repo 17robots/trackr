@@ -10,6 +10,7 @@
 use "core/io"
 use json "core/encoding/json"
 use "core/parse"
+use "core/slice"
 use "core/strings"
 use orm "../deps/dyn_orm/orm"
 
@@ -203,7 +204,7 @@ fn resolve_target_reverse_field(
 }
 
 // Loads only collection blocks mentioning `twoWay` and parses their relation fields once.
-pub fn load_two_way_relation_ctx(eng: *const Engine, workspace_id: i64) TwoWayRelationCtx in region {
+fn load_two_way_relation_ctx_uncached(eng: *const Engine, workspace_id: i64) TwoWayRelationCtx in region {
   rows := orm.query_sql<RelationBlockRow>(
     &eng.db,
     "SELECT id, container_id, config_dcf FROM container_blocks WHERE workspace_id = {} AND kind = 'collection' AND trashed = '' AND config_dcf LIKE '%twoWay%'",
@@ -269,6 +270,118 @@ pub fn load_two_way_relation_ctx(eng: *const Engine, workspace_id: i64) TwoWayRe
     blocks: rows,
     fields: fields[..],
   }
+}
+
+fn encode_two_way_rel_cache(ctx: *const TwoWayRelationCtx) str in region {
+  size: usize = 64
+  for b in ctx.blocks {
+    size += 64 + b.config_dcf.len * 6
+  }
+  for f in ctx.fields {
+    size += 64 + f.source_key.len * 6 + f.reverse_field.len * 6
+  }
+  w := json.writer(#alloc([]u8, size))
+  json.object_begin(&w)
+  json.key(&w, "b")
+  json.array_begin(&w)
+  for b in ctx.blocks {
+    json.object_begin(&w)
+    json.field(&w, "id", b.id)
+    json.field(&w, "cid", b.container_id)
+    json.field(&w, "c", b.config_dcf)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.key(&w, "f")
+  json.array_begin(&w)
+  for f in ctx.fields {
+    json.object_begin(&w)
+    json.field(&w, "bi", #cast(i64, f.block_idx))
+    json.field(&w, "k", f.source_key)
+    json.field(&w, "r", f.reverse_field)
+    json.field(&w, "rb", f.reverse_block_id)
+    json.object_end(&w)
+  }
+  json.array_end(&w)
+  json.object_end(&w)
+  return json.finish(&w) catch ""
+}
+
+fn decode_two_way_rel_cache(raw: []const u8) TwoWayRelationCtx in region {
+  doc := json.parse_borrowed_bytes(raw) catch &json.Nil
+  if !json.is_object(doc) { return .{} }
+  blocks: [..]RelationBlockRow
+  b_arr := json.object_get(doc, "b")
+  if json.is_array(b_arr) {
+    cur := b_arr.first
+    for cur != nil {
+      item := cur
+      cur = cur.next
+      #push(&blocks, .{
+        id: json.get<i64>(item, "id") catch 0,
+        container_id: json.get<i64>(item, "cid") catch 0,
+        config_dcf: #clone(json.get<str>(item, "c") catch ""),
+      })
+    }
+  }
+  fields: [..]ParsedTwoWayField
+  f_arr := json.object_get(doc, "f")
+  if json.is_array(f_arr) {
+    cur := f_arr.first
+    for cur != nil {
+      item := cur
+      cur = cur.next
+      bi := json.get<i64>(item, "bi") catch 0
+      if bi < 0 || #cast(usize, bi) >= blocks.len { continue }
+      #push(&fields, .{
+        block_idx: #cast(usize, bi),
+        source_key: #clone(json.get<str>(item, "k") catch ""),
+        reverse_field: #clone(json.get<str>(item, "r") catch ""),
+        reverse_block_id: json.get<i64>(item, "rb") catch 0,
+      })
+    }
+  }
+  return .{
+    blocks: blocks[..],
+    fields: fields[..],
+  }
+}
+
+pub fn load_two_way_relation_ctx(eng: *const Engine, workspace_id: i64) TwoWayRelationCtx in region {
+  if !eng.is_readonly && eng.two_way_rel_valid && eng.two_way_rel_ws == workspace_id {
+    if !eng.two_way_rel_present { return .{} }
+    if eng.rel_cache_stored && eng.rel_cache_len > 0 {
+      return decode_two_way_rel_cache(eng.rel_cache_buf[..eng.rel_cache_len])
+    }
+  }
+  return load_two_way_relation_ctx_uncached(eng, workspace_id)
+}
+
+// Loads and caches both negative AND positive parsed two-way relation rules
+// inside `eng.rel_cache_buf`, invalidated on block/model mutations.
+pub fn load_two_way_relation_ctx_mut(eng: *Engine, workspace_id: i64) TwoWayRelationCtx in region {
+  if !eng.is_readonly && eng.two_way_rel_valid && eng.two_way_rel_ws == workspace_id {
+    if !eng.two_way_rel_present { return .{} }
+    if eng.rel_cache_stored && eng.rel_cache_len > 0 {
+      return decode_two_way_rel_cache(eng.rel_cache_buf[..eng.rel_cache_len])
+    }
+  }
+  ctx := load_two_way_relation_ctx_uncached(eng, workspace_id)
+  if !eng.is_readonly {
+    eng.rel_cache_stored = false
+    eng.rel_cache_len = 0
+    eng.two_way_rel_ws = workspace_id
+    eng.two_way_rel_present = ctx.fields.len > 0
+    if ctx.fields.len > 0 {
+      encoded := encode_two_way_rel_cache(&ctx)
+      if encoded.len > 0 && encoded.len <= eng.rel_cache_buf.len {
+        eng.rel_cache_len = slice.copy(eng.rel_cache_buf[..], encoded)
+        eng.rel_cache_stored = true
+      }
+    }
+    eng.two_way_rel_valid = true
+  }
+  return ctx
 }
 
 pub fn two_way_ctx_has_key(ctx: *const TwoWayRelationCtx, prop_key: str) bool {
@@ -487,7 +600,7 @@ pub fn sync_two_way_relations_in_tx(
   if before_text == after_text { return }
   clean_key := strings.trim(prop_key)
   if clean_key.len == 0 || strings.starts_with(clean_key, "_") { return }
-  ctx := load_two_way_relation_ctx(eng, workspace_id)
+  ctx := load_two_way_relation_ctx_mut(eng, workspace_id)
   if !two_way_ctx_has_key(&ctx, clean_key) { return }
   populate_two_way_source(&ctx, eng, workspace_id, source_node_id)
   try sync_two_way_relations_with_ctx(eng, &ctx, workspace_id, source_node_id, clean_key, before_text, after_text, actor)

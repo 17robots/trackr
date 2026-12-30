@@ -449,7 +449,7 @@ export function applyTemplatePromptValues(
 export const OPEN_INSERT_TEMPLATE_EVENT = "trackr:open-insert-template";
 
 export interface OpenInsertTemplateDetail {
-  template: PageTemplate;
+  template?: PageTemplate;
   targetNode?: TrackrNode;
   handled: boolean;
 }

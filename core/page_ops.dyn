@@ -646,6 +646,9 @@ pub fn move_pages(eng: *Engine, workspace_id: i64, ids: []const i64, to: MoveTar
       props: try list_props(eng, id),
     })
   }
+  tx := try begin_tx(eng)
+  defer rollback_tx_if_open(eng, &tx)
+
   step := try trash_items(eng, workspace_id, [], tiles_showing(eng, workspace_id, going[..]), actor)
 
   made: [..]ContainerBlock
@@ -699,6 +702,7 @@ pub fn move_pages(eng: *Engine, workspace_id: i64, ids: []const i64, to: MoveTar
       #push(&made, added.block)
     }
   }
+  try commit_tx(eng, &tx)
   return .{ pages: befores[..], step: step, made: made[..] }
 }
 
@@ -818,8 +822,8 @@ pub fn add_block(eng: *Engine, in: NewBlock, actor: str) AddedBlock!io.IoErr in 
     set_last_error(eng, "that kind of block can't be added")
     fail .InvalidInput
   }
-  tx := try orm.begin(&eng.db)
-  defer orm.rollback_if_open(&tx)
+  tx := try begin_tx(eng)
+  defer rollback_tx_if_open(eng, &tx)
   id := try next_id(eng, "container_blocks")
   _ = try orm.exec_sql(
     &eng.db,
@@ -830,13 +834,13 @@ pub fn add_block(eng: *Engine, in: NewBlock, actor: str) AddedBlock!io.IoErr in 
     kind,
     in.config_dcf,
   )
-  try emit_event(eng, in.workspace_id, "block.updated", orm.some<i64>(page.id), actor, "{}")
+  try emit_event(eng, in.workspace_id, "block.updated", orm.some<i64>(page.id), actor, strings.format("{{\"block_id\":{}}}", id))
   if is_row_block_kind(kind) && is_text_view(page.view_mode) {
     body := place_new_block(page.body_md, id, in.place)
     _ = try orm.exec_sql(&eng.db, "UPDATE nodes SET body_md = {}, updated_at = {} WHERE id = {}", body, now_iso(), page.id)
     try emit_event(eng, in.workspace_id, "node.updated", orm.some<i64>(page.id), actor, "{}")
   }
-  try orm.commit(&tx)
+  try commit_tx(eng, &tx)
   return .{
     block: try get_block(eng, in.workspace_id, id),
     page: try get_node(eng, in.workspace_id, page.id),

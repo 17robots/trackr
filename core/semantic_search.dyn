@@ -789,16 +789,7 @@ pub fn hybrid_search_nodes(
   hydrated: []Node
   hydrated_idx: map[i64]usize
   if missing_ids.len > 0 {
-    sql_b := strings.make_builder(192 + missing_ids.len * 12)
-    strings.push(&sql_b, "SELECT id, workspace_id, parent_id, kind, title, body_md, view_mode, updated_at FROM nodes WHERE workspace_id = ")
-    strings.push_format(&sql_b, "{}", workspace_id)
-    strings.push(&sql_b, " AND id IN (")
-    for i in 0..missing_ids.len {
-      if i > 0 { strings.push(&sql_b, ",") }
-      strings.push_format(&sql_b, "{}", missing_ids[i])
-    }
-    strings.push(&sql_b, ")")
-    hydrated = orm.query_sql<Node>(&eng.db, strings.text(&sql_b)) catch []
+    hydrated = list_nodes_by_ids(eng, workspace_id, missing_ids[..]) catch []
     for i in 0..hydrated.len {
       hydrated_idx[hydrated[i].id] = i
     }

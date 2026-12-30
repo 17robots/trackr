@@ -27,7 +27,11 @@ import { isPageTile, PAGE_TILE } from "../pageTile";
 import { bodyForView, newRowView } from "./rowViews";
 import type { PageView } from "../pageView";
 import { isNetworkLikeError, queueOfflineCreate } from "./offlineEdits";
-import { markFreshNamedPage, registerOptimisticCreate } from "./optimisticNodes";
+import {
+  markFreshNamedPage,
+  mergeResolvedOptimisticNode,
+  registerOptimisticCreate,
+} from "./optimisticNodes";
 
 export type OpenTargetMode = "current" | "newTab" | "split";
 
@@ -116,15 +120,7 @@ export function createCreationActions(deps: CreationDeps) {
       .createNode(ws.id, { title, parent_id: parent?.id ?? null, body_md: "" })
       .then((created) => {
         setNodes((prev) =>
-          prev.map((n) =>
-            n.id === tempId
-              ? {
-                  ...created,
-                  title: n.title !== optimistic.title ? n.title : created.title,
-                  body_md: n.body_md !== optimistic.body_md ? n.body_md : created.body_md,
-                }
-              : n,
-          ),
+          prev.map((n) => (n.id === tempId ? mergeResolvedOptimisticNode(n, optimistic, created) : n)),
         );
         reconcileOptimisticNodeId?.(tempId, created.id);
         return created.id;
@@ -257,15 +253,7 @@ export function createCreationActions(deps: CreationDeps) {
       .createNode(ws.id, { title: docTitle, parent_id: host?.id ?? null, body_md: "" })
       .then((created) => {
         setNodes((prev) =>
-          prev.map((n) =>
-            n.id === tempId
-              ? {
-                  ...created,
-                  title: n.title !== optimistic.title ? n.title : created.title,
-                  body_md: n.body_md !== optimistic.body_md ? n.body_md : created.body_md,
-                }
-              : n,
-          ),
+          prev.map((n) => (n.id === tempId ? mergeResolvedOptimisticNode(n, optimistic, created) : n)),
         );
         reconcileOptimisticNodeId?.(tempId, created.id);
         return created.id;
@@ -328,15 +316,7 @@ export function createCreationActions(deps: CreationDeps) {
       })
       .then((created) => {
         setNodes((prev) =>
-          prev.map((n) =>
-            n.id === tempId
-              ? {
-                  ...created,
-                  title: n.title !== optimistic.title ? n.title : created.title,
-                  body_md: n.body_md !== optimistic.body_md ? n.body_md : created.body_md,
-                }
-              : n,
-          ),
+          prev.map((n) => (n.id === tempId ? mergeResolvedOptimisticNode(n, optimistic, created) : n)),
         );
         reconcileOptimisticNodeId?.(tempId, created.id);
         return created.id;
@@ -436,26 +416,35 @@ export function createCreationActions(deps: CreationDeps) {
       models: finalModels,
       props: finalProps,
     };
-    // Optimistic frame-0 insertion!
+    // Optimistic frame-0 insertion with full tempId -> realId reconciliation.
     setNodes((prev) => [...prev, optimistic]);
     markLocalMutation();
-    try {
-      const made = await client().createPage(ws.id, {
+    const createPromise = client()
+      .createPage(ws.id, {
         title: cleanTitle,
         parent_id: targetParent,
         models: finalModels,
         body_md: body,
         ...(view ? { view_mode: view } : {}),
         props: finalProps,
+      })
+      .then((made) => {
+        const created = made.node;
+        if (made.blocks.length > 0) setAllBlocks((prev) => [...prev, ...made.blocks]);
+        setNodes((prev) =>
+          prev.map((n) => (n.id === tempId ? mergeResolvedOptimisticNode(n, optimistic, created) : n)),
+        );
+        reconcileOptimisticNodeId?.(tempId, created.id);
+        showToast(`Added "${created.title}"`);
+        return created.id;
+      })
+      .catch((e) => {
+        setNodes((prev) => prev.filter((n) => n.id !== tempId));
+        setGlobalError(e instanceof Error ? e.message : String(e));
+        return null;
       });
-      const created = made.node;
-      if (made.blocks.length > 0) setAllBlocks((prev) => [...prev, ...made.blocks]);
-      setNodes((prev) => prev.map((n) => (n.id === tempId ? created : n)));
-      showToast(`Added "${created.title}"`);
-    } catch (e) {
-      setNodes((prev) => prev.filter((n) => n.id !== tempId));
-      setGlobalError(e instanceof Error ? e.message : String(e));
-    }
+    registerOptimisticCreate(tempId, createPromise);
+    await createPromise;
   }
 
   return { createChildPage, newChildPageOnScreen, instantCreateDoc, instantCreateCanvasDiagram, instantCreateItem, handleQuickCreate, handleAddBlock, handleQuickInsertBlock };

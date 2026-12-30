@@ -44,11 +44,14 @@ import { isLocalVaultUrl, isMobileOfflineEnabled, isRelayVaultUrl } from "./loca
 import { applyOfflineOpsToNodes, countOfflineEditsFor } from "./offlineEdits";
 import { hasDirtyBodiesFor, isBodyDirtyFor, latestDirtyBodyFor } from "./pageBodies";
 import {
+  patchVaultSnapshotDelta,
   purgeAuthCaches,
   readVaultSnapshot,
   setSnapshotUserScope,
   writeVaultSnapshot,
 } from "./vaultSnapshotCache";
+import { mergeDeltaBlocks } from "./serverSync";
+import { setKnownAttachmentNodeIds } from "./viewStateMemory";
 
 export interface VaultConnectionDeps {
   setVaults: Setter<VaultConnection[]>;
@@ -97,6 +100,7 @@ export interface VaultConnectionDeps {
   setEventCursorReady: (ready: boolean) => void;
   setLastSyncedEventSeq: (seq: number) => void;
   setSuppressHashPush: (on: boolean) => void;
+  catchUpViaDelta?: () => Promise<"ok" | "fallback">;
   isBodyDirty?: (nodeId: number) => boolean;
   bodyOf?: (nodeId: number) => string | undefined;
 }
@@ -111,7 +115,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     drainEventCursor, nodes, recentIds, pinnedIds, pruneNodeIdsFromHistory, allBlocks,
     setSplitTabId, setSplitRatio, setActivePane, openNode, getCachedClient,
     setCachedClient, setEventCursorReady, setLastSyncedEventSeq, setSuppressHashPush,
-    isBodyDirty, bodyOf,
+    catchUpViaDelta, isBodyDirty, bodyOf,
   } = deps;
 
   function saveVaults(list: VaultConnection[]) {
@@ -215,15 +219,23 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
   async function reloadWorkspaceData() {
     const ws = workspace();
     if (!ws) return;
+    if (catchUpViaDelta) {
+      const res = await catchUpViaDelta();
+      if (res === "ok") return;
+    }
     try {
       const [nRes, bRes] = await Promise.all([
         client().listNodes(ws.id, { includeBodies: "auto" }),
         client().listAllBlocks(ws.id),
       ]);
+      const baseKey = activeUrl().replace(/\/+$/, "");
       setRawNodes((prev) => {
         const prevById = new Map(prev.map((n) => [n.id, n]));
         const merged = nRes.nodes.map((n) => {
           const old = prevById.get(n.id);
+          if (old && isBodyDirtyFor(baseKey, ws.id, n.id)) {
+            return { ...n, body_md: latestDirtyBodyFor(baseKey, ws.id, n.id) ?? old.body_md, body_omitted: false };
+          }
           if (n.body_omitted && old && !old.body_omitted && old.updated_at === n.updated_at) {
             return { ...n, body_md: old.body_md, body_omitted: false };
           }
@@ -275,6 +287,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     setActiveTabId("");
     setSplitTabId(null);
     setBlocksLoaded(false);
+    setKnownAttachmentNodeIds(null);
   }
 
   function disposeClientIfNeeded(prev: TrackrClient | null | undefined) {
@@ -333,15 +346,39 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     let networkDone = false;
     const c = nextClient;
     const initialHashNodeId = parseNodeIdFromHash(window.location.hash);
+    // `loadSavedTabsState` consumes & deletes the legacy `trackr.tabs.v1` key on first read,
+    // so cache it per `wsId` across cached-preview -> delta/bootstrap reconciliation in one `connectTo`.
+    const savedTabsByWs = new Map<number, ReturnType<typeof loadSavedTabsState>>();
+    const readSavedTabsOnce = (wsId: number) => {
+      if (savedTabsByWs.has(wsId)) return savedTabsByWs.get(wsId) ?? null;
+      const loaded = loadSavedTabsState(normUrl, wsId);
+      savedTabsByWs.set(wsId, loaded);
+      return loaded;
+    };
 
-    const applySnapshot = (snap: Awaited<ReturnType<typeof readVaultSnapshot>>) => {
+    const applySnapshot = (
+      snap: Awaited<ReturnType<typeof readVaultSnapshot>>,
+      opts?: { allowPartialTabs?: boolean },
+    ) => {
       if (isStale() || !snap || networkDone || !snap.workspace || snap.nodes.length === 0) return;
       if (preferredWsId !== undefined && snap.workspace.id !== preferredWsId) return;
       const overlaidNodes = applyOfflineOpsToNodes(normUrl, snap.workspace.id, snap.nodes);
       const liveIds = new Set(overlaidNodes.map((n) => n.id));
-      // If the URL asks for a specific page that isn't in the cached snapshot yet, wait for live data.
-      if (initialHashNodeId !== null && !liveIds.has(initialHashNodeId)) return;
-      if (preferredPageId !== undefined && !liveIds.has(preferredPageId)) return;
+      // If the URL or saved tabs ask for a specific page that isn't in the cached snapshot yet,
+      // wait for live/delta data so we never overwrite saved tabs with a stale fallback.
+      if (!opts?.allowPartialTabs) {
+        if (initialHashNodeId !== null && !liveIds.has(initialHashNodeId)) return;
+        if (preferredPageId !== undefined && !liveIds.has(preferredPageId)) return;
+      }
+      const savedTabs = readSavedTabsOnce(snap.workspace.id);
+      if (!opts?.allowPartialTabs && savedTabs && savedTabs.tabs.length > 0) {
+        const missingSavedTarget = savedTabs.tabs.some(
+          (t) =>
+            (t.containerId > 0 && !liveIds.has(t.containerId)) ||
+            (t.openNodeId !== null && t.openNodeId > 0 && !liveIds.has(t.openNodeId)),
+        );
+        if (missingSavedTarget) return;
+      }
 
       hydratedFromCache = true;
       setSuppressHashPush(true);
@@ -376,7 +413,6 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           overlaidNodes[0] ??
           null;
         if (rootPage) {
-          const savedTabs = loadSavedTabsState(normUrl, snap.workspace.id);
           const restored =
             savedTabs &&
             reconcileSavedTabs(
@@ -408,8 +444,8 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       }
     };
 
-    // Hydrate from IndexedDB immediately when offline, or after a brief 140ms grace window
-    // on slow mobile connections (so fast local/LAN loads never flash stale cached data).
+    // Hydrate from IndexedDB immediately (0ms) so returning users paint at frame 0
+    // instead of blocking behind full `/api/v1/bootstrap` downloads.
     const bootMeta =
       typeof window !== "undefined" ? (window.__trackrBootMeta ?? null) : null;
     if (bootMeta?.user?.username && typeof window !== "undefined" && window.location?.origin) {
@@ -417,17 +453,14 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     } else if (bootMeta?.user?.username) {
       setSnapshotUserScope(bootMeta.user.username);
     }
+    const preBoot =
+      typeof window !== "undefined" ? window.__trackrBootBootstrap : undefined;
     const snapPromise = hadLoadedView
       ? Promise.resolve(null)
       : readVaultSnapshot(normUrl, preferredWsId).catch(() => null);
-    const cacheDelayMs =
-      (typeof navigator !== "undefined" && !navigator.onLine) || isNarrowViewport() ? 0 : 140;
-    const cacheTimer = hadLoadedView
-      ? undefined
-      : window.setTimeout(() => {
-          void snapPromise.then((snap) => applySnapshot(snap));
-        }, cacheDelayMs);
-    activeCacheTimer = cacheTimer;
+    if (!hadLoadedView && !preBoot) {
+      void snapPromise.then((snap) => applySnapshot(snap));
+    }
 
     try {
       // Single-request bootstrap collapses meta + models + forms + nodes + blocks + event cursor
@@ -438,16 +471,182 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         : isNarrowViewport()
           ? "0"
           : "auto";
+
+      // Delta-on-Boot fast path: when IndexedDB already hydrated a snapshot with a valid
+      // event cursor `snap.seq`, ask the server for only the delta since `snap.seq` instead
+      // of re-downloading the entire workspace via `/api/v1/bootstrap`.
+      let hasLegacyBrowserPrefs = false;
+      try {
+        if (typeof localStorage !== "undefined") {
+          hasLegacyBrowserPrefs =
+            localStorage.getItem("trackr.pinned.v1") !== null ||
+            localStorage.getItem("trackr.sidebarOrder.v1") !== null;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      if (
+        !hadLoadedView &&
+        !preBoot &&
+        !hasLegacyBrowserPrefs &&
+        !isRelayVaultUrl(normUrl) &&
+        !isLocalVaultUrl(normUrl) &&
+        (typeof navigator === "undefined" || navigator.onLine !== false)
+      ) {
+        const snap = await snapPromise;
+        if (isStale()) return;
+        if (snap && !hydratedFromCache) applySnapshot(snap);
+        if (
+          snap &&
+          snap.workspace &&
+          snap.nodes.length > 0 &&
+          typeof snap.seq === "number" &&
+          snap.seq > 0 &&
+          (preferredWsId === undefined || snap.workspace.id === preferredWsId)
+        ) {
+          let delta: Awaited<ReturnType<TrackrClient["eventsDelta"]>> | null = null;
+          let deltaUnsupported = false;
+          try {
+            delta = await c.eventsDelta(snap.workspace.id, snap.seq);
+          } catch (err) {
+            if (isStale()) return;
+            if (isAuthError(err)) {
+              if (await tryAdoptSavedSession(normUrl)) {
+                if (isStale()) return;
+                delta = await c.eventsDelta(snap.workspace.id, snap.seq);
+              } else {
+                throw err;
+              }
+            } else {
+              const msg = err instanceof Error ? err.message : String(err);
+              if (msg.includes("404")) {
+                deltaUnsupported = true;
+              } else {
+                throw err;
+              }
+            }
+          }
+          if (isStale()) return;
+          if (
+            !deltaUnsupported &&
+            delta &&
+            (delta.mode === "delta" || delta.mode === "noop") &&
+            Boolean(snap.metaSig && delta.meta_sig && snap.metaSig === delta.meta_sig)
+          ) {
+            const deltaNodes = delta.nodes ?? [];
+            const deltaDeleted = delta.deleted_ids ?? [];
+            const deltaBlocks = delta.updated_blocks ?? [];
+            const deltaDeletedBlocks = delta.deleted_block_ids ?? [];
+
+            const mergeNodesList = (base: TrackrNode[]): TrackrNode[] => {
+              if (deltaNodes.length === 0 && deltaDeleted.length === 0) return base;
+              const delSet = new Set(deltaDeleted);
+              const changedById = new Map(deltaNodes.map((n) => [n.id, n]));
+              const seen = new Set<number>();
+              const next: TrackrNode[] = [];
+              for (const existing of base) {
+                if (delSet.has(existing.id)) continue;
+                const upd = changedById.get(existing.id);
+                if (upd) {
+                  seen.add(existing.id);
+                  const dirty =
+                    isBodyDirtyFor(normUrl, snap.workspace.id, existing.id) ||
+                    (isBodyDirty ? isBodyDirty(existing.id) : false);
+                  next.push(dirty ? { ...upd, body_md: existing.body_md, body_omitted: false } : upd);
+                } else {
+                  next.push(existing);
+                }
+              }
+              for (const upd of deltaNodes) {
+                if (!seen.has(upd.id) && !delSet.has(upd.id)) next.push(upd);
+              }
+              return next;
+            };
+
+            const mergedNodesList = mergeNodesList(hydratedFromCache ? nodes() : snap.nodes);
+            const mergedBlocksList =
+              deltaBlocks.length > 0 || deltaDeletedBlocks.length > 0
+                ? mergeDeltaBlocks(hydratedFromCache ? allBlocks() : (snap.blocks ?? []), deltaBlocks, deltaDeletedBlocks)
+                : (hydratedFromCache ? allBlocks() : (snap.blocks ?? []));
+
+            // Self-healing guard: if a deep-link hash points at a node not present even after
+            // delta merge (e.g., DB reset on the same origin), fall through to full `/bootstrap`.
+            const postDeltaIds = new Set(mergedNodesList.map((n) => n.id));
+            const missingDeepLink =
+              initialHashNodeId !== null && !postDeltaIds.has(initialHashNodeId);
+            if (!missingDeepLink) {
+              if (!hydratedFromCache) {
+                const mergedSnap = {
+                  ...snap,
+                  nodes: mergedNodesList,
+                  blocks: mergedBlocksList,
+                  seq: typeof delta.seq === "number" ? delta.seq : snap.seq,
+                };
+                applySnapshot(mergedSnap, { allowPartialTabs: true });
+              } else {
+                if (deltaNodes.length > 0 || deltaDeleted.length > 0) {
+                  setRawNodes((prev) =>
+                    reconcileNodesById(prev, applyOfflineOpsToNodes(normUrl, snap.workspace.id, mergedNodesList)),
+                  );
+                }
+                if (deltaBlocks.length > 0 || deltaDeletedBlocks.length > 0) {
+                  setAllBlocks((prev) => reconcileBlocksById(prev, mergedBlocksList));
+                }
+              }
+              networkDone = true;
+              void patchVaultSnapshotDelta(normUrl, undefined, snap.workspace.id, {
+                changedNodes: deltaNodes,
+                deletedNodeIds: deltaDeleted,
+                changedBlocks: deltaBlocks,
+                deletedBlockIds: deltaDeletedBlocks,
+                seq: delta.seq,
+              });
+              setKnownAttachmentNodeIds(snap.attachmentNodeIds ?? null);
+              setLastSyncedEventSeq(typeof delta.seq === "number" ? delta.seq : snap.seq);
+              setEventCursorReady(true);
+              setConnected(true);
+              persistLastVault(normUrl);
+              saveLastSession({ url: normUrl, workspaceId: snap.workspace.id });
+              flush();
+              if (initialHashNodeId !== null) {
+                const target = nodes().find((n) => n.id === initialHashNodeId);
+                if (target) {
+                  setSuppressHashPush(true);
+                  try {
+                    openNode(target);
+                  } finally {
+                    setSuppressHashPush(false);
+                  }
+                }
+              }
+              return;
+            }
+          }
+        }
+      }
       const fetchInitial = async () => {
         let boot: Awaited<ReturnType<TrackrClient["bootstrap"]>> | null = null;
         if (!isRelayVaultUrl(normUrl) && !isLocalVaultUrl(normUrl)) {
-          try {
-            boot = await c.bootstrap(preferredWsId, {
-              includeBodies: mobileBootstrapMode,
-            });
-          } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err);
-            if (!msg.includes("404")) throw err;
+          const cachedBoot =
+            typeof window !== "undefined" ? window.__trackrBootBootstrap : undefined;
+          if (
+            cachedBoot &&
+            cachedBoot.url === normUrl &&
+            cachedBoot.includeBodies === mobileBootstrapMode &&
+            (cachedBoot.wsId === preferredWsId ||
+              (preferredWsId === undefined && cachedBoot.wsId === undefined))
+          ) {
+            window.__trackrBootBootstrap = undefined;
+            boot = cachedBoot.data;
+          } else {
+            try {
+              boot = await c.bootstrap(preferredWsId, {
+                includeBodies: mobileBootstrapMode,
+              });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              if (!msg.includes("404")) throw err;
+            }
           }
         }
         const meta = boot
@@ -482,9 +681,8 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       } else if (targetOrigin && (meta as { user?: unknown }).user === null) {
         setSnapshotUserScope(targetOrigin, "");
       }
-      if (cacheTimer !== undefined) window.clearTimeout(cacheTimer);
-      if (activeCacheTimer === cacheTimer) activeCacheTimer = undefined;
       networkDone = true;
+      setKnownAttachmentNodeIds(boot?.attachment_node_ids ?? null);
       setServerWorkspaces(meta.workspaces ?? []);
       const ws =
         (preferredWsId !== undefined
@@ -704,6 +902,8 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
             blocks: loadedBlocks,
             formsByModelId: loadedById,
             seq: useBoot && typeof boot?.event_seq === "number" ? boot.event_seq : undefined,
+            metaSig: useBoot ? boot?.meta_sig : undefined,
+            attachmentNodeIds: useBoot ? boot?.attachment_node_ids : undefined,
           });
         }
 
@@ -720,7 +920,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
             null;
 
           if (rootPage) {
-            const savedTabs = loadSavedTabsState(normUrl, ws.id);
+            const savedTabs = readSavedTabsOnce(ws.id);
             const restored =
               savedTabs &&
               reconcileSavedTabs(
@@ -779,8 +979,6 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         }
       }
     } catch (e) {
-      if (cacheTimer !== undefined) window.clearTimeout(cacheTimer);
-      if (activeCacheTimer === cacheTimer) activeCacheTimer = undefined;
       if (isStale()) return;
       networkDone = true;
       setConnected(false);
@@ -791,11 +989,14 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         }
         void purgeAuthCaches();
         setGlobalError("Session expired — reload to sign in.");
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("trackr:auth-required", { detail: { url: normUrl } }));
+        }
       } else {
         if (!hydratedFromCache) {
           const snap = await snapPromise;
           if (isStale()) return;
-          applySnapshot(snap);
+          applySnapshot(snap, { allowPartialTabs: true });
         }
         if (hydratedFromCache) {
           if (!silent) showToast("Offline — showing cached vault");
@@ -804,8 +1005,6 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
         }
       }
     } finally {
-      if (cacheTimer !== undefined) window.clearTimeout(cacheTimer);
-      if (activeCacheTimer === cacheTimer) activeCacheTimer = undefined;
       if (!isStale() && !silent) setConnecting(false);
     }
   }
@@ -832,6 +1031,16 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
           }
         } else {
           return "offline";
+        }
+      }
+      // Fast path: when the workspace is already loaded, catch up via eventsDelta
+      // instead of re-downloading the entire vault bootstrap after a brief drop.
+      if (workspace() !== null && nodes().length > 0 && catchUpViaDelta) {
+        const deltaRes = await catchUpViaDelta();
+        if (deltaRes === "ok") {
+          setConnected(true);
+          setGlobalError("");
+          return "connected";
         }
       }
       await connectTo(normUrl, workspace()?.id, undefined, {

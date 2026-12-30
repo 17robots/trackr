@@ -13,7 +13,7 @@ import type { AccountsTab } from "./modals/ServerAccountsModal";
 const VaultSwitcherPopover = lazy(() => import("./modals/VaultSwitcherPopover"), {
   export: "VaultSwitcherPopover",
 });
-import { createKeySelector, shallowArrayEqual } from "./reactive";
+import { createKeySelector, createSetSelector, shallowArrayEqual } from "./reactive";
 import { activeNodeDrag, clearNodeDrag, isDragLeavingElement, readDraggedNodeIds } from "./dragTransfer";
 import {
   bookmarkMatchesKey,
@@ -188,12 +188,31 @@ export function Sidebar(props: SidebarProps) {
     activeResizeCleanup?.();
     const startX = e.clientX;
     const startW = asideEl?.getBoundingClientRect().width ?? 256;
+    let rafId: number | null = null;
+    let pendingW: number | null = null;
     props.onResizingChange?.(true);
+    const flushWidth = () => {
+      rafId = null;
+      if (pendingW !== null) {
+        const w = pendingW;
+        pendingW = null;
+        props.onResizeWidth?.(w);
+      }
+    };
     const onMove = (ev: PointerEvent) => {
-      const next = Math.max(180, Math.min(440, Math.round(startW + (ev.clientX - startX))));
-      props.onResizeWidth?.(next);
+      pendingW = Math.max(180, Math.min(440, Math.round(startW + (ev.clientX - startX))));
+      if (rafId === null) rafId = window.requestAnimationFrame(flushWidth);
     };
     const cleanup = () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (pendingW !== null) {
+        const w = pendingW;
+        pendingW = null;
+        props.onResizeWidth?.(w);
+      }
       props.onResizingChange?.(false);
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
@@ -446,12 +465,6 @@ export function Sidebar(props: SidebarProps) {
     }
   }
 
-  interface FlatSidebarTreeMeta {
-    depth: number;
-    hasChildren: boolean;
-    expanded: boolean;
-  }
-
   const SIDEBAR_VIRTUAL_MIN_ROWS = 80;
   const SIDEBAR_VIRTUAL_OVERSCAN = 12;
 
@@ -460,65 +473,114 @@ export function Sidebar(props: SidebarProps) {
   const [treeScrollTop, setTreeScrollTop] = createSignal(0);
   const [treeViewportH, setTreeViewportH] = createSignal(640);
   const [treeRowHeight, setTreeRowHeight] = createSignal(28);
+  const [treeOffsetTop, setTreeOffsetTop] = createSignal(0);
+  const [focusedTreeId, setFocusedTreeId] = createSignal<number | null>(null);
+
+  const expandedIdSet = createMemo(() => {
+    const exp = props.expanded;
+    const set = new Set<number>();
+    for (const k in exp) {
+      if (exp[Number(k)]) set.add(Number(k));
+    }
+    return set;
+  });
+  const isExpandedId = createSetSelector(expandedIdSet);
+
+  // Structural per-row metadata (depth + hasChildren) depends only on tree hierarchy,
+  // never on `props.expanded`, so toggling a folder does not fan out to every visible row.
+  const structuralTreeMeta = createMemo(() => {
+    const meta = new Map<number, { depth: number; hasChildren: boolean }>();
+    const visit = (list: TrackrNode[], depth: number) => {
+      for (let i = 0; i < list.length; i++) {
+        const page = list[i];
+        if (meta.has(page.id)) continue;
+        const kids = props.childPages(page.id);
+        meta.set(page.id, { depth, hasChildren: kids.length > 0 });
+        if (kids.length > 0 && depth < 32) {
+          visit(kids, depth + 1);
+        }
+      }
+    };
+    visit(sortedRootPages(), 0);
+    return meta;
+  });
 
   // Flatten the visible expanded page tree once per structural/expand/sort change so each parent's
   // children are sorted once, `<For>` keys directly on stable `TrackrNode` identity (zero DOM
   // teardown of unrelated rows on folder toggle), and large trees (>80 rows) virtualize smoothly.
   const flatTreeState = createMemo<{
     pages: TrackrNode[];
-    metaById: Map<number, FlatSidebarTreeMeta>;
     hasAnyCollapsed: boolean;
   }>(() => {
     const exp = props.expanded;
     const pages: TrackrNode[] = [];
-    const metaById = new Map<number, FlatSidebarTreeMeta>();
+    const seen = new Set<number>();
     let hasAnyCollapsed = false;
     const visit = (list: TrackrNode[], depth: number) => {
       for (let i = 0; i < list.length; i++) {
         const page = list[i];
-        if (metaById.has(page.id)) continue;
+        if (seen.has(page.id)) continue;
+        seen.add(page.id);
         const rawKids = props.childPages(page.id);
         const hasChildren = rawKids.length > 0;
         const isExp = hasChildren && Boolean(exp[page.id]);
         if (hasChildren && !isExp) hasAnyCollapsed = true;
         pages.push(page);
-        metaById.set(page.id, { depth, hasChildren, expanded: isExp });
         if (isExp && depth < 32) {
           visit(sortPages(rawKids), depth + 1);
         }
       }
     };
     visit(sortedRootPages(), 0);
-    return { pages, metaById, hasAnyCollapsed };
+    return { pages, hasAnyCollapsed };
   });
+
+  const rovingTabTargetId = createMemo<number | null>(() => {
+    const f = focusedTreeId();
+    if (f !== null && structuralTreeMeta().has(f)) return f;
+    if (props.currentPageId !== null && structuralTreeMeta().has(props.currentPageId)) {
+      return props.currentPageId;
+    }
+    return flatTreeState().pages[0]?.id ?? null;
+  });
+  const isRovingTabStop = createKeySelector(rovingTabTargetId);
 
   createEffect(
     () => ({
       scrollEl: sidebarScrollEl(),
+      treeEl: treeContainerEl(),
       enabled: flatTreeState().pages.length > SIDEBAR_VIRTUAL_MIN_ROWS,
+      pinnedCount: props.pinnedIds.length,
     }),
-    ({ scrollEl, enabled }) => {
+    ({ scrollEl, treeEl, enabled }) => {
       if (!scrollEl || !enabled) return;
       let rafId = 0;
-      const syncMetrics = () => {
+      const measureLayout = () => {
+        if (scrollEl.clientHeight > 0) setTreeViewportH(scrollEl.clientHeight);
+        if (treeEl) {
+          setTreeOffsetTop(Math.max(0, treeEl.offsetTop - scrollEl.offsetTop));
+          const firstItem = treeEl.querySelector<HTMLElement>(".tree-item");
+          if (firstItem && firstItem.offsetHeight >= 20) {
+            setTreeRowHeight(firstItem.offsetHeight + 1);
+          }
+        }
+      };
+      const syncScroll = () => {
         rafId = 0;
         setTreeScrollTop(scrollEl.scrollTop);
-        if (scrollEl.clientHeight > 0) setTreeViewportH(scrollEl.clientHeight);
-        const firstItem = treeContainerEl()?.querySelector<HTMLElement>(".tree-item");
-        if (firstItem && firstItem.offsetHeight >= 20) {
-          setTreeRowHeight(firstItem.offsetHeight + 1);
-        }
       };
       const onScroll = () => {
         if (rafId) return;
-        rafId = requestAnimationFrame(syncMetrics);
+        rafId = requestAnimationFrame(syncScroll);
       };
-      syncMetrics();
+      measureLayout();
+      setTreeScrollTop(scrollEl.scrollTop);
       scrollEl.addEventListener("scroll", onScroll, { passive: true });
       let ro: ResizeObserver | null = null;
       if (typeof ResizeObserver !== "undefined") {
-        ro = new ResizeObserver(onScroll);
+        ro = new ResizeObserver(measureLayout);
         ro.observe(scrollEl);
+        if (treeEl) ro.observe(treeEl);
       }
       onCleanup(() => {
         if (rafId) cancelAnimationFrame(rafId);
@@ -537,11 +599,9 @@ export function Sidebar(props: SidebarProps) {
       if (rows.length <= SIDEBAR_VIRTUAL_MIN_ROWS) return;
       const idx = rows.findIndex((p) => p.id === renameId);
       const scrollEl = sidebarScrollEl();
-      const treeEl = treeContainerEl();
       if (idx < 0 || !scrollEl) return;
       const rowH = Math.max(20, treeRowHeight());
-      const offsetTop = treeEl ? Math.max(0, treeEl.offsetTop - scrollEl.offsetTop) : 0;
-      const targetY = offsetTop + idx * rowH;
+      const targetY = treeOffsetTop() + idx * rowH;
       if (targetY < scrollEl.scrollTop || targetY + rowH > scrollEl.scrollTop + scrollEl.clientHeight) {
         scrollEl.scrollTop = Math.max(0, targetY - scrollEl.clientHeight / 3);
         setTreeScrollTop(scrollEl.scrollTop);
@@ -556,11 +616,7 @@ export function Sidebar(props: SidebarProps) {
         return { items: rows, topPad: 0, bottomPad: 0 };
       }
       const rowH = Math.max(20, treeRowHeight());
-      const scrollEl = sidebarScrollEl();
-      const treeEl = treeContainerEl();
-      const treeOffsetTop =
-        scrollEl && treeEl ? Math.max(0, treeEl.offsetTop - scrollEl.offsetTop) : 0;
-      const relTop = Math.max(0, treeScrollTop() - treeOffsetTop);
+      const relTop = Math.max(0, treeScrollTop() - treeOffsetTop());
       const vpH = Math.max(240, treeViewportH());
       const startIdx = Math.max(0, Math.floor(relTop / rowH) - SIDEBAR_VIRTUAL_OVERSCAN);
       const endIdx = Math.min(
@@ -582,10 +638,10 @@ export function Sidebar(props: SidebarProps) {
   );
 
   function renderFlatTreeRow(page: TrackrNode) {
-    const meta = () => flatTreeState().metaById.get(page.id);
+    const meta = () => structuralTreeMeta().get(page.id);
     const depth = () => meta()?.depth ?? 0;
     const hasChildren = () => meta()?.hasChildren ?? false;
-    const isExp = () => meta()?.expanded ?? false;
+    const isExp = () => hasChildren() && isExpandedId(page.id);
     const isActive = () =>
       isActivePage(page.id) &&
       props.containerTab === "page" &&
@@ -613,7 +669,8 @@ export function Sidebar(props: SidebarProps) {
         role="treeitem"
         aria-level={depth() + 1}
         aria-expanded={hasChildren() ? (isExp() ? "true" : "false") : undefined}
-        tabindex={0}
+        tabindex={isRovingTabStop(page.id) ? 0 : -1}
+        onFocus={() => setFocusedTreeId(page.id)}
         draggable={isRenaming() || !canEdit() ? "false" : "true"}
         title="Click to open · Double-click to rename · Drag to reorder · Right-click for options"
         onDragStart={(e) => {
