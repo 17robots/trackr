@@ -1,6 +1,7 @@
 // @mentions extraction and persistent Notifications Inbox (`notifications`).
 
 use "core/io"
+use "core/mem"
 use "core/strings"
 use orm "../deps/dyn_orm/orm"
 
@@ -24,9 +25,9 @@ pub fn ensure_notification_tables(db: *const orm.Db) !io.IoErr in region {
     db,
     "CREATE TABLE IF NOT EXISTS notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, recipient TEXT NOT NULL, actor TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'mention', node_id INTEGER, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', read_at TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)",
   )
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_notifications_ws_recip ON notifications(workspace_id, recipient, id)") catch 0
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_notifications_ws_lower_recip ON notifications(workspace_id, lower(recipient), read_at, id)") catch 0
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_notifications_ws_id ON notifications(workspace_id, id)") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_notifications_ws_recip ON notifications(workspace_id, recipient, id)") catch {}
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_notifications_ws_lower_recip ON notifications(workspace_id, lower(recipient), read_at, id)") catch {}
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_notifications_ws_id ON notifications(workspace_id, id)") catch {}
 }
 
 fn is_mention_char(c: u8) bool {
@@ -75,7 +76,7 @@ pub fn extract_mentions(text: str) []str in region {
       if end > start && end - start <= 64 {
         cand := text[start..end]
         if !contains_mention_icase(out[..], cand) {
-          #push(&out, #clone(cand))
+          #push(&out, mem.clone(cand))
         }
       }
       i = end
@@ -143,7 +144,7 @@ pub fn create_notification(
       now,
     )
   }
-  row := orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id") catch (.{})
+  row := orm.one_sql<IdRow>(&eng.db, "SELECT last_insert_rowid() AS id") catch .{}
   prune_workspace_notifications(eng, workspace_id)
   return row.id
 }
@@ -161,7 +162,7 @@ fn prune_workspace_notifications(eng: *Engine, workspace_id: i64) in region {
       "DELETE FROM notifications WHERE workspace_id = {} AND id <= {}",
       workspace_id,
       cutoff[0].id,
-    ) catch 0
+    ) catch {}
   }
 }
 
@@ -246,7 +247,7 @@ pub fn count_unread_notifications(eng: *const Engine, workspace_id: i64, recipie
       &eng.db,
       "SELECT COUNT(*) AS id FROM notifications WHERE workspace_id = {} AND read_at = ''",
       workspace_id,
-    ) catch (.{})
+    ) catch .{}
     return r.id
   }
   r := orm.one_sql<IdRow>(
@@ -254,7 +255,7 @@ pub fn count_unread_notifications(eng: *const Engine, workspace_id: i64, recipie
     "SELECT COUNT(*) AS id FROM notifications WHERE workspace_id = {} AND lower(recipient) = lower({}) AND read_at = ''",
     workspace_id,
     recip,
-  ) catch (.{})
+  ) catch .{}
   return r.id
 }
 

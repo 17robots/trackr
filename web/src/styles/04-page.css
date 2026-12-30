@@ -791,6 +791,14 @@
   flex-shrink: 0;
 }
 
+.page-header.title-hidden {
+  gap: 0;
+}
+
+.page-header.title-hidden .page-header-bar {
+  min-height: 22px;
+}
+
 .page-header-bar {
   display: flex;
   align-items: center;
@@ -826,12 +834,28 @@
   opacity: 1;
 }
 
-.page-header.in-peek .page-header-bar {
+.page-header.in-peek .page-header.title-hidden {
+  gap: 0;
+}
+
+.page-header.title-hidden .page-header-bar {
+  min-height: 22px;
+}
+
+.page-header-bar {
   opacity: 0.85;
 }
 
 .page-header.in-peek:hover .page-header-bar,
-.page-header.in-peek:focus-within .page-header-bar {
+.page-header.in-peek:focus-within .page-header.title-hidden {
+  gap: 0;
+}
+
+.page-header.title-hidden .page-header-bar {
+  min-height: 22px;
+}
+
+.page-header-bar {
   opacity: 1;
 }
 
@@ -1041,10 +1065,19 @@
   flex-direction: column;
 }
 
+.node-page-shell.full-width > .node-page-scroll:not(.node-page-scroll-fullpage-db),
+:root[data-readable-width="off"] .node-page-shell:not(.standard-width) > .node-page-scroll:not(.node-page-scroll-fullpage-db) {
+  padding: 12px 16px 48px;
+}
+
 .node-page-scroll.node-page-scroll-fullpage-db {
   padding: 6px 16px 10px;
   overflow: hidden;
   scrollbar-gutter: auto;
+}
+
+.node-page-scroll.node-page-scroll-fullpage-db.full-bleed {
+  padding: 0;
 }
 
 .node-page-inner {
@@ -1062,7 +1095,7 @@
 }
 
 /* Global Readable Line Length toggle (`trackr:readable-line-length` -> data-readable-width="on|off") */
-:root[data-readable-width="off"] .node-page-inner:not(.fullpage-db),
+:root[data-readable-width="off"] .node-page-shell:not(.standard-width) .node-page-inner:not(.fullpage-db),
 :root[data-readable-width="off"] .md-preview.expanded,
 :root[data-readable-width="off"] .backlinks-panel {
   max-width: 100%;
@@ -1082,6 +1115,35 @@
 .node-page-inner.fullpage-db > .page-header {
   padding-bottom: 2px;
   margin-bottom: 0;
+}
+
+.node-page-inner.fullpage-db.full-bleed {
+  gap: 0;
+}
+
+.node-page-inner.fullpage-db.full-bleed > .page-header {
+  padding: 6px 14px 2px;
+}
+
+.node-page-inner.fullpage-db.full-bleed > .page-header.title-hidden {
+  padding: 2px 12px 0;
+}
+
+.node-page-inner.fullpage-db.full-bleed > .page-props-section.has-props,
+.node-page-inner.fullpage-db.full-bleed > .page-props-section.props-collapsed,
+.node-page-inner.fullpage-db.full-bleed > .page-props-section.is-adding {
+  padding: 2px 14px 4px;
+}
+
+.node-page-inner.fullpage-db.full-bleed > .hidden-children-banner,
+.node-page-inner.fullpage-db.full-bleed .page-notes-wrap {
+  margin-left: 14px;
+  margin-right: 14px;
+}
+
+:is(.node-page-inner.fullpage-db, .node-page-inner.hide-title)
+  > .page-props-section:not(.has-props):not(.props-collapsed):not(.is-adding):not(:focus-within) {
+  display: none;
 }
 
 .hidden-children-banner {

@@ -7,6 +7,7 @@
 
 use "core/encoding/hex"
 use json "core/encoding/json"
+use "core/mem"
 use "core/strings"
 use random "std/crypto/random"
 use core "../core"
@@ -84,7 +85,7 @@ nocopy struct PublishPageIndex {
 
 fn build_publish_page_index(pages: []const PublishRenderPage) PublishPageIndex in region out {
   idx := PublishPageIndex{
-    next_sibling: #alloc([]usize, pages.len),
+    next_sibling: #alloc_many(usize, pages.len),
   }
   #reserve(&idx.by_title_lower, pages.len)
   #reserve(&idx.by_slug, pages.len)
@@ -101,30 +102,30 @@ fn build_publish_page_index(pages: []const PublishRenderPage) PublishPageIndex i
         region tscratch(tbuf[..]) {
           tl := strings.ascii_lower(raw_title)
           if !(tl in idx.by_title_lower) {
-            in out { idx.by_title_lower[#clone(tl)] = i }
+            in out { #set(&idx.by_title_lower, mem.clone(tl), i) }
           }
         }
       } else {
-        region tscratch(block: 4 * 1024) {
+        region tscratch {
           tl := strings.ascii_lower(raw_title)
           if !(tl in idx.by_title_lower) {
-            in out { idx.by_title_lower[#clone(tl)] = i }
+            in out { #set(&idx.by_title_lower, mem.clone(tl), i) }
           }
         }
       }
     }
     sl := pages[i].slug
     if sl.len > 0 && !(sl in idx.by_slug) {
-      idx.by_slug[sl] = i
+      #set(&idx.by_slug, sl, i)
     }
     ps := pages[i].parent_slug
-    prev := last_child[ps] catch pages.len
-    if prev < pages.len {
-      idx.next_sibling[prev] = i
+    prev_p := #get(&last_child, ps) catch nil
+    if prev_p != nil {
+      idx.next_sibling[prev_p.*] = i
     } else {
-      idx.first_child[ps] = i
+      #set(&idx.first_child, ps, i)
     }
-    last_child[ps] = i
+    #set(&last_child, ps, i)
   }
   return #take(&idx)
 }
@@ -200,19 +201,19 @@ pub fn extract_blob_hash_from_url(raw: str) str {
 // Scans markdown body + cover for referenced blob hashes so only published blobs are ever served.
 pub fn collect_markdown_blob_hashes(md: str, cover: str, out: *map[str]bool) in region {
   ch := extract_blob_hash_from_url(cover)
-  if ch.len == 64 { out.*[ch] = true }
+  if ch.len == 64 { #set(out, ch, true) }
   i: usize = 0
   for i < md.len {
     if i + 5 < md.len && md[i..i + 5] == "blob:" {
       if i + 69 <= md.len && core.is_valid_blob_hash(md[i + 5..i + 69]) {
-        out.*[md[i + 5..i + 69]] = true
+        #set(out, md[i + 5..i + 69], true)
         i += 69
         continue
       }
     }
     if i + 7 < md.len && md[i..i + 7] == "/blobs/" {
       if i + 71 <= md.len && core.is_valid_blob_hash(md[i + 7..i + 71]) {
-        out.*[md[i + 7..i + 71]] = true
+        #set(out, md[i + 7..i + 71], true)
         i += 71
         continue
       }
@@ -271,27 +272,27 @@ fn find_published_page_idx_fast(idx: *const PublishPageIndex, pages_len: usize, 
     buf: [512]u8
     region scratch(buf[..]) {
       low := strings.ascii_lower(clean)
-      ti := idx.by_title_lower[low] catch pages_len
-      if ti < best { best = ti }
-      si := idx.by_slug[low] catch pages_len
-      if si < best { best = si }
+      tp := #get(&idx.by_title_lower, low) catch nil
+      if tp != nil && tp.* < best { best = tp.* }
+      sp := #get(&idx.by_slug, low) catch nil
+      if sp != nil && sp.* < best { best = sp.* }
       slug_cand := core.normalize_publish_slug(clean)
       if slug_cand.len > 0 {
-        ci := idx.by_slug[slug_cand] catch pages_len
-        if ci < best { best = ci }
+        cp := #get(&idx.by_slug, slug_cand) catch nil
+        if cp != nil && cp.* < best { best = cp.* }
       }
     }
   } else {
-    region scratch(block: 4 * 1024) {
+    region scratch {
       low := strings.ascii_lower(clean)
-      ti := idx.by_title_lower[low] catch pages_len
-      if ti < best { best = ti }
-      si := idx.by_slug[low] catch pages_len
-      if si < best { best = si }
+      tp := #get(&idx.by_title_lower, low) catch nil
+      if tp != nil && tp.* < best { best = tp.* }
+      sp := #get(&idx.by_slug, low) catch nil
+      if sp != nil && sp.* < best { best = sp.* }
       slug_cand := core.normalize_publish_slug(clean)
       if slug_cand.len > 0 {
-        ci := idx.by_slug[slug_cand] catch pages_len
-        if ci < best { best = ci }
+        cp := #get(&idx.by_slug, slug_cand) catch nil
+        if cp != nil && cp.* < best { best = cp.* }
       }
     }
   }
@@ -322,7 +323,7 @@ fn build_publish_link_graph(pages: []const PublishRenderPage, idx: *const Publis
           if to_i >= 0 && #cast(usize, to_i) != pi {
             edge := PublishLinkEdge{ from_idx: pi, to_idx: #cast(usize, to_i) }
             if !(edge in seen_edges) {
-              seen_edges[edge] = true
+              #set(&seen_edges, edge, true)
               #push(&edges, edge)
             }
           }
@@ -642,7 +643,7 @@ fn render_rich_markdown(
 
     // GFM Markdown table
     if strings.contains(trimmed, "|") && li + 1 < lines.len && is_table_sep_line(lines[li + 1]) {
-      region tbl_scratch(block: 32 * 1024) {
+      region tbl_scratch {
         hdr := split_table_cells(trimmed)
         li += 2
         in out {
@@ -655,7 +656,7 @@ fn render_rich_markdown(
           strings.push(b, "</tr></thead><tbody>")
         }
         for li < lines.len && strings.contains(strings.trim(lines[li]), "|") && strings.trim(lines[li]).len > 0 {
-          region row_scratch(block: 16 * 1024) {
+          region row_scratch(from: &tbl_scratch) {
             cells := split_table_cells(lines[li])
             in out {
               strings.push(b, "<tr>")
@@ -798,7 +799,8 @@ fn render_nav_tree_nodes(
   depth: i64,
 ) in region {
   if depth > 12 { return }
-  cur := page_idx.first_child[parent_slug] catch pages.len
+  first_p := #get(&page_idx.first_child, parent_slug) catch { return }
+  cur := first_p.*
   if cur >= pages.len { return }
   strings.push(b, "<ul class=\"pub-nav-list\">")
   for cur < pages.len {

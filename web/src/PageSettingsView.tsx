@@ -14,6 +14,7 @@ import { PagePermissionsPanel } from "./PagePermissionsPanel";
 import { IconLock } from "./Icons";
 import { ReportsPanel } from "./ReportsPanel";
 import { canEdit, parsePagePolicy } from "./app/access";
+import { isCollectionPage } from "./pageView";
 import {
   parseBulkImportText,
   type ReportDef,
@@ -49,6 +50,7 @@ export interface PageSettingsViewProps {
   // General & Templates
   onRenamePage: (nextTitle: string) => Promise<void>;
   onToggleFullWidth: (fullWidth: boolean) => void;
+  onToggleHideTitle?: (hideTitle: boolean) => void;
   onMovePage?: () => void;
   onSaveAsTemplate: () => Promise<void>;
   onOpenTemplate: (tpl: TrackrNode) => void;
@@ -111,8 +113,18 @@ export function PageSettingsView(props: PageSettingsViewProps) {
         };
       });
 
-  const isFullWidth = () =>
-    props.page.props.full_width === true || props.page.props.full_width === "true";
+  const isFullWidth = () => {
+    const raw = props.page.props.full_width;
+    if (raw === true || raw === "true") return true;
+    if (raw === false || raw === "false") return false;
+    if (isCollectionPage(props.page)) {
+      const db = props.canvasBlocks.find((b) => b.kind === "collection");
+      if (db) return parseFlatDcf(db.config_dcf).item_width === "full";
+    }
+    return false;
+  };
+  const isTitleHidden = () =>
+    props.page.props._hide_title === true || props.page.props._hide_title === "true";
 
   const [bulkText, setBulkText] = createSignal("");
   const [bulkTargetCol, setBulkTargetCol] = createSignal("");
@@ -287,6 +299,20 @@ export function PageSettingsView(props: PageSettingsViewProps) {
                 />
                 <span>Full-width page</span>
               </label>
+
+              <Show when={props.onToggleHideTitle}>
+                <label class="popover-check-row" style="padding: 4px 0">
+                  <input
+                    type="checkbox"
+                    disabled={!canEdit()}
+                    checked={isTitleHidden()}
+                    onChange={(e) => {
+                      if (canEdit()) props.onToggleHideTitle?.(e.currentTarget.checked);
+                    }}
+                  />
+                  <span>Hide page title</span>
+                </label>
+              </Show>
 
               <div
                 class="row"

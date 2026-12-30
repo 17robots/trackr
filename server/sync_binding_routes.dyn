@@ -6,6 +6,7 @@
 
 use "core/io"
 use json "core/encoding/json"
+use "core/mem"
 use "core/strings"
 use "std/net/http"
 use core "../core"
@@ -56,7 +57,7 @@ fn handle_list_sync_bindings(res: *http.Response, req: *const http.Request, app:
     for l in links {
       size += 256 + jsize(l.connection_name) + jsize(l.external_id) + jsize(l.external_url) + jsize(l.field_map_json)
     }
-    w := json.writer(#alloc([]u8, size))
+    w := json.writer(#alloc_many(u8, size))
     json.object_begin(&w)
     json.key(&w, "bindings")
     json.array_begin(&w)
@@ -73,8 +74,8 @@ fn handle_upsert_sync_binding(res: *http.Response, req: *const http.Request, app
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     node_id := json.get<i64>(doc, "node_id") catch 0
@@ -107,7 +108,7 @@ fn handle_upsert_sync_binding(res: *http.Response, req: *const http.Request, app
           err_status = 400
           m := core.last_error(app.engine)
           if m.len == 0 { m = "failed to save sync binding" }
-          err_msg = #clone(m)
+          err_msg = mem.clone(m)
           break
         }
       }
@@ -116,7 +117,7 @@ fn handle_upsert_sync_binding(res: *http.Response, req: *const http.Request, app
       try send_json(res, err_status, encode_error(err_msg))
       return
     }
-    w := json.writer(#alloc([]u8, 512 + jsize(saved.field_map_json)))
+    w := json.writer(#alloc_many(u8, 512 + jsize(saved.field_map_json)))
     json.object_begin(&w)
     json.key(&w, "binding")
     write_sync_link(&w, saved)
@@ -138,7 +139,7 @@ fn handle_delete_sync_binding(res: *http.Response, req: *const http.Request, app
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      _ = core.delete_sync_link(app.engine, ws_id, id) catch {}
+      core.delete_sync_link(app.engine, ws_id, id) catch {}
     }
     try send_json(res, 200, "{\"ok\":true}")
   }
@@ -150,8 +151,8 @@ fn handle_reconcile_sync_binding(res: *http.Response, req: *const http.Request, 
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     conn := strings.trim(json.get<str>(doc, "connection_name") catch "")
@@ -187,7 +188,7 @@ fn handle_reconcile_sync_binding(res: *http.Response, req: *const http.Request, 
       try send_json(res, 404, encode_error("sync binding not found"))
       return
     }
-    w := json.writer(#alloc([]u8, 256))
+    w := json.writer(#alloc_many(u8, 256))
     json.object_begin(&w)
     json.field(&w, "node_id", node_id)
     json.field(&w, "direction", dir_str)

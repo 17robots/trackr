@@ -31,6 +31,7 @@ use "core/bytes"
 use crypto_core "core/crypto/core"
 use "core/crypto/sha256"
 use "core/io"
+use "core/mem"
 use "core/parse"
 use "core/slice"
 use "core/sync/atomic"
@@ -185,7 +186,7 @@ fn auth_cache_get_user(tok: str, epoch: u64, now: i64, out: *core.User) bool in 
     }
   }
   if !found { return false }
-  out.username = #clone(#cast(str, uname_buf[..uname_len]))
+  out.username = mem.clone(#cast(str, uname_buf[..uname_len]))
   return true
 }
 
@@ -438,7 +439,7 @@ fn resolve_hook_vault_access(req: *const http.Request, slot: *VaultSlot, sub: st
   hook_caller_authed = false
   hook_caller_forbidden = false
   region req_reg(label: "server.resolve_hook_vault_access", limit: 4 * 1024 * 1024) {
-    name := #clone(slot.name)
+    name := mem.clone(slot.name)
     bearer := bearer_token(req)
     if bearer.len > 0 {
       owner := request_owner(&slot.app, req)
@@ -559,7 +560,7 @@ fn check_vault_access(res: *http.Response, req: *const http.Request, slot: *Vaul
     return true
   }
   region req_reg(label: "server.check_vault_access", limit: 4 * 1024 * 1024) {
-    name := #clone(slot.name)
+    name := mem.clone(slot.name)
     // The vault's own access tokens (trackr token new) and synced devices.
     bearer := bearer_token(req)
     if bearer.len > 0 {
@@ -709,7 +710,7 @@ fn write_user(w: *json.Writer, u: core.User) {
 }
 
 fn encode_user(u: core.User) str in region {
-  w := json.writer(#alloc([]u8, 512 + 6 * (u.username.len + u.created_at.len)))
+  w := json.writer(#alloc_many(u8, 512 + 6 * (u.username.len + u.created_at.len)))
   write_user(&w, u)
   return json.finish(&w) catch EncodeFailed
 }
@@ -725,7 +726,7 @@ fn body_bool(v: *const json.Value, key: str) bool {
 }
 
 fn send_session(res: *http.Response, req: *const http.Request, user: core.User, token: str) !io.IoErr in region {
-  w := json.writer(#alloc([]u8, 1024 + 6 * (user.username.len + token.len)))
+  w := json.writer(#alloc_many(u8, 1024 + 6 * (user.username.len + token.len)))
   json.object_begin(&w)
   json.field(&w, "token", token)
   json.key(&w, "user")
@@ -1095,7 +1096,7 @@ fn handle_register_inner(res: *http.Response, req: *const http.Request) !io.IoEr
       }
       if created.id != 0 {
         if used_invite {
-          _ = core.consume_invite(accounts_db(), inv.code) catch .{}
+          _ = core.consume_invite(accounts_db(), inv.code) catch {}
           if inv_org.id > 0 {
             added := true
             core.add_org_member_within_seats(accounts_db(), inv_org.id, created.id, "member") catch {
@@ -1104,7 +1105,7 @@ fn handle_register_inner(res: *http.Response, req: *const http.Request) !io.IoEr
             if added {
               org_joined = true
               org_vs := core.list_org_vaults(accounts_db(), inv_org.id)
-              if org_vs.len > 0 { org_landing_vault = #clone(org_vs[0]) }
+              if org_vs.len > 0 { org_landing_vault = mem.clone(org_vs[0]) }
             }
           }
         }
@@ -1173,7 +1174,7 @@ fn handle_register_inner(res: *http.Response, req: *const http.Request) !io.IoEr
   if !assigned_vault && user.can_create_vaults != 0 {
     slot_idx := create_personal_vault_for_user(user.username)
     if slot_idx != NoVault {
-      slot_name := #clone(vault_slot(slot_idx).name)
+      slot_name := mem.clone(vault_slot(slot_idx).name)
       owner_ok := true
       sq.checkout(&accounts_gate)
       core.set_member(accounts_db(), slot_name, user.id, "owner") catch err {
@@ -1185,7 +1186,7 @@ fn handle_register_inner(res: *http.Response, req: *const http.Request) !io.IoEr
     }
   }
   console.println("trackr: registered account {}", user.username)
-  w := json.writer(#alloc([]u8, 1024 + 6 * (user.username.len + token.len + landing_vault.len)))
+  w := json.writer(#alloc_many(u8, 1024 + 6 * (user.username.len + token.len + landing_vault.len)))
   json.object_begin(&w)
   json.field(&w, "token", token)
   if landing_vault.len > 0 {
@@ -1268,7 +1269,7 @@ fn handle_invites(res: *http.Response, req: *const http.Request, user: core.User
         )
         emailed = send_resend_email(invite_email, "You're invited to Trackr", html)
       }
-      w := json.writer(#alloc([]u8, 1024 + 6 * (inv.code.len + inv.vault.len + inv.role.len + invite_url.len)))
+      w := json.writer(#alloc_many(u8, 1024 + 6 * (inv.code.len + inv.vault.len + inv.role.len + invite_url.len)))
       json.object_begin(&w)
       json.field(&w, "code", inv.code)
       json.field(&w, "vault", inv.vault)
@@ -1289,7 +1290,7 @@ fn handle_invites(res: *http.Response, req: *const http.Request, user: core.User
       allow_db := core.open_signup_enabled(accounts_db())
       invites := core.list_invites(accounts_db()) catch []
       sq.checkin(&accounts_gate)
-      w := json.writer(#alloc([]u8, 512 + invites.len * 512))
+      w := json.writer(#alloc_many(u8, 512 + invites.len * 512))
       json.object_begin(&w)
       json.field(&w, "allow_signup", is_allow_signup() || allow_db)
       json.field(&w, "allow_signup_forced", is_allow_signup())
@@ -1368,7 +1369,7 @@ fn handle_server_settings(res: *http.Response, req: *const http.Request, user: c
   enforce_now := is_enforce_plans() || core.enforce_plans_enabled(accounts_db())
   sso_now := sso_only_effective()
   sq.checkin(&accounts_gate)
-  w := json.writer(#alloc([]u8, 384))
+  w := json.writer(#alloc_many(u8, 384))
   json.object_begin(&w)
   json.field(&w, "allow_signup", allow_now)
   json.field(&w, "allow_signup_forced", is_allow_signup())
@@ -1429,7 +1430,7 @@ fn handle_plans(res: *http.Response, user: core.User) !io.IoErr in region {
   }
   sq.checkin(&accounts_gate)
 
-  w := json.writer(#alloc([]u8, 8192 + all_plans.len * 384))
+  w := json.writer(#alloc_many(u8, 8192 + all_plans.len * 384))
   json.object_begin(&w)
   json.field(&w, "enforce_plans", enforced)
   json.field(&w, "enforce_plans_forced", is_enforce_plans())
@@ -1496,7 +1497,7 @@ fn handle_cloud_stripe_webhook(res: *http.Response, req: *const http.Request) !i
     core.record_audit(accounts_db(), 0, "stripe", "plan.stripe_webhook", outcome.email, strings.format("{} -> {}", outcome.event_type, outcome.plan), client_ip)
   }
   sq.checkin(&accounts_gate)
-  w := json.writer(#alloc([]u8, 512))
+  w := json.writer(#alloc_many(u8, 512))
   json.object_begin(&w)
   json.field(&w, "received", true)
   json.field(&w, "event_type", outcome.event_type)
@@ -1583,16 +1584,18 @@ fn handle_me(res: *http.Response, user: core.User) !io.IoErr in region {
     idx := idxs[i]
     if !acquire_vault_idx_by_idx(idx) { continue }
     defer release_vault_idx(idx)
-    role := roles_map[vault_slot(idx).name] catch ""
+    rp := #get(&roles_map, vault_slot(idx).name) catch nil
+    role := ""
+    if rp != nil { role = rp.* }
     if role.len == 0 && user.is_admin == 0 { continue }
-    vname := #clone(vault_slot(idx).name)
+    vname := mem.clone(vault_slot(idx).name)
     vtitle := vault_slot_title(vault_slot(idx))
     #push(&vnames, vname)
     #push(&vtitles, vtitle)
     #push(&vroles, role)
     size += 128 + 12 * (vname.len + vtitle.len)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "user")
   write_user(&w, user)
@@ -1710,7 +1713,7 @@ fn handle_sessions(res: *http.Response, req: *const http.Request, user: core.Use
     defer sq.checkin(&accounts_gate)
     list = core.list_sessions(accounts_db(), user.id) catch []
   }
-  w := json.writer(#alloc([]u8, 256 + list.len * 256))
+  w := json.writer(#alloc_many(u8, 256 + list.len * 256))
   json.object_begin(&w)
   json.key(&w, "sessions")
   json.array_begin(&w)
@@ -1782,7 +1785,7 @@ fn handle_keys(res: *http.Response, req: *const http.Request, user: core.User) !
     defer sq.checkin(&accounts_gate)
     keys = core.list_api_keys(accounts_db(), user.id) catch []
   }
-  w := json.writer(#alloc([]u8, 256 + keys.len * 512))
+  w := json.writer(#alloc_many(u8, 256 + keys.len * 512))
   json.object_begin(&w)
   json.key(&w, "keys")
   json.array_begin(&w)
@@ -1905,7 +1908,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
       defer sq.checkin(&accounts_gate)
       users = core.list_users(accounts_db()) catch []
     }
-    w := json.writer(#alloc([]u8, 256 + users.len * 1024))
+    w := json.writer(#alloc_many(u8, 256 + users.len * 1024))
     json.object_begin(&w)
     json.key(&w, "users")
     json.array_begin(&w)
@@ -1978,7 +1981,7 @@ fn handle_users(res: *http.Response, req: *const http.Request, user: core.User, 
       try send_json(res, 400, "{\"error\":\"plan must be free, pro, team, or enterprise\"}")
       return
     }
-    w := json.writer(#alloc([]u8, 512))
+    w := json.writer(#alloc_many(u8, 512))
     write_account_plan(&w, updated)
     try send_json(res, 200, json.finish(&w) catch EncodeFailed)
     return
@@ -2139,7 +2142,7 @@ fn handle_members(res: *http.Response, req: *const http.Request, user: core.User
     try send_json(res, err_status, err_body)
     return
   }
-  w := json.writer(#alloc([]u8, 256 + members.len * 512))
+  w := json.writer(#alloc_many(u8, 256 + members.len * 512))
   json.object_begin(&w)
   json.key(&w, "members")
   json.array_begin(&w)

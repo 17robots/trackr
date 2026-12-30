@@ -235,54 +235,54 @@ pub fn ensure_postgres_indexes(db: *const orm.Db) !io.IoErr in region {
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_nodes_pg_fts ON nodes USING GIN (to_tsvector('simple', coalesce(title, '') || ' ' || coalesce(body_md, '')))",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_node_props_pg_fts ON node_props USING GIN (to_tsvector('simple', coalesce(val_text, '')))",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_nodes_ws_id ON nodes(workspace_id, id)",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_props_ws_node_key ON node_props(workspace_id, node_id, key)",
-  ) catch 0
+  ) catch {}
   // Drop exact duplicates of idx_props_ws_key_text / idx_props_ws_key_num from 001_init.sql.
-  _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_node_props_ws_key_text") catch 0
-  _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_node_props_ws_key_num") catch 0
+  _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_node_props_ws_key_text") catch {}
+  _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_node_props_ws_key_num") catch {}
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws_auto ON automation_runs(workspace_id, automation_id, id)",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_attachments_ws_hash ON attachments(workspace_id, hash, id)",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_attachments_ws_id ON attachments(workspace_id, id)",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_page_acl_ws_lower_user ON page_acl(workspace_id, lower(username))",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_notifications_ws_lower_recip ON notifications(workspace_id, lower(recipient), read_at, id)",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_notifications_ws_id ON notifications(workspace_id, id)",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_models_global_name ON models(workspace_id, name) WHERE scope_node_id IS NULL",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_models_scoped_name ON models(workspace_id, scope_node_id, name) WHERE scope_node_id IS NOT NULL",
-  ) catch 0
+  ) catch {}
 }
 
 /// Generates the full PostgreSQL bootstrap DDL script for all 12 core migrations

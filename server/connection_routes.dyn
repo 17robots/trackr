@@ -13,6 +13,7 @@ use "core/crypto/sha256"
 use "core/io"
 use "core/encoding/hex"
 use json "core/encoding/json"
+use "core/mem"
 use "core/strings"
 use random "std/crypto/random"
 use "std/net/http"
@@ -135,11 +136,11 @@ fn take_conn_oauth_state(state: str, expect_vault: str, expect_user: i64, check_
     used: true,
     ws_id: matched.ws_id,
     user_id: matched.user_id,
-    vault_name: #clone(#cast(str, matched.vault_buf[..matched.vault_len])),
-    name: #clone(#cast(str, matched.name_buf[..matched.name_len])),
-    verifier: #clone(#cast(str, matched.verifier_buf[..matched.verifier_len])),
-    redirect_uri: #clone(#cast(str, matched.redirect_uri_buf[..matched.redirect_uri_len])),
-    return_to: #clone(#cast(str, matched.return_to_buf[..matched.return_to_len])),
+    vault_name: mem.clone(#cast(str, matched.vault_buf[..matched.vault_len])),
+    name: mem.clone(#cast(str, matched.name_buf[..matched.name_len])),
+    verifier: mem.clone(#cast(str, matched.verifier_buf[..matched.verifier_len])),
+    redirect_uri: mem.clone(#cast(str, matched.redirect_uri_buf[..matched.redirect_uri_len])),
+    return_to: mem.clone(#cast(str, matched.return_to_buf[..matched.return_to_len])),
   }
 }
 
@@ -169,7 +170,7 @@ fn conn_info_size(c: *const core.ConnectionInfo) usize {
 }
 
 fn encode_connection_info(c: *const core.ConnectionInfo) str in region {
-  w := json.writer(#alloc([]u8, conn_info_size(c)))
+  w := json.writer(#alloc_many(u8, conn_info_size(c)))
   write_connection_info(&w, c)
   return json.finish(&w) catch "{}"
 }
@@ -177,7 +178,7 @@ fn encode_connection_info(c: *const core.ConnectionInfo) str in region {
 fn encode_connections(list: []const core.ConnectionInfo) str in region {
   size: usize = 64
   for c in list { size += conn_info_size(&c) }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "connections")
   json.array_begin(&w)
@@ -357,7 +358,7 @@ fn handle_test_connection(res: *http.Response, req: *const http.Request, app: *S
     }
     name := http.param(req, "name") catch ""
     result := core.probe_connection_health(app.engine, &app.db_gate, ws_id, name, time.realtime_now().seconds)
-    w := json.writer(#alloc([]u8, result.message.len * 6 + 256))
+    w := json.writer(#alloc_many(u8, result.message.len * 6 + 256))
     json.object_begin(&w)
     json.field(&w, "ok", result.ok)
     json.field(&w, "status", result.status)
@@ -464,7 +465,7 @@ fn handle_connection_oauth_start(res: *http.Response, req: *const http.Request, 
     return
   }
   region req_reg(label: "server.connection_oauth_start", limit: 16 * 1024 * 1024) {
-    rbuf := #alloc([]u8, 256)
+    rbuf := #alloc_many(u8, 256)
     return_to := http.query_or(req, "return_to", rbuf, "") catch ""
     started := prepare_connection_oauth_start(req, app, return_to)
     if started.status != 200 {
@@ -492,7 +493,7 @@ fn handle_connection_oauth_start_post(res: *http.Response, req: *const http.Requ
       try send_json(res, started.status, encode_error(started.error))
       return
     }
-    w := json.writer(#alloc([]u8, started.authorize_url.len * 6 + 64))
+    w := json.writer(#alloc_many(u8, started.authorize_url.len * 6 + 64))
     json.object_begin(&w)
     json.field(&w, "authorize_url", started.authorize_url)
     json.object_end(&w)
@@ -524,9 +525,9 @@ fn complete_connection_oauth_callback(
   app: *ServerApp,
   pending: PendingConnOAuth,
 ) !io.IoErr in region {
-  cbuf := #alloc([]u8, 1024)
+  cbuf := #alloc_many(u8, 1024)
   code := http.query_or(req, "code", cbuf, "") catch ""
-  ebuf := #alloc([]u8, 256)
+  ebuf := #alloc_many(u8, 256)
   err_param := http.query_or(req, "error", ebuf, "") catch ""
 
   if err_param.len > 0 || code.len == 0 {
@@ -624,7 +625,7 @@ fn complete_connection_oauth_callback(
 fn handle_connection_oauth_callback(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   if !(try require_vault_owner(res)) { return }
   region req_reg(label: "server.connection_oauth_callback", limit: 16 * 1024 * 1024) {
-    sbuf := #alloc([]u8, 256)
+    sbuf := #alloc_many(u8, 256)
     state := http.query_or(req, "state", sbuf, "") catch ""
     pending := take_conn_oauth_state(state, current_vault_name(), vault_account, true)
     if !pending.used {
@@ -648,7 +649,7 @@ fn handle_root_connection_oauth_callback(res: *http.Response, req: *const http.R
       return
     }
   }
-  sbuf := #alloc([]u8, 256)
+  sbuf := #alloc_many(u8, 256)
   state := http.query_or(req, "state", sbuf, "") catch ""
   pending := take_conn_oauth_state(state, "", caller.id, false)
   if !pending.used || pending.vault_name.len == 0 {

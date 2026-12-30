@@ -7,6 +7,7 @@
 //   - Storage usage accounting across a user's owned vaults
 
 use "core/io"
+use "core/mem"
 use "core/parse"
 use json "core/encoding/json"
 use "core/strings"
@@ -247,7 +248,7 @@ fn send_resend_email(to_email: str, subject: str, html_body: str) bool in region
   from_addr := strings.trim(process.environment_or("TRACKR_EMAIL_FROM", ""))
   if from_addr.len == 0 { from_addr = "Trackr <noreply@trackr.app>" }
 
-  w := json.writer(#alloc([]u8, (to.len + subject.len + html_body.len + from_addr.len) * 6 + 512))
+  w := json.writer(#alloc_many(u8, (to.len + subject.len + html_body.len + from_addr.len) * 6 + 512))
   json.object_begin(&w)
   json.field(&w, "from", from_addr)
   json.key(&w, "to")
@@ -291,7 +292,7 @@ fn dir_bytes_shallow(dir_path: str) i64 {
 fn user_storage_used_bytes(user_id: i64) i64 in region {
   sq.checkout(&accounts_gate)
   owned := core.member_vaults(accounts_db(), user_id)
-  owned_only := #alloc([]str, owned.len)
+  owned_only := #alloc_many(str, owned.len)
   owned_n: usize = 0
   for v in owned {
     if core.vault_role(accounts_db(), v, user_id) == "owner" {
@@ -303,7 +304,7 @@ fn user_storage_used_bytes(user_id: i64) i64 in region {
 
   idxs: [MaxVaults]usize
   slot_n := snapshot_vault_indices(&idxs)
-  paths := #alloc([]str, owned_n)
+  paths := #alloc_many(str, owned_n)
   path_n: usize = 0
   for i in 0..slot_n {
     idx := idxs[i]
@@ -318,7 +319,7 @@ fn user_storage_used_bytes(user_id: i64) i64 in region {
     }
     if !mine { continue }
     if path_n < paths.len {
-      paths[path_n] = #clone(vault_slot(idx).full_path)
+      paths[path_n] = mem.clone(vault_slot(idx).full_path)
       path_n += 1
     }
   }
@@ -412,7 +413,7 @@ fn handle_update_account_email(
     try send_json(res, 500, "{\"error\":\"could not save email\"}")
     return
   }
-  w := json.writer(#alloc([]u8, 256))
+  w := json.writer(#alloc_many(u8, 256))
   json.object_begin(&w)
   json.field(&w, "ok", true)
   json.field(&w, "email", email)
@@ -509,7 +510,7 @@ fn handle_billing_checkout(
     try send_json(res, 502, "{\"error\":\"Stripe rejected the checkout session\"}")
     return
   }
-  w := json.writer(#alloc([]u8, checkout_url.len * 6 + 128))
+  w := json.writer(#alloc_many(u8, checkout_url.len * 6 + 128))
   json.object_begin(&w)
   json.field(&w, "url", checkout_url)
   json.object_end(&w)
@@ -566,7 +567,7 @@ fn handle_billing_portal(
     try send_json(res, 502, "{\"error\":\"Stripe rejected the billing portal request\"}")
     return
   }
-  w := json.writer(#alloc([]u8, portal_url.len * 6 + 128))
+  w := json.writer(#alloc_many(u8, portal_url.len * 6 + 128))
   json.object_begin(&w)
   json.field(&w, "url", portal_url)
   json.object_end(&w)
@@ -715,7 +716,7 @@ fn handle_admin_user_reset_link(
   } else {
     link = strings.format("/?reset={}", token)
   }
-  w := json.writer(#alloc([]u8, link.len * 6 + 160))
+  w := json.writer(#alloc_many(u8, link.len * 6 + 160))
   json.object_begin(&w)
   json.field(&w, "reset_url", link)
   json.field(&w, "expires_in", 3600)
@@ -770,9 +771,9 @@ fn handle_orgs(
         sq.checkout(&accounts_gate)
         defer sq.checkin(&accounts_gate)
         orgs = core.list_orgs_for_user(accounts_db(), user.id, user.is_admin != 0) catch []
-        roles = #alloc([]str, orgs.len)
-        counts = #alloc([]i64, orgs.len)
-        vault_lists = #alloc([][]str, orgs.len)
+        roles = #alloc_many(str, orgs.len)
+        counts = #alloc_many(i64, orgs.len)
+        vault_lists = #alloc_many([]str, orgs.len)
         for i in 0..orgs.len {
           o := orgs[i]
           role := core.org_member_role(accounts_db(), o.id, user.id)
@@ -782,7 +783,7 @@ fn handle_orgs(
           vault_lists[i] = core.list_org_vaults(accounts_db(), o.id)
         }
       }
-      w := json.writer(#alloc([]u8, 2048 + orgs.len * 512))
+      w := json.writer(#alloc_many(u8, 2048 + orgs.len * 512))
       json.object_begin(&w)
       json.key(&w, "orgs")
       json.array_begin(&w)
@@ -816,7 +817,7 @@ fn handle_orgs(
       }
       core.record_audit(accounts_db(), user.id, user.username, "org.created", org.slug, org.name, client_ip)
       sq.checkin(&accounts_gate)
-      w := json.writer(#alloc([]u8, 1024))
+      w := json.writer(#alloc_many(u8, 1024))
       json.object_begin(&w)
       json.key(&w, "org")
       empty_v: [0]str
@@ -862,7 +863,7 @@ fn handle_orgs(
       members := core.list_org_members(accounts_db(), org.id) catch []
       vaults := core.list_org_vaults(accounts_db(), org.id)
       sq.checkin(&accounts_gate)
-      w := json.writer(#alloc([]u8, 2048 + members.len * 192 + vaults.len * 64))
+      w := json.writer(#alloc_many(u8, 2048 + members.len * 192 + vaults.len * 64))
       json.object_begin(&w)
       json.key(&w, "org")
       write_org(&w, org, my_role, #cast(i64, members.len), vaults)
@@ -978,7 +979,7 @@ fn handle_orgs(
       )
       emailed = send_resend_email(invite_email, strings.format("Join {} on Trackr", org.name), html)
     }
-    w := json.writer(#alloc([]u8, 512 + (inv.code.len + org.slug.len + invite_url.len) * 6))
+    w := json.writer(#alloc_many(u8, 512 + (inv.code.len + org.slug.len + invite_url.len) * 6))
     json.object_begin(&w)
     json.field(&w, "code", inv.code)
     json.field(&w, "org_slug", org.slug)
@@ -1122,7 +1123,7 @@ fn csv_escape_field(raw: str) str in region {
   }
   needs := strings.contains(s, ",") || strings.contains(s, "\"") || strings.contains(s, "\n") || strings.contains(s, "\r")
   if !needs { return s }
-  out := #alloc([]u8, s.len * 2 + 2)
+  out := #alloc_many(u8, s.len * 2 + 2)
   out[0] = '"'
   n: usize = 1
   for i in 0..s.len {
@@ -1193,7 +1194,7 @@ fn handle_audit(
   for e in entries {
     audit_size += 160 + (e.actor_name.len + e.action.len + e.target.len + e.detail.len + e.ip.len + e.created_at.len) * 6
   }
-  w := json.writer(#alloc([]u8, audit_size))
+  w := json.writer(#alloc_many(u8, audit_size))
   json.object_begin(&w)
   json.key(&w, "entries")
   json.array_begin(&w)

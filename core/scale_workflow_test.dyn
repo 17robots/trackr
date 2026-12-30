@@ -521,11 +521,11 @@ fn test_acl_single_node_and_hidden_set_parity_deep_tree() {
     //   Level 6: * -> none (re-denies everyone below Level 6, including alice!)
     //   Level 8: alice -> edit (re-grants edit to alice for levels 8..11)
     //   Level 10: bob -> view (grants view to bob for levels 10..11)
-    _ = set_page_acl(eng, ws.id, chain[1].id, "*", "none") catch .{}
-    _ = set_page_acl(eng, ws.id, chain[3].id, "Alice", "view") catch .{}
-    _ = set_page_acl(eng, ws.id, chain[6].id, "*", "none") catch .{}
-    _ = set_page_acl(eng, ws.id, chain[8].id, "alice", "edit") catch .{}
-    _ = set_page_acl(eng, ws.id, chain[10].id, "bob", "view") catch .{}
+    _ = set_page_acl(eng, ws.id, chain[1].id, "*", "none") catch {}
+    _ = set_page_acl(eng, ws.id, chain[3].id, "Alice", "view") catch {}
+    _ = set_page_acl(eng, ws.id, chain[6].id, "*", "none") catch {}
+    _ = set_page_acl(eng, ws.id, chain[8].id, "alice", "edit") catch {}
+    _ = set_page_acl(eng, ws.id, chain[10].id, "bob", "view") catch {}
 
     users: [3]str = ["alice", "Alice", "bob"]
     for u in users {
@@ -533,7 +533,7 @@ fn test_acl_single_node_and_hidden_set_parity_deep_tree() {
       defer #clear(&hidden)
       for i in 0..12 {
         nid := chain[i].id
-        is_hid := hidden[nid] catch false
+        is_hid := nid in hidden
         can_r := can_user_read_node(eng, ws.id, nid, u, false)
         testing.expect(can_r == !is_hid, "single-node can_user_read_node matches hidden_node_ids_for_user")
       }
@@ -695,10 +695,10 @@ fn test_collection_query_sql_pushdown_exact_parity_and_scale() {
         return
       }
       if i == 3 {
-        _ = set_prop(eng, ws.id, n.id, .{ key: "_trashed", val_text: "true" }, "test") catch {}
+        set_prop(eng, ws.id, n.id, .{ key: "_trashed", val_text: "true" }, "test") catch {}
       }
       if i == 6 {
-        _ = set_prop(eng, ws.id, n.id, .{ key: "_page_template", val_text: "true" }, "test") catch {}
+        set_prop(eng, ws.id, n.id, .{ key: "_page_template", val_text: "true" }, "test") catch {}
       }
       if i == 9 {
         _ = upsert_block(eng, .{
@@ -706,7 +706,7 @@ fn test_collection_query_sql_pushdown_exact_parity_and_scale() {
           container_id: root.id,
           kind: "page",
           config_dcf: strings.format("node_id = {}\n", n.id),
-        }, "test") catch .{}
+        }, "test") catch {}
       }
     }
 
@@ -768,7 +768,7 @@ fn test_collection_query_sql_pushdown_exact_parity_and_scale() {
         ws.id,
         scale_host.id,
         strings.format("Row {}", 1000 + i),
-      ) catch 0
+      ) catch {}
       _ = orm.exec_sql(
         &eng.db,
         "INSERT INTO node_props (node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf) VALUES ({}, {}, 'Score', 'float', {}, {}, NULL, {})",
@@ -777,7 +777,7 @@ fn test_collection_query_sql_pushdown_exact_parity_and_scale() {
         strings.format("{}", i),
         #cast(f64, i),
         strings.format("{}", i),
-      ) catch 0
+      ) catch {}
     }
     orm.commit(&tx) catch {}
 

@@ -5,6 +5,7 @@
 use "core/bytes"
 use "core/fmt"
 use "core/io"
+use "core/mem"
 use reflect "core/reflect"
 use "core/strings"
 
@@ -44,7 +45,7 @@ pub fn format_f64_shortest(x: f64) str in region {
   buf: [48]u8
   fb := fmt.buffer(buf[..])
   fmt.write_f64_shortest(&fb, x)
-  return #clone(fmt.text(&fb))
+  return mem.clone(fmt.text(&fb))
 }
 
 // Converts a Dyn scalar, byte slice, enum, Null<T>, or Value
@@ -119,9 +120,9 @@ fn expr_is_empty(e: Expr) bool {
 }
 
 fn cmp_expr(c: Col, op_suffix: str, v: Value) Expr in region {
-  p := #alloc([]Value, 1)
+  p := #alloc_many(Value, 1)
   p[0] = v
-  parts := #alloc([]ExprPart, 2)
+  parts := #alloc_many(ExprPart, 2)
   parts[0] = ExprPart{ is_col: true, col: c }
   parts[1] = ExprPart{ sql: op_suffix }
   return Expr{
@@ -163,14 +164,14 @@ pub fn escape_like(s: str) str in region {
 }
 
 pub fn is_null(c: Col) Expr in region {
-  parts := #alloc([]ExprPart, 2)
+  parts := #alloc_many(ExprPart, 2)
   parts[0] = ExprPart{ is_col: true, col: c }
   parts[1] = ExprPart{ sql: " IS NULL" }
   return Expr{ parts: parts }
 }
 
 pub fn is_not_null(c: Col) Expr in region {
-  parts := #alloc([]ExprPart, 2)
+  parts := #alloc_many(ExprPart, 2)
   parts[0] = ExprPart{ is_col: true, col: c }
   parts[1] = ExprPart{ sql: " IS NOT NULL" }
   return Expr{ parts: parts }
@@ -178,7 +179,7 @@ pub fn is_not_null(c: Col) Expr in region {
 
 // Column-to-column equality for JOIN ON clauses (e.g. orm.on(Posts.user_id, Users.id)).
 pub fn on(left: Col, right: Col) Expr in region {
-  parts := #alloc([]ExprPart, 3)
+  parts := #alloc_many(ExprPart, 3)
   parts[0] = ExprPart{ is_col: true, col: left }
   parts[1] = ExprPart{ sql: " = " }
   parts[2] = ExprPart{ is_col: true, col: right }
@@ -198,11 +199,11 @@ fn build_in_suffix(count: usize) str in region {
 
 pub fn in_ints(c: Col, values: []const i64) Expr in region {
   if values.len == 0 { return Expr{ sql: "1 = 0" } }
-  params := #alloc([]Value, values.len)
+  params := #alloc_many(Value, values.len)
   for i in 0..values.len {
     params[i] = .Int(values[i])
   }
-  parts := #alloc([]ExprPart, 2)
+  parts := #alloc_many(ExprPart, 2)
   parts[0] = ExprPart{ is_col: true, col: c }
   parts[1] = ExprPart{ sql: build_in_suffix(values.len) }
   return Expr{ params: params, parts: parts }
@@ -210,18 +211,18 @@ pub fn in_ints(c: Col, values: []const i64) Expr in region {
 
 pub fn in_texts(c: Col, values: []const str) Expr in region {
   if values.len == 0 { return Expr{ sql: "1 = 0" } }
-  params := #alloc([]Value, values.len)
+  params := #alloc_many(Value, values.len)
   for i in 0..values.len {
     params[i] = .Text(values[i])
   }
-  parts := #alloc([]ExprPart, 2)
+  parts := #alloc_many(ExprPart, 2)
   parts[0] = ExprPart{ is_col: true, col: c }
   parts[1] = ExprPart{ sql: build_in_suffix(values.len) }
   return Expr{ params: params, parts: parts }
 }
 
 pub fn sql(template: str, args: ...any) Expr in region {
-  params := #alloc([]Value, args.len)
+  params := #alloc_many(Value, args.len)
   for i in 0..args.len {
     params[i] = val(args[i]) catch {
       return Expr{ invalid: true }
@@ -251,8 +252,8 @@ fn combine_exprs(op: str, exprs: []const Expr) Expr in region {
   if non_empty > 1 {
     extra_parts = non_empty * 2 + (non_empty - 1)
   }
-  params := #alloc([]Value, total_params)
-  parts := #alloc([]ExprPart, total_parts + extra_parts)
+  params := #alloc_many(Value, total_params)
+  parts := #alloc_many(ExprPart, total_parts + extra_parts)
   pidx: usize = 0
   part_idx: usize = 0
   written: usize = 0
@@ -309,7 +310,7 @@ pub fn not_expr(e: Expr) Expr in region {
   if expr_is_empty(e) { return Expr{} }
   inner_count: usize = 1
   if e.parts.len != 0 { inner_count = e.parts.len }
-  parts := #alloc([]ExprPart, inner_count + 2)
+  parts := #alloc_many(ExprPart, inner_count + 2)
   parts[0] = ExprPart{ sql: "NOT (" }
   if e.parts.len != 0 {
     for i in 0..e.parts.len {

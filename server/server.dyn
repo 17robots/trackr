@@ -8,6 +8,7 @@
 
 
 use "core/io"
+use "core/mem"
 use "core/parse"
 use "core/sync/atomic"
 use "core/strings"
@@ -25,7 +26,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.32.4"
+pub const Version: str = "0.32.5"
 
 const MaxPresence: usize = 64
 const MaxReadEngines: usize = 4
@@ -326,7 +327,7 @@ fn ui_root_str() str in region {
     n = slice.copy(buf[..], st.buf[..st.len])
   }
   if n == 0 { return "" }
-  return #clone(#cast(str, buf[..n]))
+  return mem.clone(#cast(str, buf[..n]))
 }
 
 // The process to outlive no longer than (the desktop app that started this
@@ -569,7 +570,7 @@ fn make_server_routes() []http.Route<ServerApp> in region {
     http.delete("/api/v1/relay/devices/:device_id", handle_vault_relay_revoke_device),
     http.post("/api/v1/relay/compact", handle_vault_relay_compact),
   ]
-  out := #alloc([]http.Route<ServerApp>, raw.len)
+  out := #alloc_many(http.Route<ServerApp>, raw.len)
   for i in 0..raw.len { out[i] = raw[i] }
   return out
 }
@@ -725,6 +726,14 @@ fn send_json(res: *http.Response, status: u16, body: str) !io.IoErr {
     content_type: "application/json",
     headers: headers[..n],
   })
+}
+
+fn send_json_parse_err(res: *http.Response, err: parse.ParseErr) !io.IoErr in region {
+  if err == .TooLarge(_) {
+    try send_json(res, 413, encode_error("payload too large"))
+    return
+  }
+  try send_json(res, 400, encode_error("invalid JSON body"))
 }
 
 fn static_mime_for_path(path: str) str {

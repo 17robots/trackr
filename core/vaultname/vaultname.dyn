@@ -28,7 +28,7 @@ pub fn valid(name: str) bool {
 // "personal"), or "" when it can't be one.
 pub fn canonical(stem: str) str in region {
   if stem.len == 0 || stem.len > MaxLength { return "" }
-  out := #alloc([]u8, stem.len)
+  out := #alloc_many(u8, stem.len)
   for i in 0..stem.len {
     c := stem[i]
     if c >= 'A' && c <= 'Z' { c = c + 32 }
@@ -63,7 +63,7 @@ pub fn wins(stem: str, other: str) bool {
 // title. Lowercase letters and digits; other runs of characters become one
 // '-'.
 pub fn from_title(title: str) str in region {
-  out := #alloc([]u8, MaxLength)
+  out := #alloc_many(u8, MaxLength)
   n: usize = 0
   dash := false
   for ch in title {
@@ -91,7 +91,7 @@ pub fn from_title(title: str) str in region {
 // as, or "" when it is not a vault file or loses to another file with the
 // same name (see wins).
 pub fn pick_files(names: []const str) []str in region {
-  out := #alloc([]str, names.len)
+  out := #alloc_many(str, names.len)
   for i in 0..names.len {
     out[i] = of_file(names[i])
   }

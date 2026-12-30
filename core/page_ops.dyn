@@ -303,7 +303,7 @@ fn sort_for_copy(list: []ContainerBlock, body: str) in region {
     for c in p.cols {
       for x in c.items {
         if x.is_text || (x.block in at) { continue }
-        at[x.block] = n
+        #set(&at, x.block, n)
         n += 1
       }
     }
@@ -320,7 +320,8 @@ fn sort_for_copy(list: []ContainerBlock, body: str) in region {
 }
 
 fn copy_rank(at: *const map[i64]usize, b: ContainerBlock) i64 {
-  if b.id in at { return #cast(i64, (at[b.id] catch 0)) }
+  p := #get(at, b.id) catch nil
+  if p != nil { return #cast(i64, p.*) }
   return (1 << 40) + b.id
 }
 
@@ -336,9 +337,11 @@ fn remap_body_markers(body: str, ids: *const map[i64]i64) str in region {
     for ci in 0..cols.len {
       for j in 0..cols[ci].items.len {
         item := cols[ci].items[j]
-        if item.is_text || !(item.block in ids) { continue }
-        cols[ci].items[j].block = (ids[item.block] catch item.block)
-        changed[pi] = true
+        if item.is_text { continue }
+        np := #get(ids, item.block) catch nil
+        if np == nil { continue }
+        cols[ci].items[j].block = np.*
+        #set(&changed, pi, true)
       }
     }
   }
@@ -455,7 +458,7 @@ fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, dep
       kind: src.kind,
       config_dcf: cfg,
     }, ctx.actor)
-    ctx.ids[src.id] = created.id
+    #set(&ctx.ids, src.id, created.id)
     #push(&made, created)
   }
 
@@ -477,8 +480,9 @@ fn copy_blocks(eng: *Engine, ctx: *CloneCtx, source_id: i64, target_id: i64, dep
   // A copied collection's row templates, scoped to the copy.
   for src in sources[..] {
     if src.kind != "collection" { continue }
-    copy_id := (ctx.ids[src.id] catch 0)
-    if copy_id == 0 { continue }
+    cidp := #get(&ctx.ids, src.id) catch nil
+    if cidp == nil || cidp.* == 0 { continue }
+    copy_id := cidp.*
     region copy_tpl_scratch(block: 64 * 1024) {
       rows := try orm.query_sql<TemplateOfRow>(
         &eng.db,
@@ -567,7 +571,7 @@ struct TileRow {
 fn tiles_showing(eng: *const Engine, workspace_id: i64, ids: []const i64) []i64 in region {
   wanted: map[i64]bool
   #reserve(&wanted, ids.len)
-  for id in ids { wanted[id] = true }
+  for id in ids { #set(&wanted, id, true) }
   out: [..]i64
   rows := orm.query_sql<TileRow>(
     &eng.db,
@@ -625,7 +629,7 @@ pub fn move_pages(eng: *Engine, workspace_id: i64, ids: []const i64, to: MoveTar
   #reserve(&seen, ids.len)
   for id in ids {
     if (id in seen) || id == host { continue }
-    seen[id] = true
+    #set(&seen, id, true)
     _ = get_node(eng, workspace_id, id) catch { continue }
     if host > 0 && is_inside(eng, workspace_id, host, id) { continue }
     #push(&going, id)
@@ -869,7 +873,7 @@ fn place_copies(body: str, ctx: *const CloneCtx, page_id: i64) str in region {
   for b in ctx.blocks[..] {
     if b.container_id != page_id || !is_row_block_kind(b.kind) { continue }
     if (b.id in seen) || names_block(body, b.id) { continue }
-    seen[b.id] = true
+    #set(&seen, b.id, true)
     #push(&missing, b.id)
   }
   if missing.len == 0 { return body }

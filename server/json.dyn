@@ -23,7 +23,7 @@ fn finish_or_fail(w: *const json.Writer) str {
 }
 
 pub fn encode_error(msg: str) str in region {
-  w := json.writer(#alloc([]u8, jsize(msg) + MemberSize))
+  w := json.writer(#alloc_many(u8, jsize(msg) + MemberSize))
   json.object_begin(&w)
   json.field(&w, "error", msg)
   json.object_end(&w)
@@ -39,7 +39,7 @@ pub fn encode_meta(version: str, workspaces: []const core.Workspace) str in regi
   for ws in workspaces {
     size += workspace_size(ws)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "name", "trackr")
   json.field(&w, "version", version)
@@ -66,7 +66,7 @@ fn write_workspace(w: *json.Writer, ws: core.Workspace) {
 }
 
 pub fn encode_workspace(ws: core.Workspace) str in region {
-  w := json.writer(#alloc([]u8, workspace_size(ws)))
+  w := json.writer(#alloc_many(u8, workspace_size(ws)))
   write_workspace(&w, ws)
   return finish_or_fail(&w)
 }
@@ -76,7 +76,7 @@ pub fn encode_workspaces(workspaces: []const core.Workspace) str in region {
   for ws in workspaces {
     size += workspace_size(ws)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "workspaces")
   json.array_begin(&w)
@@ -89,7 +89,7 @@ pub fn encode_workspaces(workspaces: []const core.Workspace) str in region {
 }
 
 pub fn encode_model(m: core.Model) str in region {
-  w := json.writer(#alloc([]u8, core.model_json_size(m)))
+  w := json.writer(#alloc_many(u8, core.model_json_size(m)))
   core.write_model(&w, m)
   return finish_or_fail(&w)
 }
@@ -99,7 +99,7 @@ pub fn encode_models(models: []const core.Model) str in region {
   for m in models {
     size += core.model_json_size(m)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "models")
   json.array_begin(&w)
@@ -112,7 +112,7 @@ pub fn encode_models(models: []const core.Model) str in region {
 }
 
 pub fn encode_model_form(form: core.ModelForm) str in region {
-  w := json.writer(#alloc([]u8, core.model_form_json_size(form)))
+  w := json.writer(#alloc_many(u8, core.model_form_json_size(form)))
   core.write_model_form(&w, form)
   return finish_or_fail(&w)
 }
@@ -125,7 +125,7 @@ pub fn encode_node_parts(n: core.Node, mnames: []const str, props: []const core.
   for p in props {
     size += core.prop_json_size(p)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   core.write_node_head(&w, n)
   json.key(&w, "models")
@@ -175,7 +175,7 @@ pub fn encode_nodes_preloaded_with_omitted(
   for p in all_props {
     size += core.prop_json_size(p)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "nodes")
   json.array_begin(&w)
@@ -252,7 +252,7 @@ pub fn encode_bootstrap_preloaded_with_forms_json(
     size += core.block_json_size(b)
   }
 
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "name", "trackr")
   json.field(&w, "version", version)
@@ -349,7 +349,7 @@ pub fn encode_bootstrap_preloaded_with_omitted(
     size += core.block_json_size(b)
   }
 
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "name", "trackr")
   json.field(&w, "version", version)
@@ -434,7 +434,7 @@ pub fn encode_bootstrap_preloaded(
 }
 
 pub fn encode_block(b: core.ContainerBlock) str in region {
-  w := json.writer(#alloc([]u8, core.block_json_size(b)))
+  w := json.writer(#alloc_many(u8, core.block_json_size(b)))
   core.write_block(&w, b)
   return finish_or_fail(&w)
 }
@@ -444,7 +444,7 @@ pub fn encode_blocks(blocks: []const core.ContainerBlock) str in region {
   for b in blocks {
     size += core.block_json_size(b)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "blocks")
   json.array_begin(&w)
@@ -470,7 +470,7 @@ pub fn encode_events(events: []const core.EventRecord) str in region {
   for e in events {
     size += 8 * MemberSize + jsize(e.event_type) + jsize(e.actor) + jsize(e.created_at)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "events")
   json.array_begin(&w)
@@ -596,7 +596,7 @@ fn write_attachment(w: *json.Writer, a: core.Attachment) in region {
 }
 
 pub fn encode_attachment(a: core.Attachment) str in region {
-  w := json.writer(#alloc([]u8, 2 * MemberSize + attachment_size(a)))
+  w := json.writer(#alloc_many(u8, 2 * MemberSize + attachment_size(a)))
   json.object_begin(&w)
   json.key(&w, "attachment")
   write_attachment(&w, a)
@@ -609,7 +609,7 @@ pub fn encode_attachments(list: []const core.Attachment) str in region {
   for a in list {
     size += attachment_size(a)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "attachments")
   json.array_begin(&w)
@@ -636,7 +636,7 @@ fn write_backup(w: *json.Writer, b: core.BackupInfo) {
 }
 
 pub fn encode_backup(b: core.BackupInfo) str in region {
-  w := json.writer(#alloc([]u8, 2 * MemberSize + backup_size(b)))
+  w := json.writer(#alloc_many(u8, 2 * MemberSize + backup_size(b)))
   json.object_begin(&w)
   json.key(&w, "backup")
   write_backup(&w, b)
@@ -649,7 +649,7 @@ pub fn encode_backups(dir: str, list: []const core.BackupInfo) str in region {
   for b in list {
     size += backup_size(b)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "directory", dir)
   json.key(&w, "backups")

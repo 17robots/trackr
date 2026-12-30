@@ -6,6 +6,7 @@
 // client secrets never leave the server and never sync to client devices.
 
 use "core/io"
+use "core/mem"
 use "core/parse"
 use json "core/encoding/json"
 use "core/strings"
@@ -199,7 +200,7 @@ pub fn list_connections(eng: *const Engine, workspace_id: i64) []ConnectionInfo!
     "SELECT id, workspace_id, name, provider, auth_kind, client_id, client_secret, authorize_url, token_url, scopes, access_token, refresh_token, expires_at, account_label, status, last_error, updated_at FROM connections WHERE workspace_id = {} ORDER BY name",
     workspace_id,
   )
-  out := #alloc([]ConnectionInfo, rows.len)
+  out := #alloc_many(ConnectionInfo, rows.len)
   for i in 0..rows.len {
     out[i] = connection_to_info(rows[i])
   }
@@ -233,7 +234,7 @@ pub fn upsert_connection(eng: *Engine, workspace_id: i64, input: UpsertConnectio
   if auth.len == 0 { auth = "oauth2" }
   defs := integration_provider_defaults(eng, workspace_id, prov)
 
-  existing := get_connection(eng, workspace_id, clean_name) catch (.{})
+  existing := get_connection(eng, workspace_id, clean_name) catch .{}
   cid := strings.trim(input.client_id)
   if cid.len == 0 && existing.id > 0 { cid = existing.client_id }
   auth_url := strings.trim(input.authorize_url)
@@ -338,7 +339,7 @@ pub fn mark_connection_error(eng: *Engine, workspace_id: i64, name: str, err: st
     now_iso(),
     workspace_id,
     name,
-  ) catch 0
+  ) catch {}
 }
 
 pub fn delete_connection(eng: *Engine, workspace_id: i64, name: str) !io.IoErr {
@@ -409,14 +410,14 @@ pub fn resolve_connection_token(
       sq.checkout(gate)
       mark_connection_error(eng, workspace_id, clean, err_msg)
       sq.checkin(gate)
-      in out { return .{ ok: false, error: #clone(err_msg) } }
+      in out { return .{ ok: false, error: mem.clone(err_msg) } }
     }
     if reply.status < 200 || reply.status >= 300 {
       err := strings.format("Token refresh failed ({})", reply.status)
       sq.checkout(gate)
       mark_connection_error(eng, workspace_id, clean, err)
       sq.checkin(gate)
-      in out { return .{ ok: false, error: #clone(err) } }
+      in out { return .{ ok: false, error: mem.clone(err) } }
     }
     doc := json.parse_borrowed_bytes(reply.body) catch &json.Nil
     new_access := strings.trim(json.get<str>(doc, "access_token") catch "")
@@ -440,7 +441,7 @@ pub fn resolve_connection_token(
       return .{ ok: false, error: err }
     }
     sq.checkin(gate)
-    in out { return .{ ok: true, token: #clone(new_access), auth_kind: conn.auth_kind } }
+    in out { return .{ ok: true, token: mem.clone(new_access), auth_kind: conn.auth_kind } }
   }
 }
 
@@ -480,11 +481,11 @@ pub fn probe_connection_health(
     return .{ ok: false, status: 400, message: "Connection name is required", latency_ms: 0 }
   }
   sq.checkout(gate)
-  conn := get_connection(eng, workspace_id, clean) catch (.{})
+  conn := get_connection(eng, workspace_id, clean) catch .{}
   if conn.id == 0 {
     num_id := parse.value<i64>(clean) catch 0
     if num_id > 0 {
-      conn = get_connection_by_id(eng, workspace_id, num_id) catch (.{})
+      conn = get_connection_by_id(eng, workspace_id, num_id) catch .{}
     }
   }
   pack_mj := ""
@@ -660,7 +661,7 @@ pub fn probe_connection_health(
       now_iso(),
       workspace_id,
       conn.name,
-    ) catch 0
+    ) catch {}
     sq.checkin(gate)
   }
 
@@ -736,7 +737,7 @@ fn record_delta_poll_error(
       finished_at: now_str,
       summary: err_msg,
       steps_json: encode_step_logs(steps[..]),
-    }) catch 0
+    }) catch {}
   }
   sq.checkin(gate)
 }
@@ -750,7 +751,7 @@ pub fn save_delta_state(eng: *Engine, st: DeltaState) {
     st.seen_ids_json,
     st.last_poll,
     st.last_error,
-  ) catch 0
+  ) catch {}
 }
 
 pub fn delta_poll_spec(trigger: *const json.Value) DeltaPollSpec {
@@ -829,7 +830,7 @@ pub fn process_delta_payload_capped(
       s := strings.trim(json_value_text(pel))
       if s.len > 0 {
         #push(&seen_list, s)
-        seen_set[s] = true
+        #set(&seen_set, s, true)
       }
     }
   }
@@ -859,7 +860,7 @@ pub fn process_delta_payload_capped(
     }
     if item_id.len > 0 && !already_seen {
       #push(&seen_list, item_id)
-      seen_set[item_id] = true
+      #set(&seen_set, item_id, true)
     }
     if should_emit {
       #push(&emitted, json.encode(rec))
@@ -871,7 +872,7 @@ pub fn process_delta_payload_capped(
   if seen_list.len > 500 { start = seen_list.len - 500 }
   size: usize = 32
   for i in start..seen_list.len { size += seen_list[i].len * 6 + 8 }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.array_begin(&w)
   for i in start..seen_list.len { json.raw(&w, json.write_string(seen_list[i])) }
   json.array_end(&w)

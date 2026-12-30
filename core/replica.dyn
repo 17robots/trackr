@@ -21,6 +21,7 @@
 
 use "core/io"
 use json "core/encoding/json"
+use "core/mem"
 use "core/strings"
 use "std/fs"
 use "std/time"
@@ -206,13 +207,13 @@ pub fn ensure_sync_tables(db: *const orm.Db) !io.IoErr in region {
   _ = orm.exec_sql(
     db,
     "UPDATE sync_self SET logging = 1 WHERE one = 1 AND (device > 0 OR EXISTS (SELECT 1 FROM sync_devices WHERE revoked = 0))",
-  ) catch 0
+  ) catch {}
   relay_tbl := orm.query_sql<NameRow>(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'relay_sync'") catch []
   if relay_tbl.len > 0 {
     _ = orm.exec_sql(
       db,
       "UPDATE sync_self SET logging = 1 WHERE one = 1 AND EXISTS (SELECT 1 FROM relay_sync WHERE enabled != 0)",
-    ) catch 0
+    ) catch {}
   }
   for t in synced_tables {
     trig_buf: [12288]u8
@@ -339,7 +340,7 @@ pub fn sync_logging_enabled(eng: *const Engine) bool in region {
 }
 
 pub fn enable_sync_logging(eng: *Engine) {
-  _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET logging = 1 WHERE one = 1 AND logging = 0") catch 0
+  _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET logging = 1 WHERE one = 1 AND logging = 0") catch {}
 }
 
 pub fn refresh_sync_logging(eng: *Engine) in region {
@@ -354,7 +355,7 @@ pub fn refresh_sync_logging(eng: *Engine) in region {
   }
   val: i64 = 0
   if should_log { val = 1 }
-  _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET logging = {} WHERE one = 1", val) catch 0
+  _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET logging = {} WHERE one = 1", val) catch {}
 }
 
 // The next free id in table for this computer's id range.
@@ -509,7 +510,7 @@ fn break_node_parent_cycles(db: *const orm.Db) !io.IoErr in region {
   #reserve(&parent_of, edges.len)
   defer #clear(&parent_of)
   for e in edges {
-    parent_of[e.id] = e.parent_id
+    #set(&parent_of, e.id, e.parent_id)
   }
   // 0 = unvisited, 1 = visiting, 2 = acyclic
   state: map[i64]i64
@@ -518,11 +519,14 @@ fn break_node_parent_cycles(db: *const orm.Db) !io.IoErr in region {
   path: [..]i64
   defer #clear(&path)
   for e in edges {
-    if (state[e.id] catch 0) != 0 { continue }
+    sp0 := #get(&state, e.id) catch nil
+    if sp0 != nil && sp0.* != 0 { continue }
     #clear(&path)
     cur := e.id
     for cur > 0 {
-      st := state[cur] catch 0
+      sp := #get(&state, cur) catch nil
+      st: i64 = 0
+      if sp != nil { st = sp.* }
       if st == 2 { break }
       if st == 1 {
         // Found a cycle containing cur: pick the highest id in the cycle to unlink.
@@ -535,15 +539,17 @@ fn break_node_parent_cycles(db: *const orm.Db) !io.IoErr in region {
           if nid == cur { break }
         }
         _ = try orm.exec_sql(db, "UPDATE nodes SET parent_id = NULL WHERE id = {}", max_id)
-        parent_of[max_id] = 0
+        #set(&parent_of, max_id, 0)
         break
       }
-      state[cur] = 1
+      #set(&state, cur, 1)
       #push(&path, cur)
-      cur = parent_of[cur] catch 0
+      pp := #get(&parent_of, cur) catch nil
+      if pp == nil { break }
+      cur = pp.*
     }
     for nid in path {
-      state[nid] = 2
+      #set(&state, nid, 2)
     }
   }
 }
@@ -563,10 +569,10 @@ fn repair_foreign_keys(db: *const orm.Db) !io.IoErr {
         for b in bad {
           if b.tbl == "nodes" {
             _ = try orm.exec_sql(db, "UPDATE nodes SET parent_id = NULL WHERE id = {} AND parent_id IS NOT NULL AND parent_id NOT IN (SELECT id FROM nodes)", b.rid)
-            _ = orm.exec_sql(db, "DELETE FROM nodes WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
+            _ = orm.exec_sql(db, "DELETE FROM nodes WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch {}
           } else if b.tbl == "attachments" {
             _ = try orm.exec_sql(db, "UPDATE attachments SET node_id = NULL WHERE id = {} AND node_id IS NOT NULL AND node_id NOT IN (SELECT id FROM nodes)", b.rid)
-            _ = orm.exec_sql(db, "DELETE FROM attachments WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch 0
+            _ = orm.exec_sql(db, "DELETE FROM attachments WHERE id = {} AND workspace_id NOT IN (SELECT id FROM workspaces)", b.rid) catch {}
           } else if is_synced_table(b.tbl) {
             _ = try orm.exec_sql(db, strings.format("DELETE FROM {} WHERE rowid = {{}}", b.tbl), b.rid)
           } else {
@@ -637,7 +643,7 @@ pub fn revoke_device(eng: *Engine, device: i64) !io.IoErr in region {
 }
 
 pub fn touch_device(eng: *Engine, device: i64) in region {
-  _ = orm.exec_sql(&eng.db, "UPDATE sync_devices SET last_seen = {} WHERE device = {}", now_iso(), device) catch 0
+  _ = orm.exec_sql(&eng.db, "UPDATE sync_devices SET last_seen = {} WHERE device = {}", now_iso(), device) catch {}
 }
 
 pub struct JoinedDevice {
@@ -689,9 +695,9 @@ pub fn redact_vault_file_with_seq(path: str) i64!io.IoErr in region {
   snap_seq: i64 = 0
   if seq_rows.len > 0 { snap_seq = seq_rows[0].seq }
   for t in home_only_tables {
-    _ = orm.exec_sql(&snap, strings.format("DELETE FROM {}", t)) catch 0
+    _ = orm.exec_sql(&snap, strings.format("DELETE FROM {}", t)) catch {}
   }
-  _ = orm.exec_sql(&snap, "UPDATE sync_self SET device = 0, applying = 0, logging = 0, remote = '', token = '', name = '', pulled_seq = 0, events_pushed = 0, access = ''") catch 0
+  _ = orm.exec_sql(&snap, "UPDATE sync_self SET device = 0, applying = 0, logging = 0, remote = '', token = '', name = '', pulled_seq = 0, events_pushed = 0, access = ''") catch {}
   _ = try orm.exec_sql(&snap, "VACUUM")
   return snap_seq
 }
@@ -722,7 +728,7 @@ pub fn write_snapshot_with_seq_from_path(src_path: str, path: str) i64!io.IoErr 
   {
     snap_db := try sqlitedb.open_with_options(src_path, .{ caller_serialized: true })
     defer orm.close(&snap_db)
-    _ = orm.exec_sql(&snap_db, "PRAGMA busy_timeout = 5000") catch 0
+    _ = orm.exec_sql(&snap_db, "PRAGMA busy_timeout = 5000") catch {}
     _ = try orm.exec_sql(&snap_db, "VACUUM INTO {}", tmp_path)
   }
   tf := fs.open(tmp_path) catch .{}
@@ -832,7 +838,7 @@ fn batch_load_rows_json(db: *const orm.Db, cache: *SyncSchemaCache, tbls: []cons
       fetched := orm.query_sql<PkJsonRow>(db, sql, strings.text(&pk_buf)) catch []
       in out {
         for f in fetched {
-          result[strings.format("{}:{}", tname, f.pk)] = #clone(f.t)
+          #set(&result, strings.format("{}:{}", tname, f.pk), mem.clone(f.t))
         }
       }
     }
@@ -848,8 +854,8 @@ pub fn pull_page(eng: *const Engine, since: i64, limit: i64) PullPage!io.IoErr i
   n := rows.len
   if more { n = #cast(usize, limit) }
   cache := SyncSchemaCache{}
-  tbls := #alloc([]str, n)
-  pks := #alloc([]str, n)
+  tbls := #alloc_many(str, n)
+  pks := #alloc_many(str, n)
   for i in 0..n {
     tbls[i] = rows[i].tbl
     pks[i] = rows[i].pk
@@ -863,8 +869,9 @@ pub fn pull_page(eng: *const Engine, since: i64, limit: i64) PullPage!io.IoErr i
     r := rows[i]
     if i > 0 { strings.push(&out, ",") }
     k := strings.format("{}:{}", r.tbl, r.pk)
-    row := by_pk[k] catch "null"
-    if row.len == 0 { row = "null" }
+    rp := #get(&by_pk, k) catch nil
+    row := "null"
+    if rp != nil && rp.*.len > 0 { row = rp.* }
     strings.push_format(&out, "{{\"tbl\":{},\"pk\":{},\"row\":{}}}", json.write_string(r.tbl), r.pk, row)
     seq = r.seq
   }
@@ -898,7 +905,7 @@ fn save_conflicted_copy(eng: *Engine, row: *const json.Value, text: str, who: st
   }
   defer {
     if was_applying != 0 {
-      _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = {}", was_applying) catch 0
+      _ = orm.exec_sql(&eng.db, "UPDATE sync_self SET applying = {}", was_applying) catch {}
     }
   }
   orig := json.get<i64>(row, "id") catch 0
@@ -1050,22 +1057,22 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
     if unchanged {
       try delete_row_cached(&eng.db, cache, table, pk)
       if eng.device > 0 {
-        _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch 0
-        _ = orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk) catch 0
+        _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch {}
+        _ = orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk) catch {}
       }
     } else if eng.device > 0 {
       // Local edit beats remote delete: mark sync_base NULL so pushing recreates the row on peers.
-      _ = orm.exec_sql(&eng.db, "INSERT OR REPLACE INTO sync_base (tbl, pk, body) VALUES ({}, json({}), NULL)", table, pk) catch 0
-      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch 0
-      _ = orm.exec_sql(&eng.db, strings.format("INSERT INTO sync_log (tbl, pk, at) VALUES ({{}}, json({{}}), {})", NowMs), table, pk) catch 0
+      _ = orm.exec_sql(&eng.db, "INSERT OR REPLACE INTO sync_base (tbl, pk, body) VALUES ({}, json({}), NULL)", table, pk) catch {}
+      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch {}
+      _ = orm.exec_sql(&eng.db, strings.format("INSERT INTO sync_log (tbl, pk, at) VALUES ({{}}, json({{}}), {})", NowMs), table, pk) catch {}
     }
     return false
   } else if ours_text.len == 0 {
     // Deleted locally but edited on remote: the edit wins.
     try upsert_row_cached(&eng.db, cache, table, value_json(theirs))
     if eng.device > 0 {
-      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch 0
-      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk) catch 0
+      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch {}
+      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk) catch {}
     }
     return false
   }
@@ -1140,8 +1147,8 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
         pk,
       )
     } else {
-      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch 0
-      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk) catch 0
+      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch {}
+      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk) catch {}
     }
   }
   return conflicted
@@ -1559,13 +1566,13 @@ fn merge_push_opts(eng: *Engine, device: i64, body: str, want_results: bool, rol
       row := json.object_get(ch, "row")
       if tbl == "nodes" || tbl == "node_props" || tbl == "node_models" {
         nid := json.as<i64>(json.at(pk, 0)) catch 0
-        if nid > 0 { authorized_nodes[nid] = true }
+        if nid > 0 { #set(&authorized_nodes, nid, true) }
       } else if tbl == "container_blocks" && json.kind(row) == .Object {
         cid := json.get<i64>(row, "container_id") catch 0
-        if cid > 0 { authorized_nodes[cid] = true }
+        if cid > 0 { #set(&authorized_nodes, cid, true) }
       } else if tbl == "attachments" && json.kind(row) == .Object {
         nid := json.get<i64>(row, "node_id") catch 0
-        if nid > 0 { authorized_nodes[nid] = true }
+        if nid > 0 { #set(&authorized_nodes, nid, true) }
       }
     }
   }
@@ -1715,8 +1722,8 @@ pub fn push_batch(eng: *const Engine, limit: i64) PushBatch!io.IoErr in region {
     limit,
   )
   cache := SyncSchemaCache{}
-  tbls := #alloc([]str, rows.len)
-  pks := #alloc([]str, rows.len)
+  tbls := #alloc_many(str, rows.len)
+  pks := #alloc_many(str, rows.len)
   for i in 0..rows.len {
     tbls[i] = rows[i].tbl
     pks[i] = rows[i].pk
@@ -1728,8 +1735,9 @@ pub fn push_batch(eng: *const Engine, limit: i64) PushBatch!io.IoErr in region {
   for i in 0..rows.len {
     r := rows[i]
     k := strings.format("{}:{}", r.tbl, r.pk)
-    row := by_pk[k] catch "null"
-    if row.len == 0 { row = "null" }
+    rp := #get(&by_pk, k) catch nil
+    row := "null"
+    if rp != nil && rp.*.len > 0 { row = rp.* }
     base: str = "null"
     is_new := true
     if r.is_new == 0 {
@@ -1790,14 +1798,14 @@ fn ensure_sync_rejected_table(db: *const orm.Db) {
   _ = orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS sync_rejected (id INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, pk TEXT NOT NULL, row_json TEXT NOT NULL DEFAULT '', base_json TEXT NOT NULL DEFAULT '', status INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '', rejected_at TEXT NOT NULL)",
-  ) catch 0
+  ) catch {}
 }
 
 fn ensure_sync_blob_failures_table(db: *const orm.Db) {
   _ = orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS sync_blob_failures (hash TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_retry_at INTEGER NOT NULL DEFAULT 0, permanent INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '')",
-  ) catch 0
+  ) catch {}
 }
 
 fn quarantine_row_in_tx(
@@ -2020,12 +2028,12 @@ pub fn record_blob_fetch_failure(
     now_sec + delay,
     perm_flag,
     err_msg,
-  ) catch 0
+  ) catch {}
 }
 
 pub fn clear_blob_fetch_failure(eng: *const Engine, hash: str) {
   if !is_valid_blob_hash(hash) { return }
-  _ = orm.exec_sql(&eng.db, "DELETE FROM sync_blob_failures WHERE hash = {}", hash) catch 0
+  _ = orm.exec_sql(&eng.db, "DELETE FROM sync_blob_failures WHERE hash = {}", hash) catch {}
 }
 
 // Blob hashes the vault's attachments use that have no file here and are due

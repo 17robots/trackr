@@ -1014,7 +1014,7 @@ pub fn test_sync_import_reconciles_cross_db_edits_without_duplicates() {
       return
     }
     defer close_engine(pc_b)
-    _ = ensure_workspace(pc_b, "other", "Other") catch .{}
+    _ = ensure_workspace(pc_b, "other", "Other") catch {}
     ws_b := ensure_workspace(pc_b, "b", "PC B") catch .{}
     b_local := create_node(pc_b, .{
       workspace_id: ws_b.id,
@@ -1085,7 +1085,7 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
       return
     }
     defer close_engine(eng)
-    ws := ensure_workspace(eng, "clean", "Clean Mirror") catch (.{})
+    ws := ensure_workspace(eng, "clean", "Clean Mirror") catch .{}
 
     // 1. An empty collection page still gets its own folder + .md file.
     empty_col := create_page(eng, .{
@@ -1104,14 +1104,14 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
       title: "Home",
       body_md: "# Welcome\n",
       actor: "test",
-    }) catch (.{})
+    }) catch .{}
     _ = create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(home.id),
       title: "Journal",
       body_md: "Daily log",
       actor: "test",
-    }) catch (.{})
+    }) catch {}
     _ = upsert_block(eng, .{
       workspace_id: ws.id,
       container_id: home.id,
@@ -1129,7 +1129,7 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
       body_md: "Light roast",
       props: task_props[..],
       actor: "test",
-    }) catch (.{})
+    }) catch {}
 
     // 3. A Canvas page ("Architecture") exports as standard JSON Canvas 1.0 (.canvas).
     canvas_json := "{\n\t\"nodes\": [{\"id\":\"n1\",\"type\":\"text\",\"text\":\"Trackr\",\"x\":0,\"y\":0,\"width\":200,\"height\":80}],\n\t\"edges\": []\n}\n"
@@ -1221,7 +1221,7 @@ pub fn test_clean_markdown_mirror_collections_and_zero_plumbing() {
       return
     }
     defer close_engine(eng2)
-    ws2 := ensure_workspace(eng2, "clean", "Clean Mirror") catch (.{})
+    ws2 := ensure_workspace(eng2, "clean", "Clean Mirror") catch .{}
     _ = import_workspace_dir(eng2, ws2.id, dir) catch {
       testing.expect(false, "import into fresh DB without .trackr failed")
       return

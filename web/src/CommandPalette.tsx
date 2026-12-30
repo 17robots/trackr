@@ -1374,6 +1374,14 @@ export function CommandPaletteModal(props: {
         });
       }
       cmds.push({
+        id: "cmd:toggle-title",
+        group: "View",
+        icon: "¶",
+        label: "Toggle Page Title",
+        keywords: "hide show page title header heading clean minimal",
+        run: () => runPage("page:toggle-title"),
+      });
+      cmds.push({
         id: "cmd:toggle-properties",
         group: "View",
         icon: "⊞",

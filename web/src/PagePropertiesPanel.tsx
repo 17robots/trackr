@@ -1542,6 +1542,7 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
         "page-props-section",
         totalPropCount() > 0 && !isCollapsed() ? "has-props" : "",
         isCollapsed() && totalPropCount() > 0 ? "props-collapsed" : "",
+        addingProp() ? "is-adding" : "",
       ]
         .filter(Boolean)
         .join(" ")}

@@ -108,8 +108,8 @@ pub fn ensure_automation_tables(db: *const orm.Db) !io.IoErr in region {
     db,
     "CREATE TABLE IF NOT EXISTS automation_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, automation_id INTEGER NOT NULL, automation_name TEXT NOT NULL, trigger_kind TEXT NOT NULL, status TEXT NOT NULL, item_id INTEGER, started_at TEXT NOT NULL, finished_at TEXT NOT NULL, summary TEXT NOT NULL DEFAULT '', steps_json TEXT NOT NULL DEFAULT '[]')",
   )
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws ON automation_runs(workspace_id, id)") catch 0
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws_auto ON automation_runs(workspace_id, automation_id, id)") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws ON automation_runs(workspace_id, id)") catch {}
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_automation_runs_ws_auto ON automation_runs(workspace_id, automation_id, id)") catch {}
   try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS automation_cursor (workspace_id INTEGER PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE, last_seq INTEGER NOT NULL)",
@@ -311,7 +311,7 @@ pub fn prune_runs(eng: *Engine, workspace_id: i64) {
     workspace_id,
     workspace_id,
     RunHistoryLimit,
-  ) catch 0
+  ) catch {}
 }
 
 // --- Event cursor and schedule state ---
@@ -349,7 +349,7 @@ pub fn set_automation_cursor(eng: *Engine, workspace_id: i64, seq: i64) {
     "INSERT INTO automation_cursor (workspace_id, last_seq) VALUES ({}, {}) ON CONFLICT(workspace_id) DO UPDATE SET last_seq = excluded.last_seq",
     workspace_id,
     seq,
-  ) catch 0
+  ) catch {}
 }
 
 // Unix seconds of an automation's last scheduled run, or -1 when never seen.
@@ -368,7 +368,7 @@ pub fn set_schedule_last_run(eng: *Engine, automation_id: i64, unix: i64) {
     "INSERT INTO automation_schedule (automation_id, last_run) VALUES ({}, {}) ON CONFLICT(automation_id) DO UPDATE SET last_run = excluded.last_run",
     automation_id,
     unix,
-  ) catch 0
+  ) catch {}
 }
 
 // --- Definitions ---

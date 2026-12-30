@@ -100,6 +100,8 @@ export interface PageMenuProps {
   onTogglePin?: () => void;
   fullWidth?: boolean;
   onSetFullWidth?: (full: boolean) => void;
+  hideTitle?: boolean;
+  onSetHideTitle?: (hide: boolean) => void;
   pageFont?: "sans" | "serif" | "mono";
   onSetPageFont?: (font: "sans" | "serif" | "mono") => void;
   smallText?: boolean;
@@ -480,7 +482,7 @@ export function PageMenu(props: PageMenuProps) {
                 </Show>
             </div>
 
-            <Show when={props.onSetFullWidth || props.onSetEditorMode || props.onTogglePeekMode}>
+            <Show when={props.onSetFullWidth || props.onSetHideTitle || props.onSetEditorMode || props.onTogglePeekMode}>
               <div class="popover-sep" />
               <div class="popover-label">Display</div>
               <div class="popover-list">
@@ -491,7 +493,7 @@ export function PageMenu(props: PageMenuProps) {
                       <button
                         type="button"
                         class={!props.fullWidth ? "ghost-pill active" : "ghost-pill"}
-                        title="Standard centered width (Shift+W)"
+                        title="Standard width (Shift+W)"
                         onClick={() => {
                           if (props.fullWidth) props.onSetFullWidth?.(false);
                         }}
@@ -507,6 +509,33 @@ export function PageMenu(props: PageMenuProps) {
                         }}
                       >
                         Full
+                      </button>
+                    </div>
+                  </div>
+                </Show>
+                <Show when={props.onSetHideTitle}>
+                  <div class="popover-mode-row">
+                    <span class="popover-mode-label">Title</span>
+                    <div class="doc-mode-pills">
+                      <button
+                        type="button"
+                        class={!props.hideTitle ? "ghost-pill active" : "ghost-pill"}
+                        title="Show page title"
+                        onClick={() => {
+                          if (props.hideTitle) props.onSetHideTitle?.(false);
+                        }}
+                      >
+                        Show
+                      </button>
+                      <button
+                        type="button"
+                        class={props.hideTitle ? "ghost-pill active" : "ghost-pill"}
+                        title="Hide page title"
+                        onClick={() => {
+                          if (!props.hideTitle) props.onSetHideTitle?.(true);
+                        }}
+                      >
+                        Hide
                       </button>
                     </div>
                   </div>

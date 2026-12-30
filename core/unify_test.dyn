@@ -19,7 +19,7 @@ fn shape_vault() *Engine in region {
 
 fn ask_sweeps(eng: *Engine) {
   for name in ShapeSweeps {
-    _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ({})", name) catch 0
+    _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ({})", name) catch {}
   }
 }
 
@@ -59,7 +59,7 @@ fn test_add_block_puts_the_block_in_its_page_body() {
 
     // An offset inside a row with text goes after that row.
     row_body := strings.format(":::trackr-row 6:{} 6:text\n\nside\n\n:::\n\nTail", a.block.id)
-    _ = update_node(eng, .{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(row_body) }) catch (.{})
+    _ = update_node(eng, .{ workspace_id: ws.id, id: page.id, body_md: orm.some<str>(row_body) }) catch {}
     inside := #cast(i64, strings.format(":::trackr-row 6:{} 6:text", a.block.id).len + 3)
     d := added(eng, ws.id, page.id, "button", "label = D", .{ at_offset: true, offset: inside })
     want = strings.format("{}\n\n{}\n\nTail", row_body[..row_body.len - 6], embed(d.block.id))
@@ -88,7 +88,7 @@ fn test_add_block_puts_the_block_in_its_page_body() {
         break
       }
     }
-    _ = add_block(eng, .{ workspace_id: ws.id, page: page.id, kind: "hoist" }, "test") catch (.{})
+    _ = add_block(eng, .{ workspace_id: ws.id, page: page.id, kind: "hoist" }, "test") catch {}
     hoists := orm.query_sql<IdRow>(&eng.db, "SELECT id FROM container_blocks WHERE kind IN ('hoist', 'section')") catch []
     testing.expect(hoists.len == 0, "neither is made")
   }
@@ -160,7 +160,7 @@ fn test_sections_fold_into_headings_and_rows() {
     inner := grid_block(eng, ws.id, page.id, "button", strings.format("label = In\nsection_id = {}", side), 0, 0, 12, 1)
     // A child's marker left in the body from before it went into its section.
     body := strings.format("Intro\n\n:::trackr-row 6:{} 6:{}:::\n\n:::trackr-embed {}:::\n\n:::trackr-embed {}:::\n\nEnd", board, side, plan, second)
-    _ = orm.exec_sql(&eng.db, "UPDATE nodes SET body_md = {} WHERE id = {}", body, page.id) catch 0
+    _ = orm.exec_sql(&eng.db, "UPDATE nodes SET body_md = {} WHERE id = {}", body, page.id) catch {}
 
     // A canvas page's section keeps its blocks; its notes become a page.
     canvas := create_node(eng, .{ workspace_id: ws.id, title: "Drawn", view_mode: "canvas", body_md: "{}" }) catch (.{})
@@ -223,8 +223,8 @@ fn test_a_section_in_trash_folds_when_it_comes_back() {
     // section's row taken out of the text.
     before := strings.format("Top\n\n{}\n\nEnd", embed(section))
     stamp := "2026-12-01T10:00:00.000Z"
-    _ = orm.exec_sql(&eng.db, "UPDATE container_blocks SET trashed = {}, trash_before = {}, trash_after = 'Top\n\nEnd' WHERE id = {}", stamp, before, section) catch 0
-    _ = orm.exec_sql(&eng.db, "UPDATE container_blocks SET trashed = {} WHERE id = {}", stamp, kid) catch 0
+    _ = orm.exec_sql(&eng.db, "UPDATE container_blocks SET trashed = {}, trash_before = {}, trash_after = 'Top\n\nEnd' WHERE id = {}", stamp, before, section) catch {}
+    _ = orm.exec_sql(&eng.db, "UPDATE container_blocks SET trashed = {} WHERE id = {}", stamp, kid) catch {}
 
     listed := list_trashed_blocks(eng, ws.id) catch []
     testing.expect(listed.len == 1 && listed[0].id == section, "Trash lists the section, its block comes with it")
@@ -248,14 +248,14 @@ fn test_every_collection_page_owns_a_collection_block() {
     if eng == nil { return }
     defer close_engine(eng)
     ws := ensure_workspace(eng, "default", "Personal") catch (.{})
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: todo | done = todo" }) catch (.{})
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: todo | done = todo" }) catch {}
     // As MCP, the CLI and automations made them before: no block.
     bare := create_node(eng, .{ workspace_id: ws.id, title: "Reading", view_mode: "collection" }) catch (.{})
     tasks: [1]str = ["task"]
-    _ = create_node(eng, .{ workspace_id: ws.id, title: "Book", parent_id: orm.some<i64>(bare.id), models: tasks[..] }) catch (.{})
+    _ = create_node(eng, .{ workspace_id: ws.id, title: "Book", parent_id: orm.some<i64>(bare.id), models: tasks[..] }) catch {}
     mixed := create_node(eng, .{ workspace_id: ws.id, title: "Mixed", view_mode: "collection" }) catch (.{})
-    _ = create_node(eng, .{ workspace_id: ws.id, title: "Task", parent_id: orm.some<i64>(mixed.id), models: tasks[..] }) catch (.{})
-    _ = create_node(eng, .{ workspace_id: ws.id, title: "Note", parent_id: orm.some<i64>(mixed.id) }) catch (.{})
+    _ = create_node(eng, .{ workspace_id: ws.id, title: "Task", parent_id: orm.some<i64>(mixed.id), models: tasks[..] }) catch {}
+    _ = create_node(eng, .{ workspace_id: ws.id, title: "Note", parent_id: orm.some<i64>(mixed.id) }) catch {}
     // A block another page links to, shown as a page, that can't become one.
     host := create_node(eng, .{ workspace_id: ws.id, title: "Host" }) catch (.{})
     stuck := grid_block(eng, ws.id, host.id, "collection", "title = Wide\nscope = subtree\ndisplay = page\ninline = true", 0, 0, 12, 4)
@@ -332,7 +332,7 @@ fn test_an_older_vault_file_opens_in_one_shape_twice() {
       sec := grid_block(eng, ws.id, page.id, "section", "title = S\nbody = notes", 0, 1, 12, 4)
       _ = grid_block(eng, ws.id, page.id, "button", strings.format("label = B\nsection_id = {}", sec), 0, 0, 12, 1)
       _ = grid_block(eng, ws.id, page.id, "hoist", "title = H", 0, 0, 12, 4)
-      _ = create_node(eng, .{ workspace_id: ws.id, title: "Coll", view_mode: "collection" }) catch (.{})
+      _ = create_node(eng, .{ workspace_id: ws.id, title: "Coll", view_mode: "collection" }) catch {}
       ask_sweeps(eng)
       close_engine(eng)
     }
@@ -367,7 +367,7 @@ fn test_collection_vectors_list_the_same_pages_as_the_web_client() {
     blocks := json.object_get(doc, "blocks")
     cases := json.object_get(doc, "cases")
     testing.expect(json.count(cases) >= 8, "the vectors load")
-    g := Graph{ nodes: #alloc([]GraphNode, json.count(nodes)), blocks: #alloc([]ContainerBlock, json.count(blocks)) }
+    g := Graph{ nodes: #alloc_many(GraphNode, json.count(nodes)), blocks: #alloc_many(ContainerBlock, json.count(blocks)) }
     if json.is_array(nodes) {
       next_n := nodes.first
       i: usize = 0
@@ -382,7 +382,7 @@ fn test_collection_vectors_list_the_same_pages_as_the_web_client() {
         if parent > 0 { node.parent_id = orm.some<i64>(parent) }
         gn := GraphNode{ node: node }
         ms := json.object_get(n, "models")
-        model_names := #alloc([]str, json.count(ms))
+        model_names := #alloc_many(str, json.count(ms))
         if json.is_array(ms) {
           next_m := ms.first
           k: usize = 0
@@ -399,7 +399,7 @@ fn test_collection_vectors_list_the_same_pages_as_the_web_client() {
         gn.trashed = (json.get<str>(props, "_trashed") catch "") == "true"
         gn.template = (json.get<str>(props, "_page_template") catch "") == "true"
         g.nodes[idx] = gn
-        g.index[id] = idx
+        #set(&g.index, id, idx)
       }
     }
     if json.is_array(blocks) {
@@ -414,8 +414,8 @@ fn test_collection_vectors_list_the_same_pages_as_the_web_client() {
     }
     for i in 0..g.blocks.len {
       if g.blocks[i].kind != "page" { continue }
-      at := (g.index[config_int(g.blocks[i].config_dcf, "node_id")] catch g.nodes.len)
-      if at < g.nodes.len { g.nodes[at].tiled = true }
+      at := #get(&g.index, config_int(g.blocks[i].config_dcf, "node_id")) catch nil
+      if at != nil { g.nodes[at.*].tiled = true }
     }
     if json.is_array(cases) {
       next_c := cases.first
@@ -463,20 +463,20 @@ fn test_a_page_switched_to_collection_gets_its_table_once() {
     defer close_engine(eng)
     ws := ensure_workspace(eng, "default", "Personal") catch (.{})
     page := create_node(eng, .{ workspace_id: ws.id, title: "Reading", body_md: "Some text" }) catch (.{})
-    _ = update_node(eng, .{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("collection") }) catch (.{})
+    _ = update_node(eng, .{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("collection") }) catch {}
     blocks := list_blocks(eng, ws.id, page.id) catch []
     testing.expect(blocks.len == 1 && blocks[0].kind == "collection", "the switch makes the page's table")
     if blocks.len == 1 {
       testing.expect(config_text(blocks[0].config_dcf, "scope") == "local", "it lists the page's own rows")
     }
     // Back to text and to collection again (patch_node, as the server's PATCH does): still one table.
-    _ = update_node(eng, .{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("text") }) catch (.{})
-    _ = patch_node(eng, .{ update: .{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("collection") } }) catch (.{})
+    _ = update_node(eng, .{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("text") }) catch {}
+    _ = patch_node(eng, .{ update: .{ workspace_id: ws.id, id: page.id, view_mode: orm.some<str>("collection") } }) catch {}
     again := list_blocks(eng, ws.id, page.id) catch []
     testing.expect(again.len == 1, "a page that has its table gets no second one")
     // A rename alone never makes one.
     other := create_node(eng, .{ workspace_id: ws.id, title: "Plain" }) catch (.{})
-    _ = update_node(eng, .{ workspace_id: ws.id, id: other.id, title: orm.some<str>("Plainer") }) catch (.{})
+    _ = update_node(eng, .{ workspace_id: ws.id, id: other.id, title: orm.some<str>("Plainer") }) catch {}
     none := list_blocks(eng, ws.id, other.id) catch []
     testing.expect(none.len == 0, "a text page gets no table")
   }
@@ -495,19 +495,19 @@ fn test_a_block_moved_to_another_page_moves_its_row() {
     marker := embed(blk.block.id)
     testing.expect(has_text(blk.page.body_md, marker), "the block starts in A's text")
 
-    _ = upsert_block(eng, .{ id: blk.block.id, workspace_id: ws.id, container_id: b.id, kind: "button", config_dcf: "label = Go" }, "test") catch (.{})
+    _ = upsert_block(eng, .{ id: blk.block.id, workspace_id: ws.id, container_id: b.id, kind: "button", config_dcf: "label = Go" }, "test") catch {}
     a2 := get_node(eng, ws.id, a.id) catch (.{})
     b2 := get_node(eng, ws.id, b.id) catch (.{})
     testing.expect(strings.trim(a2.body_md) == "A text", strings.format("its row leaves A:\n{}", a2.body_md))
     testing.expect(b2.body_md == strings.format("B text\n\n{}\n", marker), strings.format("it goes on at the end of B:\n{}", b2.body_md))
 
     // Saved again on B (its settings): its place stays.
-    _ = upsert_block(eng, .{ id: blk.block.id, workspace_id: ws.id, container_id: b.id, kind: "button", config_dcf: "label = Again" }, "test") catch (.{})
+    _ = upsert_block(eng, .{ id: blk.block.id, workspace_id: ws.id, container_id: b.id, kind: "button", config_dcf: "label = Again" }, "test") catch {}
     b3 := get_node(eng, ws.id, b.id) catch (.{})
     testing.expect(b3.body_md == b2.body_md, "a save in place leaves the text")
 
     // Onto a canvas: B loses the row, the canvas body is left alone.
-    _ = upsert_block(eng, .{ id: blk.block.id, workspace_id: ws.id, container_id: c.id, kind: "button", config_dcf: "label = Go" }, "test") catch (.{})
+    _ = upsert_block(eng, .{ id: blk.block.id, workspace_id: ws.id, container_id: c.id, kind: "button", config_dcf: "label = Go" }, "test") catch {}
     b4 := get_node(eng, ws.id, b.id) catch (.{})
     c2 := get_node(eng, ws.id, c.id) catch (.{})
     testing.expect(!has_text(b4.body_md, marker) && c2.body_md == "{}", "a canvas takes the block without text")
@@ -670,7 +670,12 @@ fn test_model_scope_vectors_match_the_web_client() {
         vid := json.get<i64>(nj, "id") catch 0
         vpid := json.get<i64>(nj, "parent_id") catch 0
         parent := orm.none<i64>()
-        if vpid > 0 { parent = orm.some<i64>((node_ids[vpid] catch 0)) }
+        if vpid > 0 {
+          pp := #get(&node_ids, vpid) catch nil
+          pid_val: i64 = 0
+          if pp != nil { pid_val = pp.* }
+          parent = orm.some<i64>(pid_val)
+        }
         created_id: i64 = 0
         region scratch {
           created := create_node(eng, .{
@@ -680,7 +685,7 @@ fn test_model_scope_vectors_match_the_web_client() {
           }) catch (.{})
           created_id = created.id
         }
-        node_ids[vid] = created_id
+        #set(&node_ids, vid, created_id)
       }
     }
 
@@ -694,7 +699,12 @@ fn test_model_scope_vectors_match_the_web_client() {
         key := json.get<str>(mj, "key") catch ""
         vscope := json.get<i64>(mj, "scope_node_id") catch 0
         scope := orm.none<i64>()
-        if vscope > 0 { scope = orm.some<i64>((node_ids[vscope] catch 0)) }
+        if vscope > 0 {
+          sp := #get(&node_ids, vscope) catch nil
+          sv: i64 = 0
+          if sp != nil { sv = sp.* }
+          scope = orm.some<i64>(sv)
+        }
         m_id: i64 = 0
         region scratch {
           m := upsert_model(eng, .{
@@ -705,7 +715,7 @@ fn test_model_scope_vectors_match_the_web_client() {
           }) catch (.{})
           m_id = m.id
         }
-        model_key_by_id[m_id] = key
+        #set(&model_key_by_id, m_id, key)
       }
     }
 
@@ -718,14 +728,21 @@ fn test_model_scope_vectors_match_the_web_client() {
           cname := json.get<str>(cj, "name") catch ""
           vscope := json.get<i64>(cj, "scope_node_id") catch 0
           scope := orm.none<i64>()
-          if vscope > 0 { scope = orm.some<i64>((node_ids[vscope] catch 0)) }
+          if vscope > 0 {
+          sp := #get(&node_ids, vscope) catch nil
+          sv: i64 = 0
+          if sp != nil { sv = sp.* }
+          scope = orm.some<i64>(sv)
+        }
           mname := json.get<str>(cj, "model") catch ""
           want := json.get<str>(cj, "want") catch ""
           got := resolve_model_for_scope(eng, ws.id, scope, mname) catch {
             testing.expect(false, strings.format("{}: resolve failed", cname))
             continue
           }
-          got_key := (model_key_by_id[got.id] catch "")
+          gp := #get(&model_key_by_id, got.id) catch nil
+          got_key := ""
+          if gp != nil { got_key = gp.* }
           testing.expect(got_key == want, strings.format("{}: got {} want {}", cname, got_key, want))
         }
       }

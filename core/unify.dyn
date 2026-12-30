@@ -229,7 +229,7 @@ pub fn fold_block_into_body(body: str, id: i64, pieces: []const Folded) str in r
         }
         cols[ci].items = items[..]
         changed: map[usize]bool
-        changed[pi] = true
+        #set(&changed, pi, true)
         return rewrite_parts(parts, &changed)
       }
     }
@@ -292,9 +292,9 @@ fn fold_sections_into_body(body: str, targets: []const FoldedSection) str in reg
   by_id: map[i64]usize
   #reserve(&by_id, targets.len)
   for ti in 0..targets.len {
-    by_id[targets[ti].id] = ti
+    #set(&by_id, targets[ti].id, ti)
   }
-  matched := #alloc([]bool, targets.len)
+  matched := #alloc_many(bool, targets.len)
   parts := parse_body(body)
   out: [..]str
   #reserve(&out, parts.len + targets.len * 4)
@@ -306,8 +306,9 @@ fn fold_sections_into_body(body: str, targets: []const FoldedSection) str in reg
     }
     cols := parts[pi].cols
     if cols.len == 1 && cols[0].items.len == 1 && !cols[0].items[0].is_text {
-      ti := by_id[cols[0].items[0].block] catch targets.len
-      if ti < targets.len && !matched[ti] {
+      tip := #get(&by_id, cols[0].items[0].block) catch nil
+      if tip != nil && !matched[tip.*] {
+        ti := tip.*
         matched[ti] = true
         any_inline = true
         if out.len > 0 && !is_blank(out[out.len - 1]) { #push(&out, "") }
@@ -322,8 +323,8 @@ fn fold_sections_into_body(body: str, targets: []const FoldedSection) str in reg
       for j in 0..cols[ci].items.len {
         x := cols[ci].items[j]
         if x.is_text { continue }
-        ti := by_id[x.block] catch targets.len
-        if ti < targets.len && !matched[ti] {
+        tip := #get(&by_id, x.block) catch nil
+        if tip != nil && !matched[tip.*] {
           col_changed = true
           break
         }
@@ -334,8 +335,9 @@ fn fold_sections_into_body(body: str, targets: []const FoldedSection) str in reg
       for j in 0..cols[ci].items.len {
         x := cols[ci].items[j]
         if !x.is_text {
-          ti := by_id[x.block] catch targets.len
-          if ti < targets.len && !matched[ti] {
+          tip := #get(&by_id, x.block) catch nil
+          if tip != nil && !matched[tip.*] {
+            ti := tip.*
             matched[ti] = true
             row_changed = true
             any_inline = true
@@ -498,7 +500,7 @@ fn sweep_collection_pages(eng: *Engine) !io.IoErr in region {
   for r in shown {
     region sweep_col_scratch(block: 64 * 1024) {
       if strings.trim(config_raw(r.config_dcf, "display")) == "page" {
-        _ = promote_collection_block(eng, r.workspace_id, r.id, "migration") catch (.{})
+        _ = promote_collection_block(eng, r.workspace_id, r.id, "migration") catch {}
       }
       blk := get_block(eng, r.workspace_id, r.id) catch { continue }
       next := config_without(config_without(blk.config_dcf, "display"), "inline")

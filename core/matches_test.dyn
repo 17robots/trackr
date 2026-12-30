@@ -38,7 +38,7 @@ fn set_automation(eng: *Engine, blk: ContainerBlock, json_text: str) in region {
 fn page(eng: *Engine, ws: i64, parent: i64, title: str, tag: str) Node in region {
   props: []const PropInput
   if tag.len > 0 {
-    one := #alloc([]PropInput, 1)
+    one := #alloc_many(PropInput, 1)
     one[0] = .{ key: "_collection", val_type: .String, val_text: tag, val_dcf: tag }
     props = one
   }
@@ -142,11 +142,11 @@ fn test_items_match_fires_once_and_again_with_a_fake_clock() {
 
     // Match state is purged with the page.
     step := trash_items(eng, ws, [fresh.id], [], "web") catch .{}
-    _ = purge_trash(eng, ws, [fresh.id], [], "web") catch 0
+    _ = purge_trash(eng, ws, [fresh.id], [], "web") catch {}
     testing.expect(step.stamp.len > 0 && !list_has(noted_matches(eng, a.id), fresh.id) && !list_has(noted_matches(eng, b.id), fresh.id), "a purged page keeps no match rows")
 
     // A deleted automation keeps no match state.
-    _ = trash_items(eng, ws, [], [b.id], "web") catch .{}
+    _ = trash_items(eng, ws, [], [b.id], "web") catch {}
     _ = dispatch_matches(eng, &lock, ws, &later)
     testing.expect(noted_matches(eng, b.id).len == 0, "an automation in Trash keeps no match rows")
   }
@@ -185,7 +185,7 @@ fn test_held_for_moves_done_pages_to_trash_and_logs_them() {
 
     // It comes back from Trash as one step, and does not run again for it.
     stamp := trash_stamp_of(eng, ws, done.id)
-    _ = restore_trash(eng, ws, stamp, 0, "web") catch .{}
+    _ = restore_trash(eng, ws, stamp, 0, "web") catch {}
     testing.expect(!is_trashed_node(eng, ws, done.id), "restored")
     testing.expect(dispatch_matches(eng, &lock, ws, &later) == 0, "a restored page that still matches does not run again")
 
@@ -346,7 +346,7 @@ fn test_create_page_defaults_for_every_caller() {
     defer close_engine(eng)
     ws := env.ws
     lock := sq.gate()
-    _ = upsert_model(eng, .{ workspace_id: ws, name: "task", schema_dcf: "status: todo | done = todo" }) catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws, name: "task", schema_dcf: "status: todo | done = todo" }) catch {}
     host := page(eng, ws, 0, "Board", "")
     blk := collection_block(eng, ws, host.id, "title = Board\ncollection_tag = board\nscope = local\nmodel = task\nitem_surface = canvas")
     tpl := create_node(eng, .{
@@ -360,7 +360,7 @@ fn test_create_page_defaults_for_every_caller() {
       ],
       actor: "test",
     }) catch .{}
-    _ = upsert_block(eng, .{ id: blk.id, workspace_id: ws, container_id: host.id, kind: "collection", config_dcf: strings.format("title = Board\ncollection_tag = board\nscope = local\nmodel = task\nitem_surface = canvas\ndefault_template_id = node_{}", tpl.id) }, "test") catch .{}
+    _ = upsert_block(eng, .{ id: blk.id, workspace_id: ws, container_id: host.id, kind: "collection", config_dcf: strings.format("title = Board\ncollection_tag = board\nscope = local\nmodel = task\nitem_surface = canvas\ndefault_template_id = node_{}", tpl.id) }, "test") catch {}
 
     // A row of the collection (the server's POST /nodes, the MCP server and the CLI pass collection_block).
     row := create_page(eng, .{ workspace_id: ws, title: "Card", actor: "api", collection_block: blk.id }) catch .{}
@@ -411,7 +411,7 @@ fn test_move_pages_into_and_out_of_collections() {
     eng := env.eng
     defer close_engine(eng)
     ws := env.ws
-    _ = upsert_model(eng, .{ workspace_id: ws, name: "task", schema_dcf: "status: todo | done = todo" }) catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws, name: "task", schema_dcf: "status: todo | done = todo" }) catch {}
     home := page(eng, ws, 0, "Home", "")
     inbox := page(eng, ws, 0, "Inbox", "")
     local := collection_block(eng, ws, home.id, "title = Tasks\ncollection_tag = tasks\nscope = local\nmodel = task")
@@ -429,18 +429,18 @@ fn test_move_pages_into_and_out_of_collections() {
     testing.expect(into.step.stamp.len > 0 && into.step.blocks.len == 1 && into.step.blocks[0] == tile.id, "its tile went to Trash as one step")
 
     // Into a global collection: only tagged.
-    _ = move_pages(eng, ws, [note.id], .{ collection_block: global.id }, "web") catch .{}
+    _ = move_pages(eng, ws, [note.id], .{ collection_block: global.id }, "web") catch {}
     g := get_node(eng, ws, note.id) catch .{}
     testing.expect(g.parent_id.value == home.id && prop_of(eng, note.id, "_collection") == "all", "a global collection only tags")
 
     // Into an untagged collection: the key is cleared, never set empty.
-    _ = move_pages(eng, ws, [note.id], .{ collection_block: untagged.id }, "web") catch .{}
+    _ = move_pages(eng, ws, [note.id], .{ collection_block: untagged.id }, "web") catch {}
     testing.expect(!has_key(eng, note.id, "_collection"), "no _collection key at all")
     u := get_node(eng, ws, note.id) catch .{}
     testing.expect(u.parent_id.value == inbox.id, "under the untagged collection's page")
 
     // Out to a page with a tile: a card on a row of its own at the end of the text.
-    _ = move_pages(eng, ws, [note.id], .{ collection_block: local.id }, "web") catch .{}
+    _ = move_pages(eng, ws, [note.id], .{ collection_block: local.id }, "web") catch {}
     out := move_pages(eng, ws, [note.id], .{ page: home.id, tile: true }, "web") catch .{}
     testing.expect(!has_key(eng, note.id, "_collection"), "a page moved out leaves its collection")
     testing.expect(out.made.len == 1 && config_int(out.made[0].config_dcf, "node_id") == note.id && tile_display_of(out.made[0].config_dcf) == "card", "a card tile on the page")

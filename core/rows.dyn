@@ -86,9 +86,9 @@ fn is_word_byte(c: u8) bool {
 }
 
 fn one_column(w: i64, item: RowItem) []RowColumn in region {
-  items := #alloc([]RowItem, 1)
+  items := #alloc_many(RowItem, 1)
   items[0] = item
-  cols := #alloc([]RowColumn, 1)
+  cols := #alloc_many(RowColumn, 1)
   cols[0] = .{ w: w, items: items }
   return cols
 }
@@ -248,7 +248,7 @@ fn cell_text(lines: []const str, from: usize, to: usize) str in region {
   e := to
   for s < e && is_blank(lines[s]) { s += 1 }
   for e > s && is_blank(lines[e - 1]) { e -= 1 }
-  out := #alloc([]str, e - s)
+  out := #alloc_many(str, e - s)
   for i in s..e { out[i - s] = unescape_cell_line(lines[i]) }
   return strings.join(out, "\n")
 }
@@ -461,7 +461,7 @@ fn sanitize_row(raw: []const RowColumn, valid: *const map[i64]bool, check: bool,
         continue
       }
       if (check && !(x.block in valid)) || (x.block in seen) { continue }
-      seen[x.block] = true
+      #set(seen, x.block, true)
       #push(&items, x)
     }
     if items.len > 0 { #push(&cols, .{ w: c.w, items: items[..] }) }
@@ -583,7 +583,7 @@ fn format_block_row(cols: []const RowColumn) str in region {
 
 // A body's lines and rows written back, each row the clean way.
 fn write_body(parts: []const BodyPart) str in region {
-  lines := #alloc([]str, parts.len)
+  lines := #alloc_many(str, parts.len)
   for i in 0..parts.len {
     if parts[i].is_row {
       lines[i] = format_block_row(parts[i].cols)
@@ -670,12 +670,12 @@ fn grid_less(a: GridBlock, b: GridBlock) bool {
 // Rows for blocks the body doesn't name: their old grid rows (by y, columns by
 // x, each column's stack by h then id, widths from its first block's w).
 fn rows_from_grid(blocks: []const GridBlock) [][]RowColumn in region {
-  sorted := #alloc([]GridBlock, blocks.len)
+  sorted := #alloc_many(GridBlock, blocks.len)
   for i in 0..blocks.len { sorted[i] = blocks[i] }
   sorting.sort_by(sorted, grid_less)
   all: map[i64]bool
   #reserve(&all, sorted.len)
-  for b in sorted { all[b.id] = true }
+  for b in sorted { #set(&all, b.id, true) }
   seen: map[i64]bool
   rows: [..][]RowColumn
   i: usize = 0
@@ -705,7 +705,7 @@ fn rows_from_grid(blocks: []const GridBlock) [][]RowColumn in region {
 fn body_blocks(blocks: []const GridBlock) []GridBlock in region {
   sections: map[i64]bool
   for b in blocks {
-    if b.kind == "section" { sections[b.id] = true }
+    if b.kind == "section" { #set(&sections, b.id, true) }
   }
   out: [..]GridBlock
   #reserve(&out, blocks.len)
@@ -796,14 +796,14 @@ struct NormalizedBody {
 fn normalize_body_rows(body: str, blocks: []const GridBlock) NormalizedBody in region {
   valid: map[i64]bool
   #reserve(&valid, blocks.len)
-  for b in blocks { valid[b.id] = true }
+  for b in blocks { #set(&valid, b.id, true) }
   parts := read_body(body, &valid, true)
   seen: map[i64]bool
   for p in parts {
     if !p.is_row { continue }
     for c in p.cols {
       for x in c.items {
-        if !x.is_text { seen[x.block] = true }
+        if !x.is_text { #set(&seen, x.block, true) }
       }
     }
   }
@@ -833,7 +833,7 @@ fn normalize_body_rows(body: str, blocks: []const GridBlock) NormalizedBody in r
 // A body's parts written back with the rows in `changed` written the clean
 // way and every other line as it was.
 fn rewrite_parts(parts: []const BodyPart, changed: *const map[usize]bool) str in region {
-  lines := #alloc([]str, parts.len)
+  lines := #alloc_many(str, parts.len)
   for i in 0..parts.len {
     if parts[i].is_row && (i in changed) {
       lines[i] = format_block_row(parts[i].cols)
@@ -856,7 +856,7 @@ fn swap_block_marker(body: str, from: i64, to: i64) str in region {
       for j in 0..cols[ci].items.len {
         if !cols[ci].items[j].is_text && cols[ci].items[j].block == from {
           cols[ci].items[j].block = to
-          changed[pi] = true
+          #set(&changed, pi, true)
         }
       }
     }
@@ -973,7 +973,7 @@ fn write_entries(entries: []BodyEntry, original: str) str in region {
     if e.kind == .Gone {
       gone_before = true
       last_blank := out.len > 0 && is_blank(out[out.len - 1])
-      if last_blank && (next == entries.len || is_blank_line_entry(entries[next])) { _ = #pop(&out) catch "" }
+      if last_blank && (next == entries.len || is_blank_line_entry(entries[next])) { _ = #pop(&out) catch {} }
       continue
     }
     if e.kind == .Line {
@@ -1131,7 +1131,7 @@ pub fn split_columns_blocks(eng: *Engine) !io.IoErr in region {
   for blk in found {
     region split_cols_scratch(block: 64 * 1024) {
       texts := columns_of(blk.config_dcf)
-      pieces := #alloc([]Folded, texts.len)
+      pieces := #alloc_many(Folded, texts.len)
       for i in 0..texts.len { pieces[i] = .{ title: texts[i].title, notes: texts[i].body } }
       host := try get_node(eng, blk.workspace_id, blk.container_id)
       if is_text_view(host.view_mode) {

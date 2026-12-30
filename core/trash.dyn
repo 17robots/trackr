@@ -210,7 +210,7 @@ fn set_host_body(eng: *Engine, workspace_id: i64, id: i64, body: str, actor: str
 
 fn push_unique(out: *[..]i64, seen: *map[i64]bool, id: i64) in region {
   if id in seen { return }
-  seen[id] = true
+  #set(seen, id, true)
   #push(out, id)
 }
 
@@ -421,7 +421,7 @@ pub fn restore_page(eng: *Engine, workspace_id: i64, id: i64, actor: str) Restor
   defer rollback_tx_if_open(eng, &tx)
   try clear_trash_props(eng, workspace_id, id, actor)
   try commit_tx(eng, &tx)
-  ids := #alloc([]i64, 1)
+  ids := #alloc_many(i64, 1)
   ids[0] = id
   return .{ nodes: ids }
 }
@@ -455,7 +455,7 @@ fn drop_tiles_showing(eng: *Engine, workspace_id: i64, gone: *const map[i64]bool
 fn drop_tiles_before_delete(eng: *Engine, workspace_id: i64, roots: []const i64, actor: str) !io.IoErr in region {
   gone: map[i64]bool
   for root in roots {
-    for id in try whole_subtree(eng, workspace_id, root) { gone[id] = true }
+    for id in try whole_subtree(eng, workspace_id, root) { #set(&gone, id, true) }
   }
   if gone.len == 0 { return }
   try drop_tiles_showing(eng, workspace_id, &gone, actor)
@@ -549,17 +549,17 @@ pub fn list_trashed_blocks(eng: *const Engine, workspace_id: i64) []TrashedBlock
   ) catch []
   stamp_by_node: map[i64]str
   #reserve(&stamp_by_node, node_stamps.len)
-  for s in node_stamps { stamp_by_node[s.id] = s.stamp }
+  for s in node_stamps { #set(&stamp_by_node, s.id, s.stamp) }
   defer #clear(&stamp_by_node)
 
   trashed_node_set: map[i64]bool
   #reserve(&trashed_node_set, trashed_nodes.len)
-  for t in trashed_nodes { trashed_node_set[t.id] = true }
+  for t in trashed_nodes { #set(&trashed_node_set, t.id, true) }
   defer #clear(&trashed_node_set)
 
   stamp_by_block: map[i64]str
   #reserve(&stamp_by_block, rows.len)
-  for r in rows { stamp_by_block[r.id] = r.trashed }
+  for r in rows { #set(&stamp_by_block, r.id, r.trashed) }
   defer #clear(&stamp_by_block)
 
   out: [..]TrashedBlock
@@ -568,14 +568,14 @@ pub fn list_trashed_blocks(eng: *const Engine, workspace_id: i64) []TrashedBlock
     if r.kind == "page" {
       shown := config_int(r.config_dcf, "node_id")
       if shown > 0 {
-        st := stamp_by_node[shown] catch ""
-        if st.len > 0 && st == r.trashed { continue }
+        sp := #get(&stamp_by_node, shown) catch nil
+        if sp != nil && sp.*.len > 0 && sp.* == r.trashed { continue }
       }
     }
     section := config_int(r.config_dcf, "section_id")
     if section > 0 {
-      bst := stamp_by_block[section] catch ""
-      if bst.len > 0 && bst == r.trashed { continue }
+      bp := #get(&stamp_by_block, section) catch nil
+      if bp != nil && bp.*.len > 0 && bp.* == r.trashed { continue }
     }
     #push(&out, .{
       id: r.id,

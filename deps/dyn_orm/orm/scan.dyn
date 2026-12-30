@@ -5,6 +5,7 @@ use "core/bytes"
 use "core/fmt"
 use "core/io"
 use "core/math"
+use "core/mem"
 use "core/parse"
 use reflect "core/reflect"
 use "core/slice"
@@ -241,8 +242,8 @@ fn value_as_bool(v: Value) bool!io.IoErr {
 }
 
 fn clone_to_mut_bytes(src: []const u8) []u8 in region {
-  if src.len == 0 { return #alloc([]u8, 0) }
-  dst := #alloc([]u8, src.len)
+  if src.len == 0 { return #alloc_many(u8, 0) }
+  dst := #alloc_many(u8, src.len)
   _ = slice.copy(dst, src)
   return dst
 }
@@ -251,7 +252,7 @@ fn value_as_text(v: Value) str!io.IoErr in region {
   case v {
     .Text(s) => {
       if s.len == 0 { return "" }
-      return #clone(s)
+      return mem.clone(s)
     }
     .Blob(b) => {
       if b.len == 0 { return "" }
@@ -261,7 +262,7 @@ fn value_as_text(v: Value) str!io.IoErr in region {
       buf: [32]u8
       fb := fmt.buffer(buf[..])
       fmt.write_i64(&fb, x)
-      return #clone(fmt.text(&fb))
+      return mem.clone(fmt.text(&fb))
     }
     .Float(x) => { return format_f64_shortest(x) }
     .Bool(x) => {
@@ -276,17 +277,17 @@ fn value_as_const_bytes(v: Value) []const u8!io.IoErr in region {
   case v {
     .Blob(b) => {
       if b.len == 0 { return "" }
-      return #clone(b)
+      return mem.clone(b)
     }
     .Text(s) => {
       if s.len == 0 { return "" }
-      return #cast([]const u8, #clone(s))
+      return #cast([]const u8, mem.clone(s))
     }
     .Int(x) => {
       buf: [32]u8
       fb := fmt.buffer(buf[..])
       fmt.write_i64(&fb, x)
-      return #clone(fmt.bytes(&fb))
+      return mem.clone(fmt.bytes(&fb))
     }
     .Float(x) => { return #cast([]const u8, format_f64_shortest(x)) }
     .Bool(x) => {
@@ -397,7 +398,7 @@ fn write_resolved_scalar(at: usize, resolved: *const ResolvedScalar, v: Value) !
     raw_store<i8>(at, #cast(i8, n))
   } else if k == ScalarIsize {
     n := try value_as_i64(v)
-    if n < #min(isize) || n > #max(isize) { fail .InvalidInput }
+    if n < math.min_value<isize>() || n > math.max_value<isize>() { fail .InvalidInput }
     raw_store<isize>(at, #cast(isize, n))
   } else if k == ScalarU64 {
     raw_store<u64>(at, try value_as_u64(v))
@@ -415,7 +416,7 @@ fn write_resolved_scalar(at: usize, resolved: *const ResolvedScalar, v: Value) !
     raw_store<u8>(at, #cast(u8, u))
   } else if k == ScalarUsize {
     u := try value_as_u64(v)
-    if u > #max(usize) { fail .InvalidInput }
+    if u > math.max_value<usize>() { fail .InvalidInput }
     raw_store<usize>(at, #cast(usize, u))
   } else if k == ScalarF64 {
     raw_store<f64>(at, try value_as_f64(v))
@@ -633,7 +634,7 @@ pub fn scan_rows<T>(rows: []const Row) []T!io.IoErr in region out {
   region scratch {
     plan := try build_scan_plan<T>()
     in out {
-      out_rows = #alloc([]T, rows.len)
+      out_rows = #alloc_many(T, rows.len)
       for i in 0..rows.len {
         try scan_row_into_with_plan<T>(&out_rows[i], &plan, rows[i])
       }

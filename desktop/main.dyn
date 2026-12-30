@@ -74,7 +74,7 @@ fn main() i32 {
     // Internal server mode: trackr-desktop spawns itself as the local vault server,
     // so no separate `trackr` binary or external `web/dist` folder is required.
     if args.len > 0 && args[0] == "--serve-internal" {
-      serve_args := #alloc([]str, args.len + 1)
+      serve_args := #alloc_many(str, args.len + 1)
       serve_args[0] = "trackr"
       serve_args[1] = "serve"
       for j in 1..args.len {
@@ -232,7 +232,7 @@ fn stop_local_server(server: *LocalServer) {
   }
   if server.child == nil { return }
   process.terminate_tree(server.child) catch {}
-  _ = process.wait(server.child, false) catch .{}
+  _ = process.wait(server.child, false) catch {}
   process.close(server.child)
 }
 
@@ -269,7 +269,7 @@ fn resolve_opening(given: str) Opening!io.IoErr in region {
   if folder.len == 0 { folder = "/" }
   // The vault the server opens this file as, by the same rule it uses.
   entries := fs.list(folder) catch []
-  files := #alloc([]str, entries.len)
+  files := #alloc_many(str, entries.len)
   for i in 0..entries.len {
     files[i] = entries[i].name
   }

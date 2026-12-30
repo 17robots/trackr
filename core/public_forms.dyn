@@ -44,7 +44,7 @@ pub fn ensure_public_form_tables(db: *const orm.Db) !io.IoErr {
     db,
     "CREATE TABLE IF NOT EXISTS public_forms (token TEXT PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, block_id INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', submit_label TEXT NOT NULL DEFAULT 'Submit', success_message TEXT NOT NULL DEFAULT 'Thank you — your response has been recorded.', enabled INTEGER NOT NULL DEFAULT 1, expires_at TEXT NOT NULL DEFAULT '', submissions_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
   )
-  _ = orm.exec_sql(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_public_forms_ws_block ON public_forms(workspace_id, block_id)") catch 0
+  _ = orm.exec_sql(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_public_forms_ws_block ON public_forms(workspace_id, block_id)") catch {}
 }
 
 fn generate_public_form_token() str!io.IoErr in region {

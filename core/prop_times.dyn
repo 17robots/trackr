@@ -43,7 +43,7 @@ struct PropTimeRow {
 // When each property of one page last changed value.
 pub fn prop_times_of(eng: *const Engine, node_id: i64) []PropTime in region {
   rows := orm.query_sql<PropTimeRow>(&eng.db, "SELECT node_id, key, changed_at FROM prop_times WHERE node_id = {}", node_id) catch []
-  out := #alloc([]PropTime, rows.len)
+  out := #alloc_many(PropTime, rows.len)
   for i in 0..rows.len {
     out[i] = .{ key: rows[i].key, at: rows[i].changed_at }
   }

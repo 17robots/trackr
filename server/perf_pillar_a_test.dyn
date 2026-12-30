@@ -81,7 +81,7 @@ fn test_server_pillar_a_events_delta_scaling_and_blocks() {
       container_id: host.id,
       kind: "collection",
       config_dcf: "title = Tasks Sorted\nscope = local\n",
-    }, "test") catch .{}
+    }, "test") catch {}
 
     d_blk := compute_events_delta(eng, ws.id, since0)
     testing.expect(d_blk.read_err == 0 && !d_blk.full_needed, "block.updated stays in delta mode (no full reload)")
@@ -100,7 +100,7 @@ fn test_server_pillar_a_events_delta_scaling_and_blocks() {
         workspace_id: ws.id,
         id: host.id,
         title: orm.some<str>(strings.format("Home {}", i)),
-      }) catch .{}
+      }) catch {}
     }
     d_40 := compute_events_delta(eng, ws.id, since1)
     testing.expect(d_40.read_err == 0 && !d_40.full_needed, "40 events stays in delta mode (old cap was 16)")
@@ -118,7 +118,7 @@ fn test_server_pillar_a_events_delta_scaling_and_blocks() {
         "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, 'node.updated', {}, 'test', '{}', '2026-01-01T00:00:00Z')",
         ws.id,
         host.id,
-      ) catch 0
+      ) catch {}
     }
     orm.commit(&tx) catch {}
 
@@ -135,7 +135,7 @@ fn test_server_pillar_a_events_delta_scaling_and_blocks() {
         "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, 'node.updated', {}, 'test', '{}', '2026-01-01T00:00:00Z')",
         ws.id,
         host.id,
-      ) catch 0
+      ) catch {}
     }
     orm.commit(&tx2) catch {}
 
@@ -150,7 +150,7 @@ fn test_server_pillar_a_events_delta_scaling_and_blocks() {
       &eng.db,
       "INSERT INTO events_log (workspace_id, event_type, node_id, actor, payload_json, created_at) VALUES ({}, 'blob_uploaded', NULL, 'test', 'a.png', '2026-01-01T00:00:00Z')",
       ws.id,
-    ) catch 0
+    ) catch {}
     d_struct := compute_events_delta(eng, ws.id, since3)
     testing.expect(d_struct.read_err == 0 && d_struct.full_needed, "structural/blob events still trigger full_needed")
   }
@@ -176,7 +176,7 @@ fn test_server_collection_query_omit_body_encoding() {
       title: "Spec",
       body_md: "Important specification body content",
       collection_block: blk.id,
-    }) catch .{}
+    }) catch {}
 
     // 1. omit_body = true -> body_md is "", body_omitted is true
     res_omitted := core.run_block_collection_query(eng, .{
@@ -292,7 +292,7 @@ fn test_server_lazy_open_vaults_idle_eviction_and_in_process_lifecycle() {
         testing.expect(false, "seed open_sqlite failed")
         return
       }
-      _ = core.ensure_workspace(e, "default", strings.format("Vault {}", vn)) catch .{}
+      _ = core.ensure_workspace(e, "default", strings.format("Vault {}", vn)) catch {}
       core.close_engine(e)
     }
 
@@ -372,7 +372,7 @@ fn test_server_pass3_delta_block_deleted_reader_try_checkout_and_wal_snapshots()
     testing.expect(d.deleted_block_ids.len == 1 && d.deleted_block_ids[0] == added.block.id, "deleted_block_ids carries trashed block id")
 
     // Restoring the block in the same delta window must keep it in updated_blocks (not deleted_block_ids).
-    _ = core.restore_trash(eng, ws.id, step.stamp, 0, "test") catch .{}
+    _ = core.restore_trash(eng, ws.id, step.stamp, 0, "test") catch {}
     d_restored := compute_events_delta(eng, ws.id, since)
     testing.expect(d_restored.read_err == 0 && !d_restored.full_needed, "trash+restore stays in delta mode")
     testing.expect(d_restored.deleted_block_ids.len == 0, "restored block is not dropped as deleted")
@@ -390,7 +390,7 @@ fn test_server_pass3_delta_block_deleted_reader_try_checkout_and_wal_snapshots()
     }
     defer core.close_engine(disk_eng)
     dws := core.ensure_workspace(disk_eng, "default", "DiskVault") catch .{}
-    _ = core.create_node(disk_eng, .{ workspace_id: dws.id, title: "Page 1", body_md: "Hello" }) catch .{}
+    _ = core.create_node(disk_eng, .{ workspace_id: dws.id, title: "Page 1", body_md: "Hello" }) catch {}
 
     app := ServerApp{ engine: disk_eng }
     init_reader_pool(&app)

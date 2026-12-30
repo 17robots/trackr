@@ -84,7 +84,7 @@ pub fn normalize_mime_type(raw: str) str in region {
   }
   clean = strings.trim(clean[..semi])
   if clean.len == 0 || clean.len > 127 { return "" }
-  out := #alloc([]u8, clean.len)
+  out := #alloc_many(u8, clean.len)
   slashes: usize = 0
   slash_at: usize = 0
   for i in 0..clean.len {
@@ -440,7 +440,7 @@ pub fn list_workspace_attachment_node_ids(eng: *const Engine, workspace_id: i64)
     "SELECT DISTINCT node_id AS id FROM attachments WHERE workspace_id = {} AND node_id IS NOT NULL ORDER BY node_id",
     workspace_id,
   )
-  out := #alloc([]i64, rows.len)
+  out := #alloc_many(i64, rows.len)
   for i in 0..rows.len {
     out[i] = rows[i].id
   }
@@ -490,7 +490,7 @@ pub fn gc_unreferenced_blobs(eng: *Engine) i64!io.IoErr in region {
   live: map[str]bool
   #reserve(&live, rows.len)
   defer #clear(&live)
-  for r in rows { live[r.name] = true }
+  for r in rows { #set(&live, r.name, true) }
   removed: i64 = 0
   for e in entries {
     if !is_valid_blob_hash(e.name) { continue }

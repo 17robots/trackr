@@ -143,17 +143,17 @@ fn relay_hash_password(pw: str) str!io.IoErr in region {
   digest: [32]u8
   defer crypto_core.zeroize(digest[..])
   region argon_work(label: "core.relay_argon2_hash", limit: 128 * 1024 * 1024) {
-    work := #try_alloc([]u64, password.argon2id_workspace_words(params)) catch { fail .Capacity }
+    work := #try_alloc_many(u64, password.argon2id_workspace_words(params)) catch { fail .Capacity }
     password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
   }
-  out := #alloc([]u8, 256)
+  out := #alloc_many(u8, 256)
   return #cast(str, password.argon2id_encode(out, params, salt[..], digest[..]))
 }
 
 fn relay_verify_password(encoded: str, pw: str) bool {
   words := password.argon2id_verify_words(encoded) catch { return false }
   region argon_work(label: "core.relay_argon2_verify", limit: 128 * 1024 * 1024) {
-    work := #try_alloc([]u64, words) catch { return false }
+    work := #try_alloc_many(u64, words) catch { return false }
     return password.argon2id_verify(encoded, pw, work) catch false
   }
 }
@@ -202,13 +202,13 @@ pub fn open_relay_store(path: str) *RelayStore!io.IoErr in region {
   _ = try orm.exec_sql(&db, "PRAGMA busy_timeout = 5000")
   _ = try orm.exec_sql(&db, "PRAGMA cache_size = -16000")
   _ = try orm.exec_sql(&db, "PRAGMA temp_store = MEMORY")
-  _ = orm.exec_sql(&db, "PRAGMA journal_size_limit = 67108864") catch 0
-  _ = orm.exec_sql(&db, "PRAGMA mmap_size = 0") catch 0
+  _ = orm.exec_sql(&db, "PRAGMA journal_size_limit = 67108864") catch {}
+  _ = orm.exec_sql(&db, "PRAGMA mmap_size = 0") catch {}
   _ = try orm.exec_sql(
     &db,
     "CREATE TABLE IF NOT EXISTS relay_accounts (id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE, pw_hash TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'free', storage_limit_bytes INTEGER NOT NULL DEFAULT 524288000, disabled INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
   )
-  _ = orm.exec_sql(&db, "ALTER TABLE relay_accounts ADD COLUMN stripe_sub_id TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(&db, "ALTER TABLE relay_accounts ADD COLUMN stripe_sub_id TEXT NOT NULL DEFAULT ''") catch {}
   _ = try orm.exec_sql(
     &db,
     "CREATE TABLE IF NOT EXISTS relay_sessions (token_hash TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES relay_accounts(id) ON DELETE CASCADE, created_at TEXT NOT NULL)",
@@ -217,13 +217,13 @@ pub fn open_relay_store(path: str) *RelayStore!io.IoErr in region {
     &db,
     "CREATE TABLE IF NOT EXISTS relay_vaults (uid TEXT PRIMARY KEY, owner_id INTEGER NOT NULL REFERENCES relay_accounts(id) ON DELETE CASCADE, name_enc TEXT NOT NULL DEFAULT '', salt_hex TEXT NOT NULL, key_check_hex TEXT NOT NULL, next_device_id INTEGER NOT NULL DEFAULT 2, bytes_used INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)",
   )
-  _ = orm.exec_sql(&db, "ALTER TABLE relay_vaults ADD COLUMN name_enc TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(&db, "ALTER TABLE relay_vaults ADD COLUMN name_enc TEXT NOT NULL DEFAULT ''") catch {}
   _ = try orm.exec_sql(
     &db,
     "CREATE TABLE IF NOT EXISTS relay_devices (vault_uid TEXT NOT NULL REFERENCES relay_vaults(uid) ON DELETE CASCADE, device_id INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', revoked INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, last_seen TEXT NOT NULL, PRIMARY KEY (vault_uid, device_id))",
   )
-  _ = orm.exec_sql(&db, "ALTER TABLE relay_devices ADD COLUMN device_token_hash TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_relay_devices_token_hash ON relay_devices (device_token_hash)") catch 0
+  _ = orm.exec_sql(&db, "ALTER TABLE relay_devices ADD COLUMN device_token_hash TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_relay_devices_token_hash ON relay_devices (device_token_hash)") catch {}
   _ = try orm.exec_sql(
     &db,
     "CREATE TABLE IF NOT EXISTS relay_snapshots (vault_uid TEXT PRIMARY KEY REFERENCES relay_vaults(uid) ON DELETE CASCADE, through_seq INTEGER NOT NULL, device_id INTEGER NOT NULL, envelope_b64 TEXT NOT NULL, size_bytes INTEGER NOT NULL, updated_at TEXT NOT NULL)",
@@ -236,8 +236,8 @@ pub fn open_relay_store(path: str) *RelayStore!io.IoErr in region {
     &db,
     "CREATE INDEX IF NOT EXISTS idx_relay_deltas_vault_seq ON relay_deltas (vault_uid, seq)",
   )
-  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_relay_vaults_owner ON relay_vaults (owner_id)") catch 0
-  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_relay_sessions_account ON relay_sessions (account_id)") catch 0
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_relay_vaults_owner ON relay_vaults (owner_id)") catch {}
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_relay_sessions_account ON relay_sessions (account_id)") catch {}
   _ = try orm.exec_sql(
     &db,
     "CREATE TABLE IF NOT EXISTS relay_blobs (vault_uid TEXT NOT NULL REFERENCES relay_vaults(uid) ON DELETE CASCADE, blob_id TEXT NOT NULL, size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (vault_uid, blob_id))",
@@ -536,7 +536,7 @@ pub fn relay_create_vault(
     dname,
     now,
     now,
-  ) catch 0
+  ) catch {}
   rows := try orm.query_sql<RelayVault>(
     &st.db,
     "SELECT uid, owner_id, name_enc, salt_hex, key_check_hex, next_device_id, bytes_used, created_at FROM relay_vaults WHERE uid = {} LIMIT 1",
@@ -667,7 +667,7 @@ pub fn relay_touch_last_seen_at(st: *RelayStore, uid: str, device_id: i64, now_s
     now_iso(),
     uid,
     device_id,
-  ) catch 0
+  ) catch {}
   st.seen_write_count += 1
   relay_seen_record(st, uid, device_id, now_sec)
   return true
@@ -764,7 +764,7 @@ fn relay_recalc_vault_bytes(st: *RelayStore, uid: str) in region {
   if d_rows.len > 0 { total += d_rows[0].v }
   if s_rows.len > 0 { total += s_rows[0].v }
   if b_rows.len > 0 { total += b_rows[0].v }
-  _ = orm.exec_sql(&st.db, "UPDATE relay_vaults SET bytes_used = {} WHERE uid = {}", total, uid) catch 0
+  _ = orm.exec_sql(&st.db, "UPDATE relay_vaults SET bytes_used = {} WHERE uid = {}", total, uid) catch {}
 }
 
 pub fn relay_vault_head(

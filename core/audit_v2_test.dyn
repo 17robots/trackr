@@ -35,7 +35,7 @@ pub fn test_v2_sec01_replica_pk_mismatch_and_table_perms() {
       container_id: page.id,
       kind: "collection",
       config_dcf: "title = \"Locked\"\ncollection_tag = \"col_locked\"\nperm_create = \"owners\"\nperm_edit = \"owners\"\n",
-    }, "owner") catch .{}
+    }, "owner") catch {}
     row := create_node(eng, .{
       workspace_id: ws.id,
       parent_id: orm.some<i64>(page.id),
@@ -113,7 +113,7 @@ pub fn test_v2_sec01_replica_pk_mismatch_and_table_perms() {
     testing.expect(pt_denied, "editor cannot forge prop_times via sync")
 
     // 4. Non-owner cannot attach node_models or attachments to a protected row.
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: open | done" }) catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: open | done" }) catch {}
     m_rows := list_models(eng, ws.id) catch []
     nm_push := strings.format(
       "{{\"changes\":[{{\"tbl\":\"node_models\",\"pk\":[{},{}],\"seq\":1,\"at\":10,\"row\":{{\"node_id\":{},\"model_id\":{}}}}}]}}",
@@ -335,8 +335,8 @@ pub fn test_v2_sec07_sec25_bug14_relay_device_tokens_and_compaction_quota() {
     // Compaction near quota succeeds when reclaimed deltas offset snapshot size (BUG-14).
     // Quota = 200 bytes; push 3 deltas of 60 bytes each (180 bytes used).
     d60 := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
-    _ = relay_append_delta(st, acc.id, uid, 1, d60) catch 0
-    _ = relay_append_delta(st, acc.id, uid, 1, d60) catch 0
+    _ = relay_append_delta(st, acc.id, uid, 1, d60) catch {}
+    _ = relay_append_delta(st, acc.id, uid, 1, d60) catch {}
     seq3 := relay_append_delta(st, acc.id, uid, 1, d60) catch 0
     testing.expect(seq3 == 3, "three deltas appended near 200B quota")
     // A 120-byte snapshot would fail naive quota (180 + 120 = 300 > 200),
@@ -404,7 +404,7 @@ pub fn test_v2_sec09_sec10_perms_template_and_subtree_trash() {
       container_id: inner.id,
       kind: "automation",
       config_dcf: "version = 2\n",
-    }, "owner") catch .{}
+    }, "owner") catch {}
     outer_ids: [1]i64 = [outer.id]
     sub_err := check_subtree_trash_perms(eng, ws.id, outer_ids[..], "editor", "ed", false)
     testing.expect(sub_err.len > 0, "check_subtree_trash_perms catches descendant automation block")
@@ -499,7 +499,7 @@ pub fn test_v2_sec14_bug04_bug17_folder_sync_symlinks_diffs_and_crlf() {
     eng := open_sqlite(":memory:") catch { return }
     defer close_engine(eng)
     ws := ensure_workspace(eng, "ws", "WS") catch .{}
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "book", schema_dcf: "rating: f64" }) catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "book", schema_dcf: "rating: f64" }) catch {}
     p1 := create_node(eng, .{ workspace_id: ws.id, title: "Note A", body_md: "Line A\n", actor: "test" }) catch .{}
     p2 := create_node(eng, .{ workspace_id: ws.id, title: "Note B", body_md: "Line B\n", actor: "test" }) catch .{}
 
@@ -529,9 +529,9 @@ pub fn test_v2_sec14_bug04_bug17_folder_sync_symlinks_diffs_and_crlf() {
 
     // Concurrent DB edit (on Note B) + disk edit (on Note A): sync_watch_step imports disk FIRST so Note A is NOT clobbered!
     last_seq := latest_event_seq(eng, ws.id) catch 0
-    _ = export_workspace_dir(eng, ws.id, dir) catch .{}
+    _ = export_workspace_dir(eng, ws.id, dir) catch {}
     last_fp := sync_dir_fingerprint(dir)
-    _ = update_node(eng, .{ workspace_id: ws.id, id: p2.id, body_md: orm.some<str>("DB edit on B\n"), actor: "user" }) catch .{}
+    _ = update_node(eng, .{ workspace_id: ws.id, id: p2.id, body_md: orm.some<str>("DB edit on B\n"), actor: "user" }) catch {}
     fs.write_text(
       strings.format("{}/Note A.md", dir),
       strings.format("---\nid: {}\ntitle: Note A\nmodels: book\nrating: 4.5\n---\nDisk edit on A\n", p1.id),
@@ -641,7 +641,7 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
     // 4. repair_foreign_keys breaks parent_id cycles (BUG-05).
     n_a := create_node(eng, .{ workspace_id: ws.id, title: "A", actor: "test" }) catch .{}
     n_b := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(n_a.id), title: "B", actor: "test" }) catch .{}
-    _ = orm.exec_sql(&eng.db, "UPDATE nodes SET parent_id = {} WHERE id = {}", n_b.id, n_a.id) catch 0
+    _ = orm.exec_sql(&eng.db, "UPDATE nodes SET parent_id = {} WHERE id = {}", n_b.id, n_a.id) catch {}
     repair_foreign_keys(&eng.db) catch { testing.expect(false, "repair_foreign_keys") }
     reloaded_b := get_node(eng, ws.id, n_b.id) catch .{}
     testing.expect(!reloaded_b.parent_id.valid, "cycle broken deterministically on highest id")
@@ -649,7 +649,7 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
     // 5. batch_delete_nodes deletes node-owned attachments so gc_unreferenced_blobs reclaims files (BUG-14).
     att := save_blob(eng, ws.id, orm.some<i64>(n_a.id), "doc.txt", "text/plain", "hello-blob-bytes") catch .{}
     del_ids: [1]i64 = [n_a.id]
-    _ = batch_delete_nodes(eng, ws.id, del_ids[..], "test") catch 0
+    _ = batch_delete_nodes(eng, ws.id, del_ids[..], "test") catch {}
     rem_atts := orm.one_sql<V2CountRow>(&eng.db, "SELECT COUNT(*) AS n FROM attachments WHERE id = {}", att.id) catch .{}
     testing.expect(rem_atts.n == 0, "purging node deletes its owned attachments")
     reclaimed := gc_unreferenced_blobs(eng) catch 0
@@ -662,7 +662,7 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
     testing.expect(snapped == 0, "place_offset snaps mid-UTF-8 byte offset back to char boundary")
 
     // 7. export_blueprint_dcf quotes non-bare keys & string values and parses back as valid DCF (BUG-07).
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "my model", schema_dcf: "status: open | done" }) catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "my model", schema_dcf: "status: open | done" }) catch {}
     bp_node := create_node(eng, .{ workspace_id: ws.id, title: "BP Node", actor: "test" }) catch .{}
     set_prop(eng, ws.id, bp_node.id, .{
       key: "due date: v1",
@@ -677,7 +677,7 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
     }
 
     // 8. create_backup_kind works in '{}' path, and create_redacted_backup_kind strips home-only tables including automation_runs (SEC-13, SEC-25).
-    _ = orm.exec_sql(&eng.db, "INSERT INTO automation_runs (workspace_id, automation_id, automation_name, trigger_kind, status, started_at, finished_at, summary, steps_json) VALUES ({}, 1, 'Auto', 'manual', 'ok', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'secret output', '[]')", ws.id) catch 0
+    _ = orm.exec_sql(&eng.db, "INSERT INTO automation_runs (workspace_id, automation_id, automation_name, trigger_kind, status, started_at, finished_at, summary, steps_json) VALUES ({}, 1, 'Auto', 'manual', 'ok', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'secret output', '[]')", ws.id) catch {}
     set_secret(eng, ws.id, "api_key", "super-secret-value") catch {}
     bk := create_backup_kind(eng, .Manual, 5) catch {
       testing.expect(false, "create_backup_kind in curly path failed")
@@ -709,9 +709,9 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
     gate := sq.gate()
     host_auto := create_node(eng, .{ workspace_id: ws.id, title: "AutoHost", actor: "owner" }) catch .{}
     auto_cfg := "automation_json = \"{\\\"version\\\":2,\\\"name\\\":\\\"Watch\\\",\\\"enabled\\\":true,\\\"trigger\\\":{\\\"kind\\\":\\\"item_created\\\"},\\\"steps\\\":[{\\\"kind\\\":\\\"notify\\\",\\\"message\\\":\\\"hi\\\"}]}\""
-    _ = upsert_block(eng, .{ workspace_id: ws.id, container_id: host_auto.id, kind: "automation", config_dcf: auto_cfg }, "owner") catch .{}
+    _ = upsert_block(eng, .{ workspace_id: ws.id, container_id: host_auto.id, kind: "automation", config_dcf: auto_cfg }, "owner") catch {}
     _ = dispatch_events(eng, &gate, ws.id)
-    _ = create_node(eng, .{ workspace_id: ws.id, title: "By AutoUser", actor: "automation_user" }) catch .{}
+    _ = create_node(eng, .{ workspace_id: ws.id, title: "By AutoUser", actor: "automation_user" }) catch {}
     fired := dispatch_events(eng, &gate, ws.id)
     testing.expect(fired >= 1, "username starting with 'automation' (without colon) is not suppressed")
 

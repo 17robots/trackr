@@ -1,6 +1,7 @@
 // Tests for PostgreSQL dialect seam, DSN parser, DDL translation, and open_db.
 
 use "core/io"
+use "core/mem"
 use "core/strings"
 use "std/testing"
 use orm "../deps/dyn_orm/orm"
@@ -17,9 +18,9 @@ fn mock_pg_query(ctx: rawptr, sql: str, params: []const orm.Value) orm.ResultSet
   _ = params
   if strings.contains(sql, "SELECT 1 AS id") {
     cells: [1]orm.Value = [.Int(1)]
-    rows: [1]orm.Row = [.{ cells: #clone(cells[..]) }]
+    rows: [1]orm.Row = [.{ cells: mem.clone(cells[..]) }]
     cols: [1]str = ["id"]
-    return .{ columns: #clone(cols[..]), rows: #clone(rows[..]), affected: 0 }
+    return .{ columns: mem.clone(cols[..]), rows: mem.clone(rows[..]), affected: 0 }
   }
   return .{ columns: [], rows: [], affected: 0 }
 }

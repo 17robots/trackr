@@ -30,6 +30,7 @@ export type EditorCommand =
   | "page:history"
   | "page:toggle-outline"
   | "page:toggle-width"
+  | "page:toggle-title"
   | "page:toggle-props"
   | "page:add-prop"
   | "composer:extract"

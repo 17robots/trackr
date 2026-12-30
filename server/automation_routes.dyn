@@ -40,7 +40,7 @@ fn run_size(run: *const core.AutomationRun) usize {
 }
 
 fn encode_run(run: *const core.AutomationRun) str in region {
-  w := json.writer(#alloc([]u8, run_size(run)))
+  w := json.writer(#alloc_many(u8, run_size(run)))
   write_run(&w, run)
   return json.finish(&w) catch "{}"
 }
@@ -48,7 +48,7 @@ fn encode_run(run: *const core.AutomationRun) str in region {
 fn encode_runs(runs: []const core.AutomationRun) str in region {
   size: usize = 64
   for r in runs { size += run_size(&r) }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "runs")
   json.array_begin(&w)
@@ -124,7 +124,7 @@ fn respond_run(res: *http.Response, app: *ServerApp, ws_id: i64, def: core.Autom
 fn sent_token(req: *const http.Request, body: *const json.Value) str in region {
   sent := strings.trim(http.header(req.raw[..req.header_length], "X-Trackr-Token") catch "")
   if sent.len == 0 {
-    qbuf := #alloc([]u8, 256)
+    qbuf := #alloc_many(u8, 256)
     sent = http.query_or(req, "token", qbuf, "") catch ""
   }
   if sent.len == 0 { sent = json.get<str>(body, "token") catch "" }
@@ -291,7 +291,7 @@ fn handle_inbound_hook(res: *http.Response, req: *const http.Request, app: *Serv
     // Native Microsoft Graph / provider webhook subscription handshake:
     // POST /hooks/:id?validationToken=... expects 200 text/plain echoing the token.
     if def.trigger_kind == "webhook" && def.enabled && (!needs_auth || hook_caller_authed) {
-      vbuf := #alloc([]u8, 512)
+      vbuf := #alloc_many(u8, 512)
       vtok := http.query_or(req, "validationToken", vbuf, "") catch ""
       if vtok.len > 0 {
         try http.respond(res, vtok, .{
@@ -348,11 +348,11 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    abuf := #alloc([]u8, 32)
+    abuf := #alloc_many(u8, 32)
     automation := parse.value<i64>(http.query_or(req, "automation", abuf, "0") catch "0") catch 0
-    sbuf := #alloc([]u8, 32)
+    sbuf := #alloc_many(u8, 32)
     since := parse.value<i64>(http.query_or(req, "since", sbuf, "-1") catch "-1") catch -1
-    lbuf := #alloc([]u8, 32)
+    lbuf := #alloc_many(u8, 32)
     limit := parse.value<i64>(http.query_or(req, "limit", lbuf, "50") catch "50") catch 50
     runs: []core.AutomationRun
     delta_st := core.DeltaState{}
@@ -379,7 +379,7 @@ fn handle_list_automation_runs(res: *http.Response, req: *const http.Request, ap
     if has_delta {
       size: usize = 256 + delta_st.last_error.len * 6
       for r in runs { size += run_size(&r) }
-      w := json.writer(#alloc([]u8, size))
+      w := json.writer(#alloc_many(u8, size))
       json.object_begin(&w)
       json.key(&w, "runs")
       json.array_begin(&w)
@@ -426,7 +426,7 @@ fn handle_list_delta_states(res: *http.Response, req: *const http.Request, app: 
     }
     size: usize = 128
     for st in states { size += st.last_error.len * 6 + 160 }
-    w := json.writer(#alloc([]u8, size))
+    w := json.writer(#alloc_many(u8, size))
     json.object_begin(&w)
     json.key(&w, "states")
     json.array_begin(&w)
@@ -512,7 +512,7 @@ fn handle_list_secrets(res: *http.Response, req: *const http.Request, app: *Serv
       try send_json(res, 500, encode_error("failed to list secrets"))
       return
     }
-    w := json.writer(#alloc([]u8, 256 + infos.len * 160))
+    w := json.writer(#alloc_many(u8, 256 + infos.len * 160))
     json.object_begin(&w)
     json.key(&w, "secrets")
     json.array_begin(&w)
@@ -616,8 +616,8 @@ fn handle_preview_matches(res: *http.Response, req: *const http.Request, app: *S
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    body := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    body := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     limit := json.get<i64>(body, "limit") catch 50
@@ -642,7 +642,7 @@ fn handle_preview_matches(res: *http.Response, req: *const http.Request, app: *S
     }
     size: usize = 128
     for it in got.items { size += it.title.len * 6 + 64 }
-    w := json.writer(#alloc([]u8, size))
+    w := json.writer(#alloc_many(u8, size))
     json.object_begin(&w)
     json.key(&w, "items")
     json.array_begin(&w)

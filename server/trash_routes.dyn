@@ -63,7 +63,7 @@ fn ids_json(ids: []const i64) str in region {
 fn push_nodes(eng: *const core.Engine, ws_id: i64, ids: []const i64, seen: *map[i64]bool, out: *[..]core.Node) in region {
   for id in ids {
     if id in seen { continue }
-    seen[id] = true
+    #set(seen, id, true)
     n := core.get_node(eng, ws_id, id) catch { continue }
     #push(out, n)
   }
@@ -159,8 +159,8 @@ fn handle_trash(res: *http.Response, req: *const http.Request, app: *ServerApp) 
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     try send_trash_step(res, req, app, ws_id, ids_field(doc, "node_ids"), ids_field(doc, "block_ids"))
@@ -205,8 +205,8 @@ fn handle_batch_delete_nodes(res: *http.Response, req: *const http.Request, app:
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     if !json.is_array(json.object_get(doc, "ids")) {
@@ -312,8 +312,8 @@ fn handle_purge_trash(res: *http.Response, req: *const http.Request, app: *Serve
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     nids := ids_field(doc, "node_ids")
@@ -367,8 +367,8 @@ fn handle_restore_trash(res: *http.Response, req: *const http.Request, app: *Ser
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     stamp := json.get<str>(doc, "stamp") catch ""
@@ -519,8 +519,8 @@ fn handle_place_back(res: *http.Response, req: *const http.Request, app: *Server
       try send_json(res, 400, encode_error("invalid node id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     before := json.get<str>(doc, "before") catch ""
@@ -593,8 +593,8 @@ fn handle_text_back(res: *http.Response, req: *const http.Request, app: *ServerA
       try send_json(res, 400, encode_error("invalid node id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     from := json.get<str>(doc, "from") catch ""

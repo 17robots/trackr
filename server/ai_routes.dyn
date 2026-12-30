@@ -37,7 +37,7 @@ fn encode_ai_result(res: *const core.AiCompleteResult) str in region {
   for c in res.citations {
     size += (c.title.len + c.snippet.len) * 6 + 96
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "ok", res.ok)
   json.field(&w, "answer", res.text)
@@ -92,7 +92,7 @@ fn handle_ai_providers(res: *http.Response, req: *const http.Request, app: *Serv
       size += (c.name.len + c.provider.len + c.token_url.len + c.scopes.len + c.account_label.len) * 6 + 256
     }
 
-    w := json.writer(#alloc([]u8, size))
+    w := json.writer(#alloc_many(u8, size))
     json.object_begin(&w)
     json.field(&w, "default_connection", def_name)
 

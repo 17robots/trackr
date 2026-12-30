@@ -12,6 +12,7 @@
 //   3. Vault owners and server admins always have full visibility.
 
 use "core/io"
+use "core/mem"
 use "core/strings"
 use orm "../deps/dyn_orm/orm"
 
@@ -37,8 +38,8 @@ pub fn ensure_page_acl_tables(db: *const orm.Db) !io.IoErr {
     db,
     "CREATE TABLE IF NOT EXISTS page_acl (workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, username TEXT NOT NULL, role TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, node_id, username))",
   )
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_page_acl_ws_user ON page_acl(workspace_id, username)") catch 0
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_page_acl_ws_lower_user ON page_acl(workspace_id, lower(username))") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_page_acl_ws_user ON page_acl(workspace_id, username)") catch {}
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_page_acl_ws_lower_user ON page_acl(workspace_id, lower(username))") catch {}
 }
 
 pub fn normalize_acl_role(raw: str) str {
@@ -75,7 +76,7 @@ pub fn set_page_acl(eng: *Engine, workspace_id: i64, node_id: i64, username: str
   return .{
     workspace_id: workspace_id,
     node_id: node_id,
-    username: #clone(user),
+    username: mem.clone(user),
     role: role,
     updated_at: now,
   }
@@ -138,9 +139,9 @@ pub fn hidden_node_ids_for_user(
   defer #clear(&wild_role)
   for r in rules {
     if r.username == "*" {
-      wild_role[r.node_id] = r.role
+      #set(&wild_role, r.node_id, r.role)
     } else {
-      user_role[r.node_id] = r.role
+      #set(&user_role, r.node_id, r.role)
     }
   }
 
@@ -154,9 +155,9 @@ pub fn hidden_node_ids_for_user(
   #reserve(&parent_map, parents.len)
   for p in parents {
     if p.parent_id.valid {
-      parent_map[p.id] = p.parent_id.value
+      #set(&parent_map, p.id, p.parent_id.value)
     } else {
-      parent_map[p.id] = 0
+      #set(&parent_map, p.id, 0)
     }
   }
 
@@ -167,9 +168,10 @@ pub fn hidden_node_ids_for_user(
   path: [64]i64
 
   for p in parents {
-    if p.id in memo {
-      if (memo[p.id] catch "") == "none" {
-        hidden[p.id] = true
+    mp := #get(&memo, p.id) catch nil
+    if mp != nil {
+      if mp.* == "none" {
+        #set(&hidden, p.id, true)
       }
       continue
     }
@@ -179,29 +181,32 @@ pub fn hidden_node_ids_for_user(
     for depth in 0..64 {
       _ = depth
       if cur <= 0 { break }
-      if cur in memo {
-        effective = memo[cur] catch ""
+      cm := #get(&memo, cur) catch nil
+      if cm != nil {
+        effective = cm.*
         break
       }
       path[plen] = cur
       plen += 1
-      ur := user_role[cur] catch ""
-      if ur.len > 0 {
-        effective = ur
+      up := #get(&user_role, cur) catch nil
+      if up != nil && up.*.len > 0 {
+        effective = up.*
         break
       }
-      wr := wild_role[cur] catch ""
-      if wr.len > 0 {
-        effective = wr
+      wp := #get(&wild_role, cur) catch nil
+      if wp != nil && wp.*.len > 0 {
+        effective = wp.*
         break
       }
-      cur = parent_map[cur] catch 0
+      pp := #get(&parent_map, cur) catch nil
+      if pp == nil { break }
+      cur = pp.*
     }
     for k in 0..plen {
-      memo[path[k]] = effective
+      #set(&memo, path[k], effective)
     }
     if effective == "none" {
-      hidden[p.id] = true
+      #set(&hidden, p.id, true)
     }
   }
   return #take(&hidden)
@@ -232,9 +237,9 @@ fn single_node_effective_acl_role(
   defer #clear(&wild_role)
   for r in rules {
     if r.username == "*" {
-      wild_role[r.node_id] = r.role
+      #set(&wild_role, r.node_id, r.role)
     } else {
-      user_role[r.node_id] = r.role
+      #set(&user_role, r.node_id, r.role)
     }
   }
 
@@ -246,19 +251,19 @@ fn single_node_effective_acl_role(
     workspace_id,
   ) catch []
   if chain.len == 0 {
-    ur := user_role[node_id] catch ""
-    if ur.len > 0 { return #clone(ur) }
-    wr := wild_role[node_id] catch ""
-    if wr.len > 0 { return #clone(wr) }
+    up := #get(&user_role, node_id) catch nil
+    if up != nil && up.*.len > 0 { return mem.clone(up.*) }
+    wp := #get(&wild_role, node_id) catch nil
+    if wp != nil && wp.*.len > 0 { return mem.clone(wp.*) }
     return ""
   }
 
   for a in chain {
     if a.id <= 0 { break }
-    ur := user_role[a.id] catch ""
-    if ur.len > 0 { return #clone(ur) }
-    wr := wild_role[a.id] catch ""
-    if wr.len > 0 { return #clone(wr) }
+    up := #get(&user_role, a.id) catch nil
+    if up != nil && up.*.len > 0 { return mem.clone(up.*) }
+    wp := #get(&wild_role, a.id) catch nil
+    if wp != nil && wp.*.len > 0 { return mem.clone(wp.*) }
   }
   return ""
 }

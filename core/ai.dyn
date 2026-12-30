@@ -8,6 +8,7 @@
 
 use "core/io"
 use json "core/encoding/json"
+use "core/mem"
 use "core/strings"
 use "std/net/dns"
 use http "std/net/http"
@@ -270,7 +271,7 @@ pub fn ai_build_request_spec(
     if msgs.len == 0 { return .{ ok: false, error: "Prompt cannot be empty" } }
     est: usize = 1024 + sys.len * 6 + model.len * 6
     for m in msgs { est += m.content.len * 6 + 96 }
-    w := json.writer(#alloc([]u8, est))
+    w := json.writer(#alloc_many(u8, est))
     json.object_begin(&w)
     json.field(&w, "model", model)
     json.field(&w, "max_tokens", max_tok)
@@ -298,7 +299,7 @@ pub fn ai_build_request_spec(
     if msgs.len == 0 { return .{ ok: false, error: "Prompt cannot be empty" } }
     est: usize = 1024 + sys.len * 6
     for m in msgs { est += m.content.len * 6 + 128 }
-    w := json.writer(#alloc([]u8, est))
+    w := json.writer(#alloc_many(u8, est))
     json.object_begin(&w)
     if sys.len > 0 {
       json.key(&w, "systemInstruction")
@@ -342,7 +343,7 @@ pub fn ai_build_request_spec(
     url = strings.format("{}/chat/completions", cfg.base_url)
     est: usize = 1024 + sys.len * 6 + user_text.len * 6 + model.len * 6
     for m in req.history { est += m.content.len * 6 + 96 }
-    w := json.writer(#alloc([]u8, est))
+    w := json.writer(#alloc_many(u8, est))
     json.object_begin(&w)
     json.field(&w, "model", model)
     json.field(&w, "max_tokens", max_tok)
@@ -799,7 +800,7 @@ pub fn gather_vault_context(
               in out {
                 #push(&citations, .{
                   id: n.id,
-                  title: #clone(n.title),
+                  title: mem.clone(n.title),
                   snippet: compact_snippet(n.body_md, 160),
                 })
                 strings.push(&ctx, strings.format("### [[{}]]\n{}\n\n", n.title, trim_note_for_prompt(n.body_md, 1400)))
@@ -868,7 +869,7 @@ pub fn ai_ask_vault(
         cited = strings.contains(res.text, tag)
       }
     } else {
-      region tag_scratch(block: 4 * 1024) {
+      region tag_scratch {
         tag := strings.format("[[{}]]", c.title)
         cited = strings.contains(res.text, tag)
       }

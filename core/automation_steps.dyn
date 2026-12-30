@@ -288,7 +288,7 @@ fn step_create_item(r: *Runner, step: *const json.Value) in region {
     log_step(r, "create_item", false, strings.format("Could not create \"{}\": {}", title, #cast(str, err_buf[..err_len])))
     return
   }
-  ids := #alloc([]i64, 1)
+  ids := #alloc_many(i64, 1)
   ids[0] = made.node.id
   log_items_step(r, "create_item", true, strings.format("Created \"{}\" (#{})", made.node.title, made.node.id), ids)
 }
@@ -369,7 +369,7 @@ fn page_targets(r: *Runner, step: *const json.Value, kind: str) Targets in regio
       return .{}
     }
   }
-  ids := #alloc([]i64, 1)
+  ids := #alloc_many(i64, 1)
   ids[0] = view.id
   return .{ ok: true, ids: ids, single: target }
 }
@@ -711,7 +711,7 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
   if preset == "slack" || preset == "discord" {
     msg := tpl(r, json.get<str>(step, "message") catch "")
     if strings.trim(msg).len == 0 { msg = strings.format("{} ran", r.req.def.name) }
-    w := json.writer(#alloc([]u8, msg.len * 6 + 64))
+    w := json.writer(#alloc_many(u8, msg.len * 6 + 64))
     json.object_begin(&w)
     if preset == "slack" { json.field(&w, "text", msg) } else { json.field(&w, "content", msg) }
     json.object_end(&w)
@@ -803,7 +803,7 @@ fn step_ai_prompt(r: *Runner, step: *const json.Value) in region {
   }
 
   est: usize = res.text.len * 6 + res.model.len * 6 + res.connection.len * 6 + res.provider.len * 6 + 256
-  w := json.writer(#alloc([]u8, est))
+  w := json.writer(#alloc_many(u8, est))
   json.object_begin(&w)
   json.field(&w, "text", res.text)
   json.field(&w, "model", res.model)
@@ -1142,7 +1142,7 @@ fn local_today_and_now(clock: *const Clock) [2]str in region {
 fn encode_step_logs(logs: []StepLog) str in region {
   size: usize = 64
   for l in logs { size += l.message.len * 6 + l.file.url.len * 6 + l.file.filename.len * 6 + l.file.mime.len * 6 + l.items.len * 24 + 256 }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.array_begin(&w)
   for l in logs {
     json.object_begin(&w)

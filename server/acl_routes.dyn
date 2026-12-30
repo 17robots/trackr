@@ -6,6 +6,7 @@
 
 use "core/io"
 use json "core/encoding/json"
+use "core/mem"
 use "core/strings"
 use "std/net/http"
 use core "../core"
@@ -28,18 +29,18 @@ fn filter_nodes_with_omitted_by_acl(
   body_omitted: []const bool,
 ) FilteredNodesResult in region {
   if caller_has_unrestricted_read() || nodes.len == 0 {
-    out_n := #alloc([]core.Node, nodes.len)
+    out_n := #alloc_many(core.Node, nodes.len)
     for i in 0..nodes.len { out_n[i] = nodes[i] }
-    out_o := #alloc([]bool, body_omitted.len)
+    out_o := #alloc_many(bool, body_omitted.len)
     for i in 0..body_omitted.len { out_o[i] = body_omitted[i] }
     return .{ nodes: out_n, body_omitted: out_o }
   }
   hidden := core.hidden_node_ids_for_user(eng, ws_id, current_vault_username(), false)
   defer #clear(&hidden)
   if hidden.len == 0 {
-    out_n := #alloc([]core.Node, nodes.len)
+    out_n := #alloc_many(core.Node, nodes.len)
     for i in 0..nodes.len { out_n[i] = nodes[i] }
-    out_o := #alloc([]bool, body_omitted.len)
+    out_o := #alloc_many(bool, body_omitted.len)
     for i in 0..body_omitted.len { out_o[i] = body_omitted[i] }
     return .{ nodes: out_n, body_omitted: out_o }
   }
@@ -48,8 +49,7 @@ fn filter_nodes_with_omitted_by_acl(
   #reserve(&kept_n, nodes.len)
   #reserve(&kept_o, body_omitted.len)
   for i in 0..nodes.len {
-    is_hid := hidden[nodes[i].id] catch false
-    if is_hid { continue }
+    if nodes[i].id in hidden { continue }
     #push(&kept_n, nodes[i])
     if i < body_omitted.len { #push(&kept_o, body_omitted[i]) }
   }
@@ -62,22 +62,21 @@ fn filter_blocks_by_acl(
   blocks: []const core.ContainerBlock,
 ) []core.ContainerBlock in region {
   if caller_has_unrestricted_read() || blocks.len == 0 {
-    out := #alloc([]core.ContainerBlock, blocks.len)
+    out := #alloc_many(core.ContainerBlock, blocks.len)
     for i in 0..blocks.len { out[i] = blocks[i] }
     return out
   }
   hidden := core.hidden_node_ids_for_user(eng, ws_id, current_vault_username(), false)
   defer #clear(&hidden)
   if hidden.len == 0 {
-    out := #alloc([]core.ContainerBlock, blocks.len)
+    out := #alloc_many(core.ContainerBlock, blocks.len)
     for i in 0..blocks.len { out[i] = blocks[i] }
     return out
   }
   kept: [..]core.ContainerBlock
   #reserve(&kept, blocks.len)
   for b in blocks {
-    is_hid := hidden[b.container_id] catch false
-    if is_hid { continue }
+    if b.container_id in hidden { continue }
     #push(&kept, b)
   }
   return kept[..]
@@ -85,22 +84,21 @@ fn filter_blocks_by_acl(
 
 fn filter_ids_by_acl(eng: *const core.Engine, ws_id: i64, ids: []const i64) []i64 in region {
   if caller_has_unrestricted_read() || ids.len == 0 {
-    out := #alloc([]i64, ids.len)
+    out := #alloc_many(i64, ids.len)
     for i in 0..ids.len { out[i] = ids[i] }
     return out
   }
   hidden := core.hidden_node_ids_for_user(eng, ws_id, current_vault_username(), false)
   defer #clear(&hidden)
   if hidden.len == 0 {
-    out := #alloc([]i64, ids.len)
+    out := #alloc_many(i64, ids.len)
     for i in 0..ids.len { out[i] = ids[i] }
     return out
   }
   kept: [..]i64
   #reserve(&kept, ids.len)
   for id in ids {
-    is_hid := hidden[id] catch false
-    if is_hid { continue }
+    if id in hidden { continue }
     #push(&kept, id)
   }
   return kept[..]
@@ -111,7 +109,7 @@ fn encode_acl_rules(rules: []const core.PageAclRule) str in region {
   for r in rules {
     size += 128 + jsize(r.username) + jsize(r.role) + jsize(r.updated_at)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "rules")
   json.array_begin(&w)
@@ -170,8 +168,8 @@ fn handle_upsert_page_acl(res: *http.Response, req: *const http.Request, app: *S
       try send_json(res, 400, encode_error("invalid node id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     username := strings.trim(json.get<str>(doc, "username") catch "")
@@ -187,7 +185,7 @@ fn handle_upsert_page_acl(res: *http.Response, req: *const http.Request, app: *S
           err_status = 400
           m := core.last_error(app.engine)
           if m.len == 0 { m = "failed to update page ACL" }
-          err_msg = #clone(m)
+          err_msg = mem.clone(m)
           break
         }
       }
@@ -219,7 +217,7 @@ fn handle_delete_page_acl(res: *http.Response, req: *const http.Request, app: *S
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      _ = core.delete_page_acl(app.engine, ws_id, node_id, username) catch {}
+      core.delete_page_acl(app.engine, ws_id, node_id, username) catch {}
     }
     try send_json(res, 200, "{\"ok\":true}")
   }

@@ -16,7 +16,7 @@ fn test_folder_templates_and_search() {
     ws := ensure_workspace(eng, "default", "Personal") catch .{}
 
     tpl_root := create_node(eng, .{ workspace_id: ws.id, title: "Templates" }) catch .{}
-    _ = update_workspace_settings(eng, ws.id, strings.format("templates_node_id: \"{}\"", tpl_root.id)) catch .{}
+    _ = update_workspace_settings(eng, ws.id, strings.format("templates_node_id: \"{}\"", tpl_root.id)) catch {}
 
     work_dir := create_node(eng, .{
       workspace_id: ws.id,
@@ -46,7 +46,7 @@ fn test_folder_templates_and_search() {
       set_parent: true,
       parent_id: orm.some<i64>(tpl_root.id),
       actor: "test",
-    }) catch .{}
+    }) catch {}
     testing.expect(is_template_page(eng, normal.id), "moving into Templates marks page as template")
     _ = update_node(eng, .{
       workspace_id: ws.id,
@@ -54,7 +54,7 @@ fn test_folder_templates_and_search() {
       set_parent: true,
       parent_id: orm.none<i64>(),
       actor: "test",
-    }) catch .{}
+    }) catch {}
     testing.expect(!is_template_page(eng, normal.id), "moving out of Templates unmarks page")
 
     // Search MUST find templates alongside normal pages.
@@ -168,7 +168,7 @@ fn test_set_node_models_injects_defaults_and_partial_edit_resilience() {
       workspace_id: ws.id,
       name: "ticket",
       schema_dcf: "status: todo | done = todo\npriority: low | high = low",
-    }) catch .{}
+    }) catch {}
 
     n := create_node(eng, .{ workspace_id: ws.id, title: "Fix login" }) catch .{}
     m_list: [1]str = ["ticket"]
@@ -184,7 +184,7 @@ fn test_set_node_models_injects_defaults_and_partial_edit_resilience() {
       workspace_id: ws.id,
       name: "ticket",
       schema_dcf: "status: todo | done = todo\npriority: medium | high = medium",
-    }) catch .{}
+    }) catch {}
 
     // Editing unrelated valid field `status` MUST NOT be blocked by stale `priority`.
     status_ok := true
@@ -216,7 +216,7 @@ fn test_rename_model_field_and_promote_scoped_models() {
       workspace_id: ws.id,
       name: "task",
       schema_dcf: "due?: string\ndue_date?: string",
-    }) catch .{}
+    }) catch {}
     m_list: [1]str = ["task"]
     n1 := create_node(eng, .{ workspace_id: ws.id, title: "A", models: m_list[..] }) catch .{}
     n2 := create_node(eng, .{ workspace_id: ws.id, title: "B", models: m_list[..] }) catch .{}
@@ -237,7 +237,7 @@ fn test_rename_model_field_and_promote_scoped_models() {
       scope_node_id: orm.some<i64>(hub.id),
       name: "task",
       schema_dcf: "estimate?: i64",
-    }) catch .{}
+    }) catch {}
     promoted := promote_scoped_models_to_global(eng, ws.id) catch 0
     testing.expect(promoted == 1, "1 scoped model promoted")
     m_prom := get_model(eng, ws.id, "work-hub/task") catch .{}
@@ -269,7 +269,7 @@ fn test_copy_blocks_copies_all_non_marker_child_props() {
       container_id: tpl.id,
       kind: "page",
       config_dcf: strings.format("node_id = {}", sub.id),
-    }, "test") catch .{}
+    }, "test") catch {}
 
     made := create_page(eng, .{
       workspace_id: ws.id,

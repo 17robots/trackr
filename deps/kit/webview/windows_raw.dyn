@@ -87,7 +87,7 @@ fn load_dll_utf8(api: *const Kernel32Api, path: str, flags: u32) rawptr {
   region {
     need := api.multi_byte_to_wide_char(CpUtf8, 0, &path[0], #cast(c.int, path.len), nil, 0)
     if need <= 0 { return nil }
-    wbuf := #alloc([]u16, #cast(usize, need) + 1)
+    wbuf := #alloc_many(u16, #cast(usize, need) + 1)
     wrote := api.multi_byte_to_wide_char(
       CpUtf8,
       0,

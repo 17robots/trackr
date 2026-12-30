@@ -57,11 +57,11 @@ pub fn ensure_sync_binding_tables(db: *const orm.Db) !io.IoErr in region {
   _ = orm.exec_sql(
     db,
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_ext_sync_ws_conn_ext ON external_sync_links(workspace_id, connection_name, external_id)",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_ext_sync_ws_node ON external_sync_links(workspace_id, node_id)",
-  ) catch 0
+  ) catch {}
 }
 
 pub fn normalize_conflict_policy(raw: str) str {

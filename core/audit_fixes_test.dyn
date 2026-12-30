@@ -288,10 +288,10 @@ pub fn test_audit_home_only_tables_stripped_from_snapshot() {
       token_url: "https://example.com/tok",
       client_id: "cid",
       client_secret: "shhh",
-    }) catch .{}
-    _ = create_page_share(eng, ws.id, n.id) catch .{}
-    _ = orm.exec_sql(&eng.db, strings.format("INSERT INTO automation_delta_state (block_id, workspace_id, cursor_url, updated_at) VALUES (1, {}, 'https://example.com/delta', '2026-01-01T00:00:00Z')", ws.id)) catch 0
-    _ = orm.exec_sql(&eng.db, "INSERT INTO relay_sync (id, relay_url, relay_token, vault_uid, salt_b64, device_id, email, last_seq, updated_at) VALUES (1, 'https://relay.example.com', 'secret-tok', 'uid1', 'salt', 1, 'a@b.com', 0, '2026-01-01T00:00:00Z')") catch 0
+    }) catch {}
+    _ = create_page_share(eng, ws.id, n.id) catch {}
+    _ = orm.exec_sql(&eng.db, strings.format("INSERT INTO automation_delta_state (block_id, workspace_id, cursor_url, updated_at) VALUES (1, {}, 'https://example.com/delta', '2026-01-01T00:00:00Z')", ws.id)) catch {}
+    _ = orm.exec_sql(&eng.db, "INSERT INTO relay_sync (id, relay_url, relay_token, vault_uid, salt_b64, device_id, email, last_seq, updated_at) VALUES (1, 'https://relay.example.com', 'secret-tok', 'uid1', 'salt', 1, 'a@b.com', 0, '2026-01-01T00:00:00Z')") catch {}
 
     write_snapshot(eng, snap_path) catch {
       testing.expect(false, "write_snapshot failed")
@@ -476,7 +476,7 @@ pub fn test_audit_stripe_signature_rotation_and_billing_lookup() {
     acc := open_accounts(":memory:") catch { return }
     defer close_accounts(acc)
     bob := create_user(acc, "bob-handle", "secret-pass-2", false, true) catch .{}
-    _ = set_account_plan(acc, bob.id, "team", 10, 0, -1, -1, "billing@bobcorp.io", "cus_only_id", "sub_only_id") catch .{}
+    _ = set_account_plan(acc, bob.id, "team", 10, 0, -1, -1, "billing@bobcorp.io", "cus_only_id", "sub_only_id") catch {}
 
     // user_by_billing_email finds handle-based user by billing email (API-BUG-12).
     found_by_email := user_by_billing_email(acc, "billing@bobcorp.io") catch .{}
@@ -499,7 +499,7 @@ pub fn test_audit_model_form_cache_invalidation() {
     }
     defer close_engine(eng)
     ws := ensure_workspace(eng, "ws", "WS") catch .{}
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: open | done" }) catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: open | done" }) catch {}
     ms1 := list_models(eng, ws.id) catch []
     j1 := workspace_model_forms_json(eng, ws.id, ms1)
     testing.expect(strings.contains(j1, "\"task\""), "initial forms json includes task")
@@ -507,7 +507,7 @@ pub fn test_audit_model_form_cache_invalidation() {
     // Second call hits cache, then upsert invalidates cleanly without region borrow panic.
     j1_hit := workspace_model_forms_json(eng, ws.id, ms1)
     testing.expect(j1_hit == j1, "cached forms json matches")
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "bug", schema_dcf: "severity: low | high" }) catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "bug", schema_dcf: "severity: low | high" }) catch {}
     testing.expect(!eng.form_cache_valid, "upsert invalidates form cache")
     ms2 := list_models(eng, ws.id) catch []
     j2 := workspace_model_forms_json(eng, ws.id, ms2)

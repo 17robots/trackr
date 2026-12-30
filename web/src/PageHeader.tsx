@@ -109,6 +109,8 @@ export interface PageHeaderProps {
   viewers?: PresenceViewer[];
   /** The page's ⋯ menu. */
   menu: JSX.Element;
+  /** Hide the hero title/icon/description row while keeping the top action bar. */
+  hideTitle?: boolean;
 
   /** Peeks keep their own controls: open in full, side or center, and close. */
   isPeek?: boolean;
@@ -258,13 +260,13 @@ export function PageHeader(props: PageHeaderProps) {
 
   return (
     <header
-      class={
-        props.isPeek
-          ? "page-header in-peek"
-          : isQuietPlainPage()
-            ? "page-header is-quiet"
-            : "page-header"
-      }
+      class={[
+        "page-header",
+        props.isPeek ? "in-peek" : isQuietPlainPage() ? "is-quiet" : "",
+        props.hideTitle ? "title-hidden" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       data-view={props.view}
     >
       <div class="page-header-bar">
@@ -776,6 +778,7 @@ export function PageHeader(props: PageHeaderProps) {
         </div>
       </Show>
 
+      <Show when={!props.hideTitle}>
       <div
         data-item-slot={props.titleSlot}
         class={[
@@ -951,6 +954,7 @@ export function PageHeader(props: PageHeaderProps) {
           />
         </div>
       </div>
+      </Show>
     </header>
   );
 }

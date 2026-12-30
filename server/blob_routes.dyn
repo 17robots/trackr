@@ -1,6 +1,7 @@
 // Blob and attachment HTTP routes.
 
 use "core/io"
+use "core/mem"
 use "core/parse"
 use "core/strings"
 use "std/fs"
@@ -20,10 +21,10 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
       return
     }
     // query_or decodes the value; decoding again would turn 100%25 into 100%.
-    fbuf := #alloc([]u8, 1024)
+    fbuf := #alloc_many(u8, 1024)
     fname := http.query_or(req, "filename", fbuf, "file") catch "file"
 
-    nbuf := #alloc([]u8, 64)
+    nbuf := #alloc_many(u8, 64)
     nstr := http.query_or(req, "node_id", nbuf, "") catch ""
     node_opt: orm.Null<i64> = orm.none<i64>()
     if nstr.len > 0 {
@@ -44,7 +45,7 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
       perm_err := core.check_edit_node_collections(rlease.engine, ws_id, node_opt.value, [], [], false, vault_access, caller_user, vault_is_admin)
       if perm_err.len > 0 {
         err_status = 403
-        err_msg = #clone(perm_err)
+        err_msg = mem.clone(perm_err)
       }
     }
     if err_status != 0 {
@@ -74,7 +75,7 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
         perm_err := core.check_edit_node_collections(app.engine, ws_id, node_opt.value, [], [], false, vault_access, caller_user, vault_is_admin)
         if perm_err.len > 0 {
           err_status = 403
-          err_msg = #clone(perm_err)
+          err_msg = mem.clone(perm_err)
         }
       }
       if err_status == 0 {
@@ -83,7 +84,7 @@ fn handle_upload_blob(res: *http.Response, req: *const http.Request, app: *Serve
             err_status = 400
             msg := core.last_error(app.engine)
             if msg.len == 0 { msg = "failed to save attachment" }
-            err_msg = #clone(msg)
+            err_msg = mem.clone(msg)
             break
           }
         }
@@ -103,7 +104,7 @@ fn handle_list_attachments(res: *http.Response, req: *const http.Request, app: *
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    nbuf := #alloc([]u8, 64)
+    nbuf := #alloc_many(u8, 64)
     nstr := http.query_or(req, "node_id", nbuf, "") catch ""
     node_opt: orm.Null<i64> = orm.none<i64>()
     if nstr.len > 0 {
@@ -163,7 +164,7 @@ fn handle_delete_attachment(res: *http.Response, req: *const http.Request, app: 
         perm_err := core.check_edit_node_collections(app.engine, ws_id, att_row.node_id.value, [], [], false, vault_access, caller_user, vault_is_admin)
         if perm_err.len > 0 {
           err_status = 403
-          err_msg = #clone(perm_err)
+          err_msg = mem.clone(perm_err)
         }
       }
       if err_status == 0 {

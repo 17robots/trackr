@@ -62,13 +62,13 @@ pub fn where_gte<V>(c: TypedCol<V>, v: V) Expr in region {
 
 pub fn where_in<V>(c: TypedCol<V>, values: []const V) Expr in region {
   if values.len == 0 { return Expr{ sql: "1 = 0" } }
-  params := #alloc([]Value, values.len)
+  params := #alloc_many(Value, values.len)
   for i in 0..values.len {
     params[i] = typed_val<V>(values[i]) catch {
       return Expr{ invalid: true }
     }
   }
-  parts := #alloc([]ExprPart, 2)
+  parts := #alloc_many(ExprPart, 2)
   parts[0] = ExprPart{ is_col: true, col: c.col }
   parts[1] = ExprPart{ sql: build_in_suffix(values.len) }
   return Expr{ params: params, parts: parts }

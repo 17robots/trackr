@@ -40,7 +40,7 @@ fn conn_input_size(row: *const core.ConnectionInputDef) usize {
 }
 
 fn encode_conn_input(row: *const core.ConnectionInputDef) str in region {
-  w := json.writer(#alloc([]u8, conn_input_size(row)))
+  w := json.writer(#alloc_many(u8, conn_input_size(row)))
   write_conn_input(&w, row)
   return json.finish(&w) catch "{}"
 }
@@ -48,7 +48,7 @@ fn encode_conn_input(row: *const core.ConnectionInputDef) str in region {
 fn encode_conn_inputs(list: []const core.ConnectionInputDef) str in region {
   size: usize = 64
   for r in list { size += conn_input_size(&r) }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "inputs")
   json.array_begin(&w)
@@ -77,7 +77,7 @@ fn conn_output_size(row: *const core.ConnectionOutputDef) usize {
 }
 
 fn encode_conn_output(row: *const core.ConnectionOutputDef) str in region {
-  w := json.writer(#alloc([]u8, conn_output_size(row)))
+  w := json.writer(#alloc_many(u8, conn_output_size(row)))
   write_conn_output(&w, row)
   return json.finish(&w) catch "{}"
 }
@@ -85,7 +85,7 @@ fn encode_conn_output(row: *const core.ConnectionOutputDef) str in region {
 fn encode_conn_outputs(list: []const core.ConnectionOutputDef) str in region {
   size: usize = 64
   for r in list { size += conn_output_size(&r) }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "outputs")
   json.array_begin(&w)
@@ -111,7 +111,7 @@ fn handle_connection_resources(res: *http.Response, req: *const http.Request, ap
       try send_json(res, 400, encode_error("invalid connection name"))
       return
     }
-    rbuf := #alloc([]u8, 32)
+    rbuf := #alloc_many(u8, 32)
     ref_param := http.query_or(req, "refresh", rbuf, "") catch ""
     force := ref_param == "1" || ref_param == "true"
     now := time.realtime_now().seconds
@@ -131,7 +131,7 @@ fn handle_list_connection_inputs(res: *http.Response, req: *const http.Request, 
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    cbuf := #alloc([]u8, 128)
+    cbuf := #alloc_many(u8, 128)
     conn_name := http.query_or(req, "connection", cbuf, "") catch ""
     rows: []core.ConnectionInputDef
     ok := true
@@ -266,7 +266,7 @@ fn handle_test_connection_input(res: *http.Response, req: *const http.Request, a
       return
     }
     if !live {
-      w := json.writer(#alloc([]u8, spec.url.len * 6 + 256))
+      w := json.writer(#alloc_many(u8, spec.url.len * 6 + 256))
       json.object_begin(&w)
       json.field(&w, "ok", true)
       json.field(&w, "url", spec.url)
@@ -333,7 +333,7 @@ fn handle_test_connection_input(res: *http.Response, req: *const http.Request, a
     // Collect up to 5 matching samples with extracted variables (UTF-8 safe field truncation + 512 KB buffer)
     total := json.count(items_val)
     matched_count: i64 = 0
-    w := json.writer(#alloc([]u8, 512 * 1024))
+    w := json.writer(#alloc_many(u8, 512 * 1024))
     json.object_begin(&w)
     json.field(&w, "ok", true)
     json.field(&w, "url", spec.url)
@@ -383,7 +383,7 @@ fn handle_list_connection_outputs(res: *http.Response, req: *const http.Request,
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    cbuf := #alloc([]u8, 128)
+    cbuf := #alloc_many(u8, 128)
     conn_name := http.query_or(req, "connection", cbuf, "") catch ""
     rows: []core.ConnectionOutputDef
     ok := true
@@ -536,7 +536,7 @@ fn handle_test_connection_output(res: *http.Response, req: *const http.Request, 
     }
 
     if !do_send {
-      w := json.writer(#alloc([]u8, (compiled.url.len + compiled.body.len) * 6 + 512))
+      w := json.writer(#alloc_many(u8, (compiled.url.len + compiled.body.len) * 6 + 512))
       json.object_begin(&w)
       json.field(&w, "ok", true)
       json.field(&w, "sent", false)
@@ -594,7 +594,7 @@ fn handle_test_connection_output(res: *http.Response, req: *const http.Request, 
     }
     ret_bytes: usize = 512 + (compiled.url.len + compiled.body.len + err_msg.len) * 6
     for r in returns { ret_bytes += (r.name.len + r.value.len) * 6 + 32 }
-    w := json.writer(#alloc([]u8, ret_bytes))
+    w := json.writer(#alloc_many(u8, ret_bytes))
     json.object_begin(&w)
     json.field(&w, "ok", is_ok)
     json.field(&w, "sent", true)

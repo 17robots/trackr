@@ -263,7 +263,7 @@ fn write_relay_vault(w: *json.Writer, v: *const core.RelayVault) {
 fn handle_relay_meta(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {
   _ = req
   region req_reg(label: "server.relay_meta", limit: 16 * 1024 * 1024) {
-    w := json.writer(#alloc([]u8, 512))
+    w := json.writer(#alloc_many(u8, 512))
     json.object_begin(&w)
     json.field(&w, "name", "trackr-relay")
     json.field(&w, "version", Version)
@@ -336,7 +336,7 @@ fn handle_relay_register(res: *http.Response, req: *const http.Request, app: *Re
       try relay_send_json(res, err_status, err_body)
       return
     }
-    w := json.writer(#alloc([]u8, 1024))
+    w := json.writer(#alloc_many(u8, 1024))
     json.object_begin(&w)
     json.field(&w, "token", tok)
     json.key(&w, "account")
@@ -407,7 +407,7 @@ fn handle_relay_login(res: *http.Response, req: *const http.Request, app: *Relay
       try relay_send_json(res, 401, "{\"error\":\"invalid email or password\"}")
       return
     }
-    w := json.writer(#alloc([]u8, 1024))
+    w := json.writer(#alloc_many(u8, 1024))
     json.object_begin(&w)
     json.field(&w, "token", tok)
     json.key(&w, "account")
@@ -426,7 +426,7 @@ fn handle_relay_account(res: *http.Response, req: *const http.Request, app: *Rel
       defer sq.checkin(&app.db_gate)
       used = core.relay_account_bytes_used(app.store, acc.id)
     }
-    w := json.writer(#alloc([]u8, 1024))
+    w := json.writer(#alloc_many(u8, 1024))
     write_relay_account(&w, &acc, used)
     try relay_send_json(res, 200, json.finish(&w) catch "{}")
   }
@@ -473,7 +473,7 @@ fn handle_relay_change_password(res: *http.Response, req: *const http.Request, a
       try relay_send_json(res, 500, "{\"error\":\"failed to update password\"}")
       return
     }
-    w := json.writer(#alloc([]u8, 256))
+    w := json.writer(#alloc_many(u8, 256))
     json.object_begin(&w)
     json.field(&w, "token", tok)
     json.object_end(&w)
@@ -517,7 +517,7 @@ fn handle_relay_create_vault(res: *http.Response, req: *const http.Request, app:
       try relay_send_json(res, err_status, err_body)
       return
     }
-    w := json.writer(#alloc([]u8, 1280 + v.name_enc.len * 6 + v.uid.len * 6 + dev_tok.len * 2))
+    w := json.writer(#alloc_many(u8, 1280 + v.name_enc.len * 6 + v.uid.len * 6 + dev_tok.len * 2))
     json.object_begin(&w)
     json.field(&w, "device_id", 1)
     if dev_tok.len > 0 { json.field(&w, "device_token", dev_tok) }
@@ -539,7 +539,7 @@ fn handle_relay_list_vaults(res: *http.Response, req: *const http.Request, app: 
     }
     cap: usize = 256
     for i in 0..vaults.len { cap += 384 + (vaults[i].name_enc.len + vaults[i].uid.len) * 6 }
-    w := json.writer(#alloc([]u8, cap))
+    w := json.writer(#alloc_many(u8, cap))
     json.object_begin(&w)
     json.key(&w, "vaults")
     json.array_begin(&w)
@@ -578,7 +578,7 @@ fn handle_relay_join_device(res: *http.Response, req: *const http.Request, app: 
       try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
       return
     }
-    w := json.writer(#alloc([]u8, 1280 + joined.name_enc.len * 2 + dev_tok.len * 2))
+    w := json.writer(#alloc_many(u8, 1280 + joined.name_enc.len * 2 + dev_tok.len * 2))
     json.object_begin(&w)
     json.field(&w, "vault_uid", joined.vault_uid)
     json.field(&w, "device_id", joined.device_id)
@@ -612,7 +612,7 @@ fn handle_relay_list_devices(res: *http.Response, req: *const http.Request, app:
       try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
       return
     }
-    w := json.writer(#alloc([]u8, 256 + devs.len * 256))
+    w := json.writer(#alloc_many(u8, 256 + devs.len * 256))
     json.object_begin(&w)
     json.key(&w, "devices")
     json.array_begin(&w)
@@ -679,7 +679,7 @@ fn handle_relay_head(res: *http.Response, req: *const http.Request, app: *RelayA
       try relay_send_json(res, 404, "{\"error\":\"vault not found\"}")
       return
     }
-    w := json.writer(#alloc([]u8, 128))
+    w := json.writer(#alloc_many(u8, 128))
     json.object_begin(&w)
     json.field(&w, "head", h.head)
     json.field(&w, "snapshot_seq", h.snapshot_seq)
@@ -725,7 +725,7 @@ fn handle_relay_put_snapshot(res: *http.Response, req: *const http.Request, app:
       try relay_send_json(res, err_status, err_body)
       return
     }
-    w := json.writer(#alloc([]u8, 128))
+    w := json.writer(#alloc_many(u8, 128))
     json.object_begin(&w)
     json.field(&w, "through_seq", through_seq)
     json.field(&w, "pruned", pruned)
@@ -755,7 +755,7 @@ fn handle_relay_get_snapshot(res: *http.Response, req: *const http.Request, app:
       try relay_send_json(res, 404, "{\"error\":\"no snapshot available\"}")
       return
     }
-    w := json.writer(#alloc([]u8, snap.envelope_b64.len + 256))
+    w := json.writer(#alloc_many(u8, snap.envelope_b64.len + 256))
     json.object_begin(&w)
     json.field(&w, "vault_uid", snap.vault_uid)
     json.field(&w, "through_seq", snap.through_seq)
@@ -803,7 +803,7 @@ fn handle_relay_push_delta(res: *http.Response, req: *const http.Request, app: *
       try relay_send_json(res, err_status, err_body)
       return
     }
-    w := json.writer(#alloc([]u8, 256))
+    w := json.writer(#alloc_many(u8, 256))
     json.object_begin(&w)
     json.field(&w, "seq", seq)
     json.object_end(&w)
@@ -838,7 +838,7 @@ fn handle_relay_pull_deltas(res: *http.Response, req: *const http.Request, app: 
     }
     cap: usize = 256
     for d in page.deltas { cap += d.envelope_b64.len + 160 }
-    w := json.writer(#alloc([]u8, cap))
+    w := json.writer(#alloc_many(u8, cap))
     json.object_begin(&w)
     json.field(&w, "head", page.head)
     json.key(&w, "deltas")
@@ -1054,7 +1054,7 @@ fn handle_relay_stripe_webhook(res: *http.Response, req: *const http.Request, ap
       try relay_send_json(res, 400, "{\"error\":\"malformed stripe event\"}")
       return
     }
-    w := json.writer(#alloc([]u8, 256))
+    w := json.writer(#alloc_many(u8, 256))
     json.object_begin(&w)
     json.field(&w, "received", true)
     json.field(&w, "updated", outcome.updated)
@@ -1114,7 +1114,7 @@ fn make_relay_routes() []http.Route<RelayApp> in region {
     http.get("/relay/v1/vaults/:uid/blobs/:blob_id", handle_relay_get_blob),
     http.post("/relay/v1/webhooks/stripe", handle_relay_stripe_webhook),
   ]
-  out := #alloc([]http.Route<RelayApp>, raw.len)
+  out := #alloc_many(http.Route<RelayApp>, raw.len)
   for i in 0..raw.len { out[i] = raw[i] }
   return out
 }

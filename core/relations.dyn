@@ -9,6 +9,7 @@
 
 use "core/io"
 use json "core/encoding/json"
+use "core/mem"
 use "core/parse"
 use "core/slice"
 use "core/strings"
@@ -280,7 +281,7 @@ fn encode_two_way_rel_cache(ctx: *const TwoWayRelationCtx) str in region {
   for f in ctx.fields {
     size += 64 + f.source_key.len * 6 + f.reverse_field.len * 6
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "b")
   json.array_begin(&w)
@@ -320,7 +321,7 @@ fn decode_two_way_rel_cache(raw: []const u8) TwoWayRelationCtx in region {
       #push(&blocks, .{
         id: json.get<i64>(item, "id") catch 0,
         container_id: json.get<i64>(item, "cid") catch 0,
-        config_dcf: #clone(json.get<str>(item, "c") catch ""),
+        config_dcf: mem.clone(json.get<str>(item, "c") catch ""),
       })
     }
   }
@@ -335,8 +336,8 @@ fn decode_two_way_rel_cache(raw: []const u8) TwoWayRelationCtx in region {
       if bi < 0 || #cast(usize, bi) >= blocks.len { continue }
       #push(&fields, .{
         block_idx: #cast(usize, bi),
-        source_key: #clone(json.get<str>(item, "k") catch ""),
-        reverse_field: #clone(json.get<str>(item, "r") catch ""),
+        source_key: mem.clone(json.get<str>(item, "k") catch ""),
+        reverse_field: mem.clone(json.get<str>(item, "r") catch ""),
         reverse_block_id: json.get<i64>(item, "rb") catch 0,
       })
     }
@@ -555,7 +556,7 @@ pub fn sync_two_way_relations_with_ctx(
       for tid in after_ids {
         if id_in_list(before_ids, tid) { continue }
         if tid == source_node_id && rule.reverse_field == prop_key { continue }
-        region target_scratch(block: 32 * 1024) {
+        region target_scratch {
           if has_target_block {
             t_parent := node_parent_id_of(eng, workspace_id, tid)
             t_col_tag := strings.trim(current_prop_text(eng, tid, "_collection"))
@@ -571,7 +572,7 @@ pub fn sync_two_way_relations_with_ctx(
       for tid in before_ids {
         if id_in_list(after_ids, tid) { continue }
         if tid == source_node_id && rule.reverse_field == prop_key { continue }
-        region target_scratch(block: 32 * 1024) {
+        region target_scratch {
           if has_target_block {
             t_parent := node_parent_id_of(eng, workspace_id, tid)
             t_col_tag := strings.trim(current_prop_text(eng, tid, "_collection"))

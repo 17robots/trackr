@@ -24,7 +24,7 @@ use "std/time"
 pub struct RelayS3Config {
   endpoint: str,
   bucket: str,
-  region: str,
+  region: str = "auto",
   access_key: str,
   secret_key: str,
   prefix: str,
@@ -260,7 +260,7 @@ pub fn s3_get_blob(
   resp := try http.client_request(signed.url, "GET", headers[..], "")
   if resp.status == 404 { fail .NotFound }
   if resp.status != 200 { fail .PermissionDenied }
-  out := #alloc([]u8, resp.body.len)
+  out := #alloc_many(u8, resp.body.len)
   _ = slice.copy(out, resp.body)
   return out
 }
