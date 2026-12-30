@@ -81,7 +81,7 @@ pub fn valid_org_slug(slug: str) bool {
 
 pub fn slugify_org_name(raw: str) str in region {
   s := strings.trim(raw)
-  buf := #alloc([]u8, s.len + 4)
+  buf := #alloc_many(u8, s.len + 4)
   n: usize = 0
   prev_dash := true
   for i in 0..s.len {
@@ -253,7 +253,7 @@ pub fn list_org_vaults(acc: *Accounts, org_id: i64) []str in region {
     "SELECT vault FROM org_vaults WHERE org_id = {} ORDER BY vault",
     org_id,
   ) catch []
-  out := #alloc([]str, rows.len)
+  out := #alloc_many(str, rows.len)
   for i in 0..rows.len { out[i] = rows[i].vault }
   return out
 }
@@ -375,7 +375,7 @@ pub fn record_audit(
     detail,
     ip,
     now_iso(),
-  ) catch 0
+  ) catch {}
 }
 
 pub fn list_audit_log(

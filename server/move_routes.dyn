@@ -24,7 +24,7 @@ fn page_befores_json(pages: []const core.PageBefore) str in region {
     for m in p.models { size += core.json_text_size(m) }
     for q in p.props { size += core.prop_json_size(q) }
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.array_begin(&w)
   for p in pages {
     json.object_begin(&w)
@@ -51,8 +51,8 @@ fn handle_move_pages(res: *http.Response, req: *const http.Request, app: *Server
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     ids := ids_field(doc, "ids")

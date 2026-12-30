@@ -82,7 +82,7 @@ fn mcp_hash_hex(bytes: []const u8) str in region {
     h = ((h & 0x0000000FFFFFFFFF) * 16777619) ^ (h >> 28)
   }
   hex: str = "0123456789abcdef"
-  buf := #alloc([]u8, 16)
+  buf := #alloc_many(u8, 16)
   for i in 0..16 {
     shift := #cast(u64, (15 - i) * 4)
     buf[i] = hex[(h >> shift) & 0x0f]
@@ -545,7 +545,7 @@ fn mcp_write_file_atomic_with_backup(path: str, content: str) bool in region {
         _ = continue_placeholder
         return false
       }
-      _ = fs.write(&bak_file, #cast(str, existing)) catch {}
+      fs.write(&bak_file, #cast(str, existing)) catch {}
       fs.close(&bak_file)
     }
   }

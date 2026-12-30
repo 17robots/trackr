@@ -1,6 +1,7 @@
 // Workspace-to-folder export for plain-file Markdown + DCF mirror sync.
 
 use "core/io"
+use "core/mem"
 use "core/strings"
 use "std/fs"
 use dcf "../deps/dcf"
@@ -23,14 +24,14 @@ fn name_reserved(parent_id: i64, lower: str) bool {
 
 fn build_export_names(nodes: []const Node) ExportNames in region dst {
   names := ExportNames{
-    segments: #alloc([]str, nodes.len),
+    segments: #alloc_many(str, nodes.len),
   }
   #reserve(&names.index_of, nodes.len)
   used: map[str]bool
   #reserve(&used, nodes.len)
   for i in 0..nodes.len {
     n := nodes[i]
-    names.index_of[n.id] = i
+    #set(&names.index_of, n.id, i)
     parent: i64 = 0
     if n.parent_id.valid { parent = n.parent_id.value }
     base := sanitize_filename(n.title)
@@ -49,11 +50,11 @@ fn build_export_names(nodes: []const Node) ExportNames in region dst {
         key := strings.format("{}/{}", parent, lower)
         if !name_reserved(parent, lower) && !(key in used) {
           in dst {
-            used[#clone(key)] = true
+            #set(&used, mem.clone(key), true)
             if attempt == 0 {
               chosen = base
             } else {
-              chosen = #clone(cand)
+              chosen = mem.clone(cand)
             }
           }
           done = true
@@ -146,7 +147,8 @@ fn node_parent_rel_path(
     if col_seg.len > 0 {
       #push(&parts, col_seg)
     }
-    pidx := names.index_of[pid] catch { break }
+    pidx_p := #get(&names.index_of, pid) catch { break }
+    pidx := pidx_p.*
     parent_node := nodes[pidx]
     #push(&parts, names.segments[pidx])
     cur = parent_node
@@ -256,8 +258,8 @@ fn export_workspace_dir_opt(
         try export_write_tracked_text(dir_path, mrel, mpath, m.schema_dcf, out_fp_delta, &report)
         mh := sha256_hex(m.schema_dcf)
         in work {
-          if !(mrel in exported_files) { #push(&exported_file_order, #clone(mrel)) }
-          exported_files[#clone(mrel)] = #clone(mh)
+          if !(mrel in exported_files) { #push(&exported_file_order, mem.clone(mrel)) }
+          #set(&exported_files, mem.clone(mrel), mem.clone(mh))
         }
         report.models_synced += 1
       }
@@ -272,8 +274,8 @@ fn export_workspace_dir_opt(
     has_folder: map[i64]bool
     #reserve(&has_folder, nodes.len)
     for n in nodes {
-      if n.parent_id.valid { has_folder[n.parent_id.value] = true }
-      if n.view_mode == "collection" { has_folder[n.id] = true }
+      if n.parent_id.valid { #set(&has_folder, n.parent_id.value, true) }
+      if n.view_mode == "collection" { #set(&has_folder, n.id, true) }
     }
 
     // Identify embedded collection blocks that deserve their own subfolder under their host page.
@@ -288,7 +290,7 @@ fn export_workspace_dir_opt(
       if n.parent_id.valid { pid = n.parent_id.value }
       region scratch(from: &work) {
         k := strings.format("{}/{}", pid, unicode_fold_key(names.segments[i]))
-        in work { used_col_seg[#clone(k)] = true }
+        in work { #set(&used_col_seg, mem.clone(k), true) }
       }
     }
     for blk in all_blocks {
@@ -298,10 +300,11 @@ fn export_workspace_dir_opt(
         tag := strings.trim(dcf.text(dcf.get(cfg, "collection_tag")))
         if tag.len == 0 { continue }
         // Skip primary collection block of a collection page (its rows live directly inside the page's folder).
-        hidx := names.index_of[blk.container_id] catch { continue }
+        hidx_p := #get(&names.index_of, blk.container_id) catch { continue }
+        hidx := hidx_p.*
         host := nodes[hidx]
         if host.view_mode == "collection" && !(host.id in col_page_primary_seen) {
-          in work { col_page_primary_seen[host.id] = true }
+          in work { #set(&col_page_primary_seen, host.id, true) }
           continue
         }
         raw_title := strings.trim(dcf.text(dcf.get(cfg, "title")))
@@ -321,8 +324,8 @@ fn export_workspace_dir_opt(
             k := strings.format("{}/{}", host.id, unicode_fold_key(cand))
             if !(k in used_col_seg) {
               in work {
-                used_col_seg[#clone(k)] = true
-                seg = #clone(cand)
+                #set(&used_col_seg, mem.clone(k), true)
+                seg = mem.clone(cand)
               }
               picked = true
             }
@@ -334,12 +337,12 @@ fn export_workspace_dir_opt(
           #push(&emb_cols, .{
             host_id: host.id,
             block_id: blk.id,
-            tag: #clone(tag),
-            title: #clone(raw_title),
+            tag: mem.clone(tag),
+            title: mem.clone(raw_title),
             segment: seg,
             config_dcf: blk.config_dcf,
           })
-          has_folder[host.id] = true
+          #set(&has_folder, host.id, true)
         }
       }
     }
@@ -372,8 +375,8 @@ fn export_workspace_dir_opt(
           try export_write_tracked_text(dir_path, col_rel, col_path, col_text, out_fp_delta, &report)
           ch := sha256_hex(col_text)
           in work {
-            if !(col_rel in exported_files) { #push(&exported_file_order, #clone(col_rel)) }
-            exported_files[#clone(col_rel)] = #clone(ch)
+            if !(col_rel in exported_files) { #push(&exported_file_order, mem.clone(col_rel)) }
+            #set(&exported_files, mem.clone(col_rel), mem.clone(ch))
           }
           report.nodes_exported += 1
         } else if n.view_mode == "canvas" {
@@ -385,8 +388,8 @@ fn export_workspace_dir_opt(
           try export_write_tracked_text(dir_path, crel, cpath, diag, out_fp_delta, &report)
           dh := sha256_hex(diag)
           in work {
-            if !(crel in exported_files) { #push(&exported_file_order, #clone(crel)) }
-            exported_files[#clone(crel)] = #clone(dh)
+            if !(crel in exported_files) { #push(&exported_file_order, mem.clone(crel)) }
+            #set(&exported_files, mem.clone(crel), mem.clone(dh))
           }
           if sp.prose.len > 0 || node_has_models(all_models, n.id) || node_has_props(all_props, n.id) {
             n_prose := n
@@ -401,8 +404,8 @@ fn export_workspace_dir_opt(
             try export_write_tracked_text(dir_path, mrel, fname, md_text, out_fp_delta, &report)
             mh := sha256_hex(md_text)
             in work {
-              if !(mrel in exported_files) { #push(&exported_file_order, #clone(mrel)) }
-              exported_files[#clone(mrel)] = #clone(mh)
+              if !(mrel in exported_files) { #push(&exported_file_order, mem.clone(mrel)) }
+              #set(&exported_files, mem.clone(mrel), mem.clone(mh))
             }
           }
           report.nodes_exported += 1
@@ -417,8 +420,8 @@ fn export_workspace_dir_opt(
           try export_write_tracked_text(dir_path, mrel, fname, md_text, out_fp_delta, &report)
           mh := sha256_hex(md_text)
           in work {
-            if !(mrel in exported_files) { #push(&exported_file_order, #clone(mrel)) }
-            exported_files[#clone(mrel)] = #clone(mh)
+            if !(mrel in exported_files) { #push(&exported_file_order, mem.clone(mrel)) }
+            #set(&exported_files, mem.clone(mrel), mem.clone(mh))
           }
           report.nodes_exported += 1
         }
@@ -436,8 +439,8 @@ fn export_workspace_dir_opt(
           in work {
             strings.push(&fb, entry_line)
             if !(node_rel in exported_dirs) {
-              exported_dirs[#clone(node_rel)] = true
-              #push(&exported_dir_order, #clone(node_rel))
+              #set(&exported_dirs, mem.clone(node_rel), true)
+              #push(&exported_dir_order, mem.clone(node_rel))
             }
           }
         }
@@ -446,7 +449,8 @@ fn export_workspace_dir_opt(
 
     for c in emb_cols[..] {
       region scratch(from: &work) {
-        hidx := names.index_of[c.host_id] catch { continue }
+        hidx_p := #get(&names.index_of, c.host_id) catch { continue }
+        hidx := hidx_p.*
         host := nodes[hidx]
         h_parent_rel := node_parent_rel_path(nodes, &names, all_props, emb_cols[..], host)
         h_rel := names.segments[hidx]
@@ -468,11 +472,11 @@ fn export_workspace_dir_opt(
         )
         in work {
           strings.push(&fb, entry_line)
-          if !(col_dcf_rel in exported_files) { #push(&exported_file_order, #clone(col_dcf_rel)) }
-          exported_files[#clone(col_dcf_rel)] = #clone(ch)
+          if !(col_dcf_rel in exported_files) { #push(&exported_file_order, mem.clone(col_dcf_rel)) }
+          #set(&exported_files, mem.clone(col_dcf_rel), mem.clone(ch))
           if !(col_rel in exported_dirs) {
-            exported_dirs[#clone(col_rel)] = true
-            #push(&exported_dir_order, #clone(col_rel))
+            #set(&exported_dirs, mem.clone(col_rel), true)
+            #push(&exported_dir_order, mem.clone(col_rel))
           }
         }
       }
@@ -489,7 +493,7 @@ fn export_workspace_dir_opt(
       assets_dir := strings.format("{}/assets", dir_path)
       try safe_mkdir_under(dir_path, assets_dir)
       if !("assets" in exported_dirs) {
-        exported_dirs["assets"] = true
+        #set(&exported_dirs, "assets", true)
         #push(&exported_dir_order, "assets")
       }
       used_asset: map[str]bool
@@ -504,7 +508,7 @@ fn export_workspace_dir_opt(
             fname = strings.format("{}-{}", att.id, base_name)
           }
           lower_fname := unicode_fold_key(fname)
-          in work { used_asset[#clone(lower_fname)] = true }
+          in work { #set(&used_asset, mem.clone(lower_fname), true) }
           arel := strings.format("assets/{}", fname)
           dest_path := strings.format("{}/{}", dir_path, arel)
           if is_symlink_path(dest_path) { continue }
@@ -516,8 +520,8 @@ fn export_workspace_dir_opt(
             }
           }
           in work {
-            if !(arel in exported_files) { #push(&exported_file_order, #clone(arel)) }
-            exported_files[#clone(arel)] = #clone(att.hash)
+            if !(arel in exported_files) { #push(&exported_file_order, mem.clone(arel)) }
+            #set(&exported_files, mem.clone(arel), mem.clone(att.hash))
           }
         }
       }

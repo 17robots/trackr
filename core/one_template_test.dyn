@@ -92,10 +92,10 @@ fn test_views_table_and_its_sync_entry_are_gone() {
     testing.expect(gone.len == 0, "a new vault has no views table or views triggers")
 
     // An older vault: the table, its triggers' leftovers in the change log.
-    _ = orm.exec_sql(&eng.db, "CREATE TABLE views (id INTEGER PRIMARY KEY, workspace_id INTEGER, container_id INTEGER, name TEXT, view_type TEXT, query_dcf TEXT, config_dcf TEXT)") catch 0
-    _ = orm.exec_sql(&eng.db, "INSERT INTO sync_log (tbl, pk, at) VALUES ('views', '[1]', 1)") catch 0
-    _ = orm.exec_sql(&eng.db, "INSERT INTO sync_base (tbl, pk, body) VALUES ('views', '[1]', NULL)") catch 0
-    _ = orm.exec_sql(&eng.db, "INSERT INTO sync_log (tbl, pk, at) VALUES ('nodes', '[1]', 1)") catch 0
+    _ = orm.exec_sql(&eng.db, "CREATE TABLE views (id INTEGER PRIMARY KEY, workspace_id INTEGER, container_id INTEGER, name TEXT, view_type TEXT, query_dcf TEXT, config_dcf TEXT)") catch {}
+    _ = orm.exec_sql(&eng.db, "INSERT INTO sync_log (tbl, pk, at) VALUES ('views', '[1]', 1)") catch {}
+    _ = orm.exec_sql(&eng.db, "INSERT INTO sync_base (tbl, pk, body) VALUES ('views', '[1]', NULL)") catch {}
+    _ = orm.exec_sql(&eng.db, "INSERT INTO sync_log (tbl, pk, at) VALUES ('nodes', '[1]', 1)") catch {}
 
     if !run_migration_8(eng) { return }
     ensure_sync_tables(&eng.db) catch { testing.expect(false, "sync tables set up") }
@@ -123,7 +123,7 @@ fn test_row_presets_become_template_pages() {
     col := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: cfg }, "test") catch .{}
     // A collection whose default names a preset that is not there.
     stale := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "collection", config_dcf: "title = Other\nitem_templates_json = \"[]\"\ndefault_template_id = tpl_gone" }, "test") catch .{}
-    _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('row_presets')") catch 0
+    _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('row_presets')") catch {}
 
     fold_row_presets(eng) catch { testing.expect(false, "the sweep failed") }
 
@@ -178,7 +178,7 @@ fn test_v1_automations_become_version_2() {
     v2 := "{\"version\":2,\"name\":\"New\",\"enabled\":true,\"trigger\":{\"kind\":\"manual\"},\"inputs\":[],\"steps\":[]}"
     kept_cfg := strings.format("title = New\nautomation_json = {}", dcf_str_lit(v2))
     kept := upsert_block(eng, .{ workspace_id: ws.id, container_id: host.id, kind: "automation", config_dcf: kept_cfg }, "test") catch .{}
-    _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('v1_automations')") catch 0
+    _ = orm.exec_sql(&eng.db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('v1_automations')") catch {}
 
     upgrade_v1_automations(eng) catch { testing.expect(false, "the sweep failed") }
 

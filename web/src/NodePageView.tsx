@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, lazy, Loading, merge, onCleanup, onSettled, Show } from "solid-js";
 import {
+  encodeFlatDcf,
   getNodeByIdMap,
   getNodesByParentMap,
   isBackingList,
@@ -1092,12 +1093,17 @@ export function NodePageView(props: NodePageViewProps) {
         detail.handled = true;
         detail.message = next ? "Outline shown" : "Outline hidden";
       } else if (detail.command === "page:toggle-width") {
-        if (!isCollectionPage(props.node)) {
+        if (!isCanvasPageNode(props.node)) {
           const next = !isFullWidth();
           setItemFullWidth(next);
           detail.handled = true;
           detail.message = next ? "Full width" : "Standard width";
         }
+      } else if (detail.command === "page:toggle-title") {
+        const next = !isTitleHidden();
+        setTitleHidden(next);
+        detail.handled = true;
+        detail.message = next ? "Page title hidden" : "Page title shown";
       } else if (detail.command === "page:toggle-props") {
         const next = !propsCollapsed();
         setPropsCollapsed(next);
@@ -1130,17 +1136,55 @@ export function NodePageView(props: NodePageViewProps) {
     };
   });
 
+  const primaryDbBlock = createMemo(
+    () => (props.docBlocks ?? []).find((b) => b.kind === "collection") ?? null,
+  );
+  const primaryDbItemWidth = () => {
+    const db = primaryDbBlock();
+    return db ? parseFlatDcf(db.config_dcf).item_width : undefined;
+  };
+
+  const isCollectionFullBleed = () => {
+    if (!isCollectionPage(props.node)) return false;
+    const raw = props.node.props.full_width;
+    if (raw === true || raw === "true") return true;
+    if (raw === false || raw === "false") return false;
+    return primaryDbItemWidth() === "full";
+  };
+
   const isFullWidth = () => {
-    if (isCollectionPage(props.node)) return true;
+    if (isCollectionPage(props.node)) return isCollectionFullBleed();
     const raw = props.node.props.full_width;
     if (raw === true || raw === "true") return true;
     if (raw === false || raw === "false") return false;
     return Boolean(props.defaultFullWidth);
   };
 
+  const isExplicitStandardWidth = () => {
+    const raw = props.node.props.full_width;
+    return raw === false || raw === "false";
+  };
+
   function setItemFullWidth(nextFull: boolean) {
+    if (isCollectionPage(props.node)) {
+      props.onUpdateProp(props.node, "full_width", nextFull ? true : "");
+      const db = primaryDbBlock();
+      if (db && props.blockHandlers?.onCommitBlock) {
+        const nextCfg = parseFlatDcf(db.config_dcf);
+        nextCfg.item_width = nextFull ? "full" : "standard";
+        props.blockHandlers.onCommitBlock({ ...db, config_dcf: encodeFlatDcf(nextCfg) });
+      }
+      return;
+    }
     const colDefault = Boolean(props.defaultFullWidth);
     props.onUpdateProp(props.node, "full_width", nextFull === colDefault ? "" : nextFull);
+  }
+
+  const isTitleHidden = () =>
+    props.node.props._hide_title === true || props.node.props._hide_title === "true";
+
+  function setTitleHidden(nextHidden: boolean) {
+    props.onUpdateProp(props.node, "_hide_title", nextHidden ? "true" : "");
   }
 
   const parentPage = () =>
@@ -1300,9 +1344,6 @@ export function NodePageView(props: NodePageViewProps) {
         pageKeys: () => pageKeyActions(),
       })
     : null;
-  const primaryDbBlock = createMemo(
-    () => (props.docBlocks ?? []).find((b) => b.kind === "collection") ?? null,
-  );
   const primaryDbBlockId = createMemo(() => primaryDbBlock()?.id ?? null);
   function collectionRoot(): HTMLElement | null {
     const el = pageRootEl?.querySelector(".collection-block.fullpage .base-wrap");
@@ -1540,7 +1581,9 @@ export function NodePageView(props: NodePageViewProps) {
         isPinned={props.isPinned}
         onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(props.node) : undefined}
         fullWidth={isFullWidth()}
-        onSetFullWidth={isCanvasPageNode(props.node) || isCollectionPage(props.node) ? undefined : setItemFullWidth}
+        onSetFullWidth={isCanvasPageNode(props.node) ? undefined : setItemFullWidth}
+        hideTitle={isTitleHidden()}
+        onSetHideTitle={setTitleHidden}
         pageFont={
           props.node.props._page_font === "serif" || props.node.props._page_font === "mono"
             ? props.node.props._page_font
@@ -1757,6 +1800,7 @@ export function NodePageView(props: NodePageViewProps) {
         barLeft={renderBarLeft()}
         barRight={renderBarRight()}
         menu={renderMenu()}
+        hideTitle={isTitleHidden()}
       />
     );
   }
@@ -1821,6 +1865,7 @@ export function NodePageView(props: NodePageViewProps) {
       class={[
         "node-page-shell",
         isFullWidth() ? "full-width" : "",
+        isExplicitStandardWidth() ? "standard-width" : "",
         props.node.props._page_font === "serif" ? "page-font-serif" : "",
         props.node.props._page_font === "mono" ? "page-font-mono" : "",
         props.node.props._small_text === "true" ? "page-small-text" : "",
@@ -1958,17 +2003,21 @@ export function NodePageView(props: NodePageViewProps) {
         }
       >
       <div
-        class={
-          isCollectionPage(props.node)
-            ? "node-page-scroll node-page-scroll-fullpage-db"
-            : "node-page-scroll"
-        }
+        class={[
+          "node-page-scroll",
+          isCollectionPage(props.node) ? "node-page-scroll-fullpage-db" : "",
+          isCollectionFullBleed() ? "full-bleed" : "",
+        ]
+          .filter(Boolean)
+          .join(" ")}
       >
         <div
           class={[
             "node-page-inner",
             isFullWidth() ? "full-width" : "",
             isCollectionPage(props.node) ? "fullpage-db" : "",
+            isCollectionFullBleed() ? "full-bleed" : "",
+            isTitleHidden() ? "hide-title" : "",
           ]
             .filter(Boolean)
             .join(" ")}

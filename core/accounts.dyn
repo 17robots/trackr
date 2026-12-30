@@ -163,12 +163,12 @@ pub fn open_accounts(path: str) *Accounts!io.IoErr in region {
       fail err
     }
   }
-  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members(user_id)") catch 0
-  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_account_plans_stripe_cust ON account_plans(stripe_customer_id)") catch 0
-  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_account_plans_stripe_sub ON account_plans(stripe_sub_id)") catch 0
-  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_account_plans_billing_email ON account_plans(billing_email)") catch 0
-  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created_at)") catch 0
-  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_password_resets_expires ON password_resets(expires_at)") catch 0
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_org_members_user ON org_members(user_id)") catch {}
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_account_plans_stripe_cust ON account_plans(stripe_customer_id)") catch {}
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_account_plans_stripe_sub ON account_plans(stripe_sub_id)") catch {}
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_account_plans_billing_email ON account_plans(billing_email)") catch {}
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_sessions_created ON sessions(created_at)") catch {}
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_password_resets_expires ON password_resets(expires_at)") catch {}
   acc := #alloc(Accounts)
   acc.* = .{ db: db }
   bump_accounts_auth_epoch()
@@ -208,17 +208,17 @@ fn hash_password(pw: str) str!io.IoErr in region {
   digest: [32]u8
   defer crypto_core.zeroize(digest[..])
   region argon_work(label: "core.argon2_hash", limit: 128 * 1024 * 1024) {
-    work := #try_alloc([]u64, password.argon2id_workspace_words(params)) catch { fail .Capacity }
+    work := #try_alloc_many(u64, password.argon2id_workspace_words(params)) catch { fail .Capacity }
     password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
   }
-  out := #alloc([]u8, 160)
+  out := #alloc_many(u8, 160)
   return #cast(str, password.argon2id_encode(out, params, salt[..], digest[..]))
 }
 
 fn verify_password(encoded: str, pw: str) bool {
   words := password.argon2id_verify_words(encoded) catch { return false }
   region argon_work(label: "core.argon2_verify", limit: 128 * 1024 * 1024) {
-    work := #try_alloc([]u64, words) catch { return false }
+    work := #try_alloc_many(u64, words) catch { return false }
     return password.argon2id_verify(encoded, pw, work) catch false
   }
 }
@@ -392,7 +392,7 @@ pub fn start_session(acc: *Accounts, user_id: i64) str!io.IoErr in region {
 }
 
 pub fn end_session(acc: *Accounts, token: str) in region {
-  _ = orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE hash = {}", token_hash(strings.trim(token))) catch 0
+  _ = orm.exec_sql(&acc.db, "DELETE FROM sessions WHERE hash = {}", token_hash(strings.trim(token))) catch {}
   bump_accounts_auth_epoch()
 }
 
@@ -576,10 +576,10 @@ pub fn batch_user_vault_roles(acc: *Accounts, user_id: i64) map[str]str in regio
   for r in org_rows {
     eff := "editor"
     if r.role == "owner" || r.role == "admin" { eff = "owner" }
-    roles[r.vault] = eff
+    #set(&roles, r.vault, eff)
   }
   for r in direct_rows {
-    roles[r.vault] = r.role
+    #set(&roles, r.vault, r.role)
   }
   return #take(&roles)
 }
@@ -593,7 +593,7 @@ pub fn batch_vault_member_counts(acc: *Accounts) map[str]i64 in region {
   ) catch []
   #reserve(&counts, rows.len)
   for r in rows {
-    counts[r.vault] = r.n
+    #set(&counts, r.vault, r.n)
   }
   return #take(&counts)
 }
@@ -606,7 +606,7 @@ pub fn member_vaults(acc: *Accounts, user_id: i64) []str in region {
     user_id,
     user_id,
   ) catch []
-  out := #alloc([]str, rows.len)
+  out := #alloc_many(str, rows.len)
   for i in 0..rows.len {
     out[i] = rows[i].vault
   }

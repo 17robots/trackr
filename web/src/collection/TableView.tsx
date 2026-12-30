@@ -1968,7 +1968,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                 <td class="table-summary-cell" />
               </Show>
               <Show when={!isLocked() && (props.onSaveFieldSpec || props.onAddProperty)}>
-                <td class="table-summary-cell" />
+                <td class="table-summary-cell table-add-col-td" />
               </Show>
             </tr>
           </tfoot>

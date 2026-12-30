@@ -316,7 +316,7 @@ pub fn validate_integration_manifest(manifest_json: str) str in region {
     h_val := next_h
     next_h = next_h.next
     empty_host := false
-    region scratch(block: 4 * 1024) {
+    region scratch {
       h := strings.trim(json.get<str>(h_val, "") catch json_value_text(h_val))
       empty_host = h.len == 0
     }
@@ -404,7 +404,7 @@ pub fn integration_url_check(manifest_doc: *const json.Value, url: str) str in r
     h_val := next_h
     next_h = next_h.next
     matched := false
-    region scratch(block: 4 * 1024) {
+    region scratch {
       pat := strings.trim(json_value_text(h_val))
       matched = pat.len > 0 && host_matches_pattern(origin.host, pat)
     }
@@ -523,7 +523,7 @@ fn omit_empty_json_object_fields(body: str, fields_arr: *const json.Value) str i
   if body.len == 0 || !json.is_array(fields_arr) || json.count(fields_arr) == 0 { return body }
   doc := json.parse_borrowed(body) catch { return body }
   if !json.is_object(doc) { return body }
-  w := json.writer(#alloc([]u8, body.len * 2 + 128))
+  w := json.writer(#alloc_many(u8, body.len * 2 + 128))
   json.object_begin(&w)
   ch := doc.first
   for ch != nil {
@@ -533,7 +533,7 @@ fn omit_empty_json_object_fields(body: str, fields_arr: *const json.Value) str i
       for next_f != nil {
         fel := next_f
         next_f = next_f.next
-        region scratch(block: 4 * 1024) {
+        region scratch {
           fname := strings.trim(json_value_text(fel))
           if fname == ch.key {
             skip = true
@@ -651,7 +651,7 @@ pub fn discover_pack_resources(
     items: [..]VarPair
     resp := safe_http_request(url, method, hdrs[..], body, allow_local) catch {
       // Still emit empty group so UI knows this pack has this resource group
-      w := json.writer(#alloc([]u8, gkey.len * 6 + glabel.len * 6 + 96))
+      w := json.writer(#alloc_many(u8, gkey.len * 6 + glabel.len * 6 + 96))
       write_resource_group(&w, gkey, glabel, items[..])
       #push(out_groups, json.finish(&w) catch "{}")
       continue
@@ -676,7 +676,7 @@ pub fn discover_pack_resources(
         }
       }
     }
-    w := json.writer(#alloc([]u8, gkey.len * 6 + glabel.len * 6 + items.len * 160 + 128))
+    w := json.writer(#alloc_many(u8, gkey.len * 6 + glabel.len * 6 + items.len * 160 + 128))
     write_resource_group(&w, gkey, glabel, items[..])
     #push(out_groups, json.finish(&w) catch "{}")
   }

@@ -9,6 +9,7 @@
 //     POST   /f/:token/submit   (validates + inserts row into target collection)
 
 use "core/io"
+use "core/mem"
 use "core/parse"
 use json "core/encoding/json"
 use "core/strings"
@@ -42,7 +43,7 @@ fn form_html_escape(s: str) str in region {
 
 fn encode_public_form(f: core.PublicForm) str in region {
   size := 256 + jsize(f.token) + jsize(f.title) + jsize(f.description) + jsize(f.submit_label) + jsize(f.success_message) + jsize(f.expires_at)
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "token", f.token)
   json.field(&w, "workspace_id", f.workspace_id)
@@ -87,7 +88,7 @@ fn handle_list_public_forms(res: *http.Response, req: *const http.Request, app: 
     for f in forms {
       size += 256 + jsize(f.token) + jsize(f.title) + jsize(f.description) + jsize(f.submit_label) + jsize(f.success_message)
     }
-    w := json.writer(#alloc([]u8, size))
+    w := json.writer(#alloc_many(u8, size))
     json.object_begin(&w)
     json.key(&w, "forms")
     json.array_begin(&w)
@@ -154,8 +155,8 @@ fn handle_upsert_block_public_form(res: *http.Response, req: *const http.Request
       try send_json(res, 400, encode_error("invalid block id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     patch := core.PublicFormPatch{}
@@ -196,7 +197,7 @@ fn handle_upsert_block_public_form(res: *http.Response, req: *const http.Request
           err_status = 400
           m := core.last_error(app.engine)
           if m.len == 0 { m = "failed to save public form" }
-          err_msg = #clone(m)
+          err_msg = mem.clone(m)
           break
         }
       }
@@ -222,7 +223,7 @@ fn handle_delete_block_public_form(res: *http.Response, req: *const http.Request
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      _ = core.delete_public_form(app.engine, ws_id, bid) catch {}
+      core.delete_public_form(app.engine, ws_id, bid) catch {}
     }
     try send_json(res, 200, "{\"ok\":true}")
   }
@@ -376,8 +377,8 @@ fn handle_public_form_page(res: *http.Response, req: *const http.Request, app: *
 fn handle_public_form_submit(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region req_reg(label: "server.public_form_submit", limit: 8 * 1024 * 1024) {
     token := strings.trim(http.param(req, "token") catch "")
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     // Silent honeypot spam rejection.
@@ -421,7 +422,7 @@ fn handle_public_form_submit(res: *http.Response, req: *const http.Request, app:
         err_status = 404
         err_msg = "form not found or closed"
       } else {
-        success_msg = #clone(form.success_message)
+        success_msg = mem.clone(form.success_message)
         // Enforce required fields from the target collection's DCF model.
         fields := core.describe_public_form_fields(app.engine, form.workspace_id, form.block_id) catch []
         for fld in fields {
@@ -454,13 +455,13 @@ fn handle_public_form_submit(res: *http.Response, req: *const http.Request, app:
               err_status = 400
               m := core.last_error(app.engine)
               if m.len == 0 { m = "failed to record submission" }
-              err_msg = #clone(m)
+              err_msg = mem.clone(m)
               break
             }
           }
           if err_status == 0 {
             created_id = made.node.id
-            _ = core.record_public_form_submission(app.engine, form.token) catch {}
+            core.record_public_form_submission(app.engine, form.token) catch {}
           }
         }
       }
@@ -469,7 +470,7 @@ fn handle_public_form_submit(res: *http.Response, req: *const http.Request, app:
       try send_json(res, err_status, encode_error(err_msg))
       return
     }
-    w := json.writer(#alloc([]u8, 256 + jsize(success_msg)))
+    w := json.writer(#alloc_many(u8, 256 + jsize(success_msg)))
     json.object_begin(&w)
     json.field(&w, "ok", true)
     json.field(&w, "id", created_id)

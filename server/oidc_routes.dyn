@@ -14,6 +14,7 @@
 use crypto_core "core/crypto/core"
 use "core/crypto/sha256"
 use "core/io"
+use "core/mem"
 use "core/slice"
 use "core/encoding/base64"
 use "core/encoding/hex"
@@ -106,13 +107,13 @@ fn ensure_oauth_store_locked(os: *OAuthStateStore) {
   if os.states.len != 0 { return }
   os.mem = region(label: "server.oauth_states", limit: 768 * 1024, zero_on_exit: true)
   in os.mem {
-    os.states = #alloc([]StoredOAuthState, MaxOAuthStates)
+    os.states = #alloc_many(StoredOAuthState, MaxOAuthStates)
   }
 }
 
 fn base64url_encode(raw: []const u8) str in region {
   std_b64 := base64.encode_str(raw)
-  out := #alloc([]u8, std_b64.len)
+  out := #alloc_many(u8, std_b64.len)
   n: usize = 0
   for c in std_b64 {
     if c == '=' { continue }
@@ -130,7 +131,7 @@ fn base64url_encode(raw: []const u8) str in region {
 
 fn base64url_decode(s: str) []const u8!io.IoErr in region {
   pad := (4 - (s.len % 4)) % 4
-  buf := #alloc([]u8, s.len + pad)
+  buf := #alloc_many(u8, s.len + pad)
   for i in 0..s.len {
     c := s[i]
     if c == '-' {
@@ -277,9 +278,9 @@ fn oidc_discovery_lookup(issuer: str, auth_out: *str, tok_out: *str, ui_out: *st
     }
   }
   if !found { return false }
-  if auth_len > 0 { auth_out.* = #clone(#cast(str, auth_buf[..auth_len])) }
-  if tok_len > 0 { tok_out.* = #clone(#cast(str, tok_buf[..tok_len])) }
-  if ui_len > 0 { ui_out.* = #clone(#cast(str, ui_buf[..ui_len])) }
+  if auth_len > 0 { auth_out.* = mem.clone(#cast(str, auth_buf[..auth_len])) }
+  if tok_len > 0 { tok_out.* = mem.clone(#cast(str, tok_buf[..tok_len])) }
+  if ui_len > 0 { ui_out.* = mem.clone(#cast(str, ui_buf[..ui_len])) }
   return true
 }
 
@@ -404,14 +405,14 @@ fn take_oauth_state(state: str, provider: str) PendingOAuthState in region {
   defer crypto_core.zeroize_value(&matched)
   return .{
     used: true,
-    state: #clone(#cast(str, matched.state_buf[..matched.state_len])),
-    nonce: #clone(#cast(str, matched.nonce_buf[..matched.nonce_len])),
-    provider: #clone(#cast(str, matched.provider_buf[..matched.provider_len])),
-    verifier: #clone(#cast(str, matched.verifier_buf[..matched.verifier_len])),
-    mode: #clone(#cast(str, matched.mode_buf[..matched.mode_len])),
-    invite: #clone(#cast(str, matched.invite_buf[..matched.invite_len])),
-    return_to: #clone(#cast(str, matched.return_to_buf[..matched.return_to_len])),
-    redirect_uri: #clone(#cast(str, matched.redirect_uri_buf[..matched.redirect_uri_len])),
+    state: mem.clone(#cast(str, matched.state_buf[..matched.state_len])),
+    nonce: mem.clone(#cast(str, matched.nonce_buf[..matched.nonce_len])),
+    provider: mem.clone(#cast(str, matched.provider_buf[..matched.provider_len])),
+    verifier: mem.clone(#cast(str, matched.verifier_buf[..matched.verifier_len])),
+    mode: mem.clone(#cast(str, matched.mode_buf[..matched.mode_len])),
+    invite: mem.clone(#cast(str, matched.invite_buf[..matched.invite_len])),
+    return_to: mem.clone(#cast(str, matched.return_to_buf[..matched.return_to_len])),
+    redirect_uri: mem.clone(#cast(str, matched.redirect_uri_buf[..matched.redirect_uri_len])),
     user_id: matched.user_id,
     expires_at: matched.expires_at,
   }
@@ -437,7 +438,7 @@ fn write_public_auth_providers(w: *json.Writer) in region {
 }
 
 fn handle_public_auth_providers(res: *http.Response) !io.IoErr in region {
-  w := json.writer(#alloc([]u8, 8192))
+  w := json.writer(#alloc_many(u8, 8192))
   json.object_begin(&w)
   json.key(&w, "providers")
   write_public_auth_providers(&w)
@@ -544,9 +545,9 @@ fn handle_oauth_start(res: *http.Response, req: *const http.Request, provider_id
       return
     }
   }
-  mode_buf := #alloc([]u8, 32)
-  inv_buf := #alloc([]u8, 64)
-  ret_buf := #alloc([]u8, 512)
+  mode_buf := #alloc_many(u8, 32)
+  inv_buf := #alloc_many(u8, 64)
+  ret_buf := #alloc_many(u8, 512)
   mode := strings.trim(http.query_or(req, "mode", mode_buf, "login") catch "login")
   invite := strings.trim(http.query_or(req, "invite", inv_buf, "") catch "")
   return_to := safe_return_to(http.query_or(req, "return_to", ret_buf, "/") catch "/", req)
@@ -793,10 +794,10 @@ fn exchange_oauth_claims(prov: core.AuthProvider, code: str, pending: PendingOAu
     in out {
       return .{
         claims: .{
-          subject: #clone(claims.subject),
-          email: #clone(claims.email),
-          preferred_username: #clone(claims.preferred_username),
-          display_name: #clone(claims.display_name),
+          subject: mem.clone(claims.subject),
+          email: mem.clone(claims.email),
+          preferred_username: mem.clone(claims.preferred_username),
+          display_name: mem.clone(claims.display_name),
           valid_id_token: claims.valid_id_token,
         },
       }
@@ -872,7 +873,7 @@ fn complete_oauth_login(
       }
       assigned_vault := false
       if user.id > 0 && inv.code.len > 0 {
-        _ = core.consume_invite(accounts_db(), inv.code) catch .{}
+        _ = core.consume_invite(accounts_db(), inv.code) catch {}
         if inv.vault.len > 0 && inv.role.len > 0 {
           role := inv.role
           if !core.valid_role(role) { role = "editor" }
@@ -896,7 +897,7 @@ fn complete_oauth_login(
       }
       if user.id > 0 && !assigned_vault && user.can_create_vaults != 0 {
         need_personal_vault = true
-        created_username = #clone(user.username)
+        created_username = mem.clone(user.username)
         created_user_id = user.id
       }
     }
@@ -911,7 +912,7 @@ fn complete_oauth_login(
   if need_personal_vault && created_user_id > 0 {
     slot_idx := create_personal_vault_for_user(created_username)
     if slot_idx != NoVault {
-      slot_name := #clone(vault_slot(slot_idx).name)
+      slot_name := mem.clone(vault_slot(slot_idx).name)
       sq.checkout(&accounts_gate)
       core.set_member(accounts_db(), slot_name, created_user_id, "owner") catch err {
         console.eprintln("trackr: oidc: could not grant owner on personal vault {}: {}", slot_name, err)
@@ -923,9 +924,9 @@ fn complete_oauth_login(
 }
 
 fn handle_oauth_callback(res: *http.Response, req: *const http.Request, provider_id: str) !io.IoErr in region {
-  code_buf := #alloc([]u8, 1024)
-  state_buf := #alloc([]u8, 128)
-  err_buf := #alloc([]u8, 256)
+  code_buf := #alloc_many(u8, 1024)
+  state_buf := #alloc_many(u8, 128)
+  err_buf := #alloc_many(u8, 256)
   oauth_err := strings.trim(http.query_or(req, "error", err_buf, "") catch "")
   code := strings.trim(http.query_or(req, "code", code_buf, "") catch "")
   state := strings.trim(http.query_or(req, "state", state_buf, "") catch "")
@@ -1058,7 +1059,7 @@ fn handle_user_identities(res: *http.Response, req: *const http.Request, user: c
     try send_json(res, err_status, err_body)
     return
   }
-  w := json.writer(#alloc([]u8, 512 + list.len * 512))
+  w := json.writer(#alloc_many(u8, 512 + list.len * 512))
   json.object_begin(&w)
   json.key(&w, "identities")
   json.array_begin(&w)
@@ -1130,7 +1131,7 @@ fn handle_admin_auth_providers(res: *http.Response, req: *const http.Request, us
       return
     }
     oidc_discovery_invalidate_all()
-    w := json.writer(#alloc([]u8, 2048))
+    w := json.writer(#alloc_many(u8, 2048))
     json.object_begin(&w)
     json.field(&w, "id", saved.id)
     json.field(&w, "label", saved.label)
@@ -1170,7 +1171,7 @@ fn handle_admin_auth_providers(res: *http.Response, req: *const http.Request, us
     try send_json(res, 500, "{\"error\":\"could not delete sign-in provider\"}")
     return
   }
-  w := json.writer(#alloc([]u8, 512 + list.len * 1536))
+  w := json.writer(#alloc_many(u8, 512 + list.len * 1536))
   json.object_begin(&w)
   json.key(&w, "providers")
   json.array_begin(&w)

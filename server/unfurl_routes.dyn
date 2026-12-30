@@ -84,7 +84,7 @@ fn encode_unfurl_meta(m: core.UnfurlMeta) str in region {
     jsize(m.site_name) +
     jsize(m.image) +
     jsize(m.favicon)
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "url", m.url)
   json.field(&w, "title", m.title)
@@ -110,7 +110,7 @@ fn send_unfurl_json(res: *http.Response, body: str) !io.IoErr {
 fn handle_unfurl(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   _ = app
   region req_reg(label: "server.unfurl", limit: 16 * 1024 * 1024) {
-    qbuf := #alloc([]u8, 2048)
+    qbuf := #alloc_many(u8, 2048)
     raw_url := strings.trim(http.query_or(req, "url", qbuf, "") catch "")
     if raw_url.len == 0 || raw_url.len > UnfurlMaxUrlLen {
       try send_json(res, 400, encode_error("missing or invalid url"))
@@ -123,7 +123,7 @@ fn handle_unfurl(res: *http.Response, req: *const http.Request, app: *ServerApp)
     }
 
     now := time.realtime_now().seconds
-    cached_buf := #alloc([]u8, UnfurlMaxJsonLen)
+    cached_buf := #alloc_many(u8, UnfurlMaxJsonLen)
     cached_len := unfurl_cache_get(raw_url, now, cached_buf)
     if cached_len > 0 {
       try send_unfurl_json(res, #cast(str, cached_buf[..cached_len]))

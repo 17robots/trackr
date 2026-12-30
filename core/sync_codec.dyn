@@ -4,6 +4,7 @@
 use "core/bytes"
 use json "core/encoding/json"
 use "core/io"
+use "core/mem"
 use "core/parse"
 use "core/strings"
 use "std/fs"
@@ -614,7 +615,7 @@ fn load_mirror_manifest_hashes(root_dir: str) map[str]str in region dst {
   for m != nil {
     h := json.as<str>(m) catch ""
     if m.key.len > 0 && h.len > 0 {
-      in dst { out[#clone(m.key)] = #clone(h) }
+      in dst { #set(&out, mem.clone(m.key), mem.clone(h)) }
     }
     m = m.next
   }
@@ -628,7 +629,7 @@ fn try_remove_empty_ancestor_dirs(root_dir: str, rel: str, keep_dirs: *const map
     if cur == ".trackr" || cur == ".trackr/models" || strings.starts_with(cur, ".trackr/") { break }
     if cur in keep_dirs.* { break }
     removed := false
-    region scratch(block: 16 * 1024) {
+    region scratch {
       full := strings.format("{}/{}", root_dir, cur)
       if !is_symlink_path(full) {
         entries := fs.list(full) catch { break }
@@ -722,7 +723,9 @@ fn write_mirror_manifest(
   strings.push(&b, "{\"files\":{")
   wrote_f: usize = 0
   for rel in file_order {
-    h := file_hashes.*[rel] catch ""
+    hp := #get(file_hashes, rel) catch nil
+    h := ""
+    if hp != nil { h = hp.* }
     if wrote_f > 0 { strings.push(&b, ",") }
     wrote_f += 1
     strings.push_format(&b, "{}:{}", json.write_string(rel), json.write_string(h))

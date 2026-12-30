@@ -228,7 +228,7 @@ fn seed_if_empty(eng: *core.Engine, ws_id: i64) in region {
     workspace_id: ws_id,
     name: "task",
     schema_dcf: "/// Current workflow state\nstatus: todo | in_progress | done = todo\n/// Urgency level\npriority: low | medium | high = medium\n/// Optional target date (YYYY-MM-DD)\ndue?: string format date",
-  }) catch .{}
+  }) catch {}
 
   home := seed_page( eng, .{
     workspace_id: ws_id,
@@ -277,7 +277,7 @@ fn seed_if_empty(eng: *core.Engine, ws_id: i64) in region {
       projects_tile.id,
       tasks.id,
     )
-    _ = core.update_node(eng, .{ workspace_id: ws_id, id: home.id, body_md: orm.some<str>(rows), actor: "cli" }) catch .{}
+    _ = core.update_node(eng, .{ workspace_id: ws_id, id: home.id, body_md: orm.some<str>(rows), actor: "cli" }) catch {}
   }
 }
 

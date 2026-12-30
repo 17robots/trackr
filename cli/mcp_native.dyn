@@ -26,13 +26,13 @@ const McpServerName: str = "trackr-mcp"
 const McpServerInstructions: str = "Trackr is a local-first workspace combining Markdown notes ([[wikilinks]], backlinks, #tags) with structured Collections (17 views) and typed DCF Models. Use trackr_get_blueprint first to learn workspace models and page structure. Use trackr_search for full-text lookup, trackr_get_node (by id or title) to inspect a page, trackr_update_node with append_md/prepend_md to edit safely without overwriting, and trackr_daily_note or trackr_quick_capture for fast notes. Keep :::trackr-row ...::: and :::trackr-embed ...::: layout lines intact when rewriting page bodies. This server supports --profile core (18 high-leverage tools, default) and --profile full (30 tools including trash, models, blocks, automations, connections, and events)."
 
 struct McpNativeConfig {
-  profile: str,       // "core" or "full"
-  db_path: str,       // non-empty => direct local SQLite mode
-  base_url: str,      // non-empty => HTTP API mode
+  profile: str = "core", // "core" or "full"
+  db_path: str,          // non-empty => direct local SQLite mode
+  base_url: str,         // non-empty => HTTP API mode
   token: str,
   vault: str,
   workspace: str,
-  actor: str,
+  actor: str = "mcp",
 }
 
 fn mcp_json_str(obj: *const json.Value, key: str) str {
@@ -200,7 +200,7 @@ fn mcp_extract_wikilinks(md: str) []str in region {
             }
           }
           if is_new {
-            seen[strings.ascii_lower(target)] = true
+            #set(&seen, strings.ascii_lower(target), true)
             #push(&out, target)
           }
         }
@@ -220,8 +220,8 @@ fn mcp_is_tag_char(b: u8) bool {
 fn mcp_bump_tag(counts: *map[str]i64, raw_tag: str) in region {
   if raw_tag.len == 0 { return }
   tag := strings.ascii_lower(raw_tag)
-  prev := counts.*[tag] catch 0
-  counts.*[tag] = prev + 1
+  p := #get(counts, tag) catch nil
+  if p != nil { p.* += 1 } else { #set(counts, tag, 1) }
 }
 
 fn mcp_collect_inline_tags(md: str, counts: *map[str]i64) in region {
@@ -814,7 +814,9 @@ fn mcp_call_local(cfg: *const McpNativeConfig, name: str, args: *const json.Valu
     for i in 0..order.len {
       if i > 0 { strings.push_byte(&sb, ',') }
       k := order[i]
-      c := counts[k] catch 0
+      cp := #get(&counts, k) catch nil
+      c: i64 = 0
+      if cp != nil { c = cp.* }
       strings.push_format(&sb, `{{"tag":{},"count":{}}}`, json.write_string(k), c)
     }
     strings.push(&sb, `]}`)
@@ -1509,7 +1511,7 @@ fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value
     if !lr.ok { return mcp_tool_result(lr.body, true) }
     want: map[i64]bool
     defer #clear(&want)
-    for id in ids { want[id] = true }
+    for id in ids { #set(&want, id, true) }
     bodies_by_id: map[i64]str
     defer #clear(&bodies_by_id)
     if inc_body {
@@ -1528,7 +1530,7 @@ fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value
           cur := bobj.first
           for cur != nil {
             bid := parse.value<i64>(cur.key) catch 0
-            if bid > 0 && cur.kind == .String { bodies_by_id[bid] = cur.text }
+            if bid > 0 && cur.kind == .String { #set(&bodies_by_id, bid, cur.text) }
             cur = cur.next
           }
         }
@@ -1543,10 +1545,12 @@ fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value
       cur := arr.first
       for cur != nil {
         cid := mcp_json_i64(cur, "id", 0)
-        if want[cid] catch false {
+        if cid in want {
           if cnt > 0 { strings.push_byte(&out_sb, ',') }
           if inc_body {
-            btxt := bodies_by_id[cid] catch ""
+            bp := #get(&bodies_by_id, cid) catch nil
+            btxt := ""
+            if bp != nil { btxt = bp.* }
             strings.push_format(
               &out_sb,
               `{{"id":{},"title":{},"view_mode":{},"models":{},"props":{},"body_md":{}}}`,
@@ -1810,7 +1814,7 @@ fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value
       for ncur != nil {
         nid := mcp_json_i64(ncur, "id", 0)
         pid := mcp_json_i64(ncur, "parent_id", 0)
-        if nid > 0 { parent_of[nid] = pid }
+        if nid > 0 { #set(&parent_of, nid, pid) }
         ncur = ncur.next
       }
     }
@@ -1826,14 +1830,18 @@ fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value
         if trashed != "true" && trashed != "1" {
           is_tpl := mcp_json_str(pv, "_page_template") == "true"
           if !is_tpl && tpl_root > 0 && nid != tpl_root {
-            walk := parent_of[nid] catch 0
+            wp := #get(&parent_of, nid) catch nil
+            walk: i64 = 0
+            if wp != nil { walk = wp.* }
             for _ in 0..32 {
               if walk <= 0 { break }
               if walk == tpl_root {
                 is_tpl = true
                 break
               }
-              walk = parent_of[walk] catch 0
+              np := #get(&parent_of, walk) catch nil
+              if np == nil { break }
+              walk = np.*
             }
           }
           if is_tpl {
@@ -2268,10 +2276,11 @@ pub fn mcp_native_process_request(cfg: *const McpNativeConfig, raw_line: str) st
   return ""
 }
 
+const MaxMcpLineBytes: usize = 8 * 1024 * 1024
+const MaxPendingCap: usize = MaxMcpLineBytes + 4096
+
 fn mcp_native_serve_stdio(cfg: *const McpNativeConfig) i32 in region {
-  const MaxMcpLineBytes: usize = 8 * 1024 * 1024
-  const MaxPendingCap: usize = MaxMcpLineBytes + 4096
-  pending_buf := #alloc([]u8, 4096)
+  pending_buf := #alloc_many(u8, 4096)
   pending_len: usize = 0
   read_buf: [4096]u8
   eof := false
@@ -2349,7 +2358,7 @@ fn mcp_native_serve_stdio(cfg: *const McpNativeConfig) i32 in region {
         next_cap *= 2
       }
       if next_cap > MaxPendingCap { next_cap = MaxPendingCap }
-      next_buf := #alloc([]u8, next_cap)
+      next_buf := #alloc_many(u8, next_cap)
       for k in 0..pending_len {
         next_buf[k] = pending_buf[k]
       }

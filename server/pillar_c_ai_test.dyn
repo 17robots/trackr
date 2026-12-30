@@ -41,7 +41,7 @@ fn test_server_pillar_c_connection_health_and_error_snippets() {
       name: "empty-openai",
       provider: "openai",
       auth_kind: "bearer",
-    }) catch .{}
+    }) catch {}
     unauth := core.probe_connection_health(eng, &gate, ws.id, "empty-openai", time.realtime_now().seconds)
     testing.expect(!unauth.ok && unauth.status == 401, "disconnected openai connection returns 401")
 
@@ -52,7 +52,7 @@ fn test_server_pillar_c_connection_health_and_error_snippets() {
       auth_kind: "bearer",
       token_url: "https://127.0.0.1:9999/v1",
       access_token: "sk-test",
-    }) catch .{}
+    }) catch {}
     blocked := core.probe_connection_health(eng, &gate, ws.id, "ssrf-openai", time.realtime_now().seconds)
     testing.expect(!blocked.ok && blocked.status == 403, strings.format("non-local provider targeting loopback blocked: status={} msg={}", blocked.status, blocked.message))
 

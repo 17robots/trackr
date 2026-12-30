@@ -84,8 +84,11 @@ fn config_raw(config_dcf: str, key: str) str {
 fn remap_spec_refs(config_dcf: str, ids: *const map[i64]i64) str in region {
   out := config_dcf
   sid := config_int(config_dcf, "section_id")
-  if sid > 0 && (sid in ids) {
-    out = config_with(out, "section_id", strings.format("{}", (ids[sid] catch sid)))
+  if sid > 0 {
+    sp := #get(ids, sid) catch nil
+    if sp != nil {
+      out = config_with(out, "section_id", strings.format("{}", sp.*))
+    }
   }
   sources := config_raw(config_dcf, "source_collections")
   if sources.len > 0 {
@@ -98,9 +101,9 @@ fn remap_spec_refs(config_dcf: str, ids: *const map[i64]i64) str in region {
       if s.len == 0 { continue }
       if all_digits(s) {
         old := parse.value<i64>(s) catch 0
-        new_id := ids[old] catch 0
-        if new_id != 0 {
-          #push(&parts, strings.format("{}", new_id))
+        np := #get(ids, old) catch nil
+        if np != nil && np.* != 0 {
+          #push(&parts, strings.format("{}", np.*))
           changed = true
           continue
         }
@@ -219,7 +222,7 @@ pub fn fold_block_templates(eng: *Engine) !io.IoErr in region {
             )
             source := json_int(spec, "source_id")
             if source > 0 {
-              in scratch { ids[source] = block_id }
+              in scratch { #set(&ids, source, block_id) }
             }
             in scratch { #push(&made, .{ id: block_id, source_id: source }) }
           }

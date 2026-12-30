@@ -1625,6 +1625,7 @@
   flex-direction: column;
   padding: 0;
   overflow: hidden;
+  scrollbar-gutter: auto;
 }
 
 .canvas:not(.canvas-split-host):has(
@@ -1659,6 +1660,7 @@
   flex-direction: column;
   padding: 0;
   overflow: hidden;
+  scrollbar-gutter: auto;
 }
 
 .sidebar-heading-btn {

@@ -79,7 +79,7 @@ fn test_pillar_c_ai_history_coalescing_utf8_buffers_custom_url_and_keywords() {
       provider: "gemini",
       auth_kind: "api_key",
       access_token: "AIza-123",
-    }) catch .{}
+    }) catch {}
     c_gem := get_connection(eng, ws.id, "gem-test") catch .{}
     cfg_gem := resolve_ai_provider_config(eng, ws.id, &c_gem)
     hist_gem: [3]AiMessage = [
@@ -108,7 +108,7 @@ fn test_pillar_c_ai_history_coalescing_utf8_buffers_custom_url_and_keywords() {
       auth_kind: "bearer",
       token_url: "https://openrouter.ai/api/v1",
       access_token: "sk-or-123",
-    }) catch .{}
+    }) catch {}
     c_or := get_connection(eng, ws.id, "openrouter") catch .{}
     cfg_or := resolve_ai_provider_config(eng, ws.id, &c_or)
     spec_or := ai_build_request_spec(&cfg_or, "sk-or-123", &.{ prompt: "Hi", max_tokens: 256, temperature_pct: -1 })
@@ -262,7 +262,7 @@ fn test_pillar_c_automations_body_scope_aliases_dates_refresh_and_guards() {
     }) catch .{}
     r_stub := Runner{ eng: eng, gate: &lock, req: .{ workspace_id: ws.id } }
     testing.expect(existing_imported(&r_stub, hub.id, "ext-42") == imp_node.id, "live imported node found")
-    _ = trash_items(eng, ws.id, [imp_node.id], [], "web") catch .{}
+    _ = trash_items(eng, ws.id, [imp_node.id], [], "web") catch {}
     testing.expect(existing_imported(&r_stub, hub.id, "ext-42") == 0, "trashed imported node excluded")
 
     // 8. dispatch_matches cooldown/loop guard stops two toggling automations
@@ -300,9 +300,9 @@ fn test_pillar_c_integrations_packs_connections_and_studios() {
     testing.expect(find_pack_manifest_for_kind(eng, ws.id, "linear_issues", false).len == 0, "disabled linear pack skipped")
     testing.expect(find_pack_manifest_for_kind(eng, ws.id, "notion_database_query", false).len == 0, "disabled notion pack skipped")
 
-    _ = toggle_official_integration(eng, ws.id, "todoist", true) catch .{}
-    _ = toggle_official_integration(eng, ws.id, "linear", true) catch .{}
-    _ = toggle_official_integration(eng, ws.id, "notion", true) catch .{}
+    _ = toggle_official_integration(eng, ws.id, "todoist", true) catch {}
+    _ = toggle_official_integration(eng, ws.id, "linear", true) catch {}
+    _ = toggle_official_integration(eng, ws.id, "notion", true) catch {}
 
     // 2. Todoist omits empty project_id in query & JSON body, keeps when set
     td_blank := compile_connection_input_poll_for_ws(eng, ws.id, "todoist_tasks", json.parse("{\"projectId\":\"\"}") catch &json.Nil)
@@ -387,7 +387,7 @@ fn test_pillar_c_integrations_packs_connections_and_studios() {
       provider: "ollama",
       auth_kind: "none",
       token_url: "http://127.0.0.1:11434/v1",
-    }) catch .{}
+    }) catch {}
     now := time.realtime_now().seconds
     res_json := discover_connection_resources(eng, &lock, ws.id, "local-ollama", now, false)
     res_doc := json.parse_borrowed(res_json) catch &json.Nil

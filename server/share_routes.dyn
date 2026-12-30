@@ -2,6 +2,7 @@
 // page share links (/s/:token and /v/<vault>/s/:token).
 
 use "core/io"
+use "core/mem"
 use "core/parse"
 use json "core/encoding/json"
 use "core/strings"
@@ -46,7 +47,7 @@ fn share_block_is_local_collection(blk: *const core.ContainerBlock) bool in regi
 fn collect_share_subtree_set(eng: *const core.Engine, ws_id: i64, root_id: i64) map[i64]bool in region {
   seen: map[i64]bool
   #reserve(&seen, 32)
-  seen[root_id] = true
+  #set(&seen, root_id, true)
   rows := orm.query_sql<ShareNodeIdRow>(
     &eng.db,
     "WITH RECURSIVE sub(id) AS (SELECT {} AS id UNION SELECT n.id FROM nodes n INNER JOIN sub s ON n.parent_id = s.id WHERE n.workspace_id = {}) SELECT id FROM sub LIMIT 4096",
@@ -54,7 +55,7 @@ fn collect_share_subtree_set(eng: *const core.Engine, ws_id: i64, root_id: i64) 
     ws_id,
   ) catch []
   for r in rows {
-    if r.id > 0 { seen[r.id] = true }
+    if r.id > 0 { #set(&seen, r.id, true) }
   }
   return #take(&seen)
 }
@@ -81,7 +82,7 @@ fn handle_events_head(res: *http.Response, req: *const http.Request, app: *Serve
       try send_json(res, 500, encode_error("failed to read event head"))
       return
     }
-    w := json.writer(#alloc([]u8, 64))
+    w := json.writer(#alloc_many(u8, 64))
     json.object_begin(&w)
     json.field(&w, "seq", seq)
     json.object_end(&w)
@@ -174,15 +175,15 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
         nid := ev.node_id.value
         if !(nid in node_state) { #push(&seen_node_ids, nid) }
         if ev.event_type == "node.deleted" {
-          node_state[nid] = -1
+          #set(&node_state, nid, -1)
         } else {
-          node_state[nid] = 1
+          #set(&node_state, nid, 1)
         }
       } else if is_delta_block_upsert_event(ev.event_type) {
         bid := event_payload_block_id(ev.payload_json)
         if bid > 0 {
           if !(bid in block_state) { #push(&seen_block_ids, bid) }
-          block_state[bid] = 1
+          #set(&block_state, bid, 1)
         } else if ev.node_id.valid && ev.node_id.value > 0 {
           cid := ev.node_id.value
           if !has_i64(changed_block_containers[..], cid) { #push(&changed_block_containers, cid) }
@@ -194,7 +195,7 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
         bid := event_payload_block_id(ev.payload_json)
         if bid > 0 {
           if !(bid in block_state) { #push(&seen_block_ids, bid) }
-          block_state[bid] = -1
+          #set(&block_state, bid, -1)
         } else {
           res.full_needed = true
           break
@@ -211,7 +212,8 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
   changed_ids: [..]i64
   deleted_ids: [..]i64
   for nid in seen_node_ids[..] {
-    if (node_state[nid] catch 0) < 0 {
+    nsp := #get(&node_state, nid) catch nil
+    if nsp != nil && nsp.* < 0 {
       #push(&deleted_ids, nid)
     } else {
       #push(&changed_ids, nid)
@@ -220,7 +222,8 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
   changed_block_ids: [..]i64
   deleted_block_ids: [..]i64
   for bid in seen_block_ids[..] {
-    if (block_state[bid] catch 0) < 0 {
+    bsp := #get(&block_state, bid) catch nil
+    if bsp != nil && bsp.* < 0 {
       #push(&deleted_block_ids, bid)
     } else {
       #push(&changed_block_ids, bid)
@@ -240,7 +243,7 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
     defer #clear(&found_set)
     #reserve(&found_set, fetched.len)
     for n in fetched {
-      found_set[n.id] = true
+      #set(&found_set, n.id, true)
       #push(&changed_nodes, n)
     }
     for nid in live_ids[..] {
@@ -274,8 +277,8 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
               id: blk.id,
               workspace_id: blk.workspace_id,
               container_id: blk.container_id,
-              kind: #clone(blk.kind),
-              config_dcf: #clone(blk.config_dcf),
+              kind: mem.clone(blk.kind),
+              config_dcf: mem.clone(blk.config_dcf),
             })
           }
         }
@@ -292,7 +295,7 @@ fn compute_events_delta(eng: *const core.Engine, ws_id: i64, since_seq: i64) Del
 
 fn encode_events_delta_result(d: *const DeltaSyncResult, since_seq: i64) str in region {
   if d.latest <= since_seq {
-    w := json.writer(#alloc([]u8, 128 + jsize(d.meta_sig)))
+    w := json.writer(#alloc_many(u8, 128 + jsize(d.meta_sig)))
     json.object_begin(&w)
     json.field(&w, "seq", d.latest)
     json.field(&w, "mode", "noop")
@@ -301,7 +304,7 @@ fn encode_events_delta_result(d: *const DeltaSyncResult, since_seq: i64) str in 
     return finish_or_fail(&w)
   }
   if d.full_needed {
-    w := json.writer(#alloc([]u8, 96))
+    w := json.writer(#alloc_many(u8, 96))
     json.object_begin(&w)
     json.field(&w, "seq", d.latest)
     json.field(&w, "mode", "full")
@@ -322,7 +325,7 @@ fn encode_events_delta_result(d: *const DeltaSyncResult, since_seq: i64) str in 
   for b in d.updated_blocks {
     size += core.block_json_size(b)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "seq", d.latest)
   json.field(&w, "mode", "delta")
@@ -364,7 +367,7 @@ fn handle_events_delta(res: *http.Response, req: *const http.Request, app: *Serv
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    sbuf := #alloc([]u8, 64)
+    sbuf := #alloc_many(u8, 64)
     sstr := http.query_or(req, "since", sbuf, "0") catch "0"
     since_seq := parse.value<i64>(sstr) catch 0
     if since_seq < 0 { since_seq = 0 }
@@ -501,9 +504,9 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    dfbuf := #alloc([]u8, 128)
+    dfbuf := #alloc_many(u8, 128)
     date_field := http.query_or(req, "date_field", dfbuf, "Date") catch "Date"
-    nbuf := #alloc([]u8, 128)
+    nbuf := #alloc_many(u8, 128)
     cal_name := http.query_or(req, "name", nbuf, "Trackr Calendar") catch "Trackr Calendar"
 
     nodes: []core.Node
@@ -552,7 +555,7 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
           brows := core.list_node_bodies_by_ids(rlease.engine, ws_id, ev_ids[..]) catch []
           #reserve(&body_map, brows.len)
           for br in brows {
-            if br.body_md.len > 0 { body_map[br.id] = br.body_md }
+            if br.body_md.len > 0 { #set(&body_map, br.id, br.body_md) }
           }
         }
       }
@@ -619,7 +622,9 @@ fn handle_calendar_ics(res: *http.Response, req: *const http.Request, app: *Serv
         push_ics_escaped(&out, loc_val)
         strings.push(&out, "\r\n")
       }
-      ev_body := body_map[node.id] catch ""
+      bp := #get(&body_map, node.id) catch nil
+      ev_body := ""
+      if bp != nil { ev_body = bp.* }
       if ev_body.len > 0 {
         cap := ev_body.len
         if cap > 600 {

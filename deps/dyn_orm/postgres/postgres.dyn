@@ -20,6 +20,7 @@ use "core/crypto/sha256"
 use base64 "core/encoding/base64"
 use hex "core/encoding/hex"
 use "core/io"
+use "core/mem"
 use "core/parse"
 use "core/slice"
 use "core/strings"
@@ -460,7 +461,7 @@ fn read_pg_message(conn: *Conn) PgMessage!io.IoErr in region {
     fail .InvalidInput
   }
   body_len := #cast(usize, mlen - 4)
-  body := #alloc([]u8, body_len)
+  body := #alloc_many(u8, body_len)
   if body_len > 0 {
     try transport_read_exact(conn, body)
   }
@@ -485,7 +486,7 @@ fn parse_pg_error(payload: []const u8) str in region {
   if code.len > 0 && msg.len > 0 {
     return strings.format("PG {}: {}", code, msg)
   }
-  if msg.len > 0 { return #clone(msg) }
+  if msg.len > 0 { return mem.clone(msg) }
   return "postgres error"
 }
 
@@ -518,7 +519,7 @@ fn md5_hex(data: []const u8) str in region {
   pad_zeros: usize = 0
   if rem <= 56 { pad_zeros = 56 - rem } else { pad_zeros = 120 - rem }
   total_len := data.len + 1 + pad_zeros + 8
-  padded := #alloc([]u8, total_len)
+  padded := #alloc_many(u8, total_len)
   _ = slice.copy(padded[..data.len], data)
   padded[data.len] = 0x80
   bits := #cast(u64, data.len) * 8
@@ -594,7 +595,7 @@ fn pbkdf2_hmac_sha256_32(password: []const u8, salt: []const u8, iterations: u32
   defer crypto_core.zeroize_value(&key)
   if key.inner.failed { fail .InvalidInput }
 
-  salt_blk := #alloc([]u8, salt.len + 4)
+  salt_blk := #alloc_many(u8, salt.len + 4)
   _ = slice.copy(salt_blk[..salt.len], salt)
   salt_blk[salt.len] = 0
   salt_blk[salt.len + 1] = 0
@@ -926,21 +927,21 @@ fn decode_pg_cell(oid: u32, raw: []const u8) orm.Value in region {
     return .Bool(false)
   }
   if oid == OidInt2 || oid == OidInt4 || oid == OidInt8 {
-    v := parse.value<i64>(text) catch { return .Text(#clone(text)) }
+    v := parse.value<i64>(text) catch { return .Text(mem.clone(text)) }
     return .Int(v)
   }
   if oid == OidFloat4 || oid == OidFloat8 || oid == OidNumeric {
-    v := parse.value<f64>(text) catch { return .Text(#clone(text)) }
+    v := parse.value<f64>(text) catch { return .Text(mem.clone(text)) }
     return .Float(v)
   }
   if oid == OidBytea {
     if raw.len >= 2 && raw[0] == '\\' && raw[1] == 'x' {
-      decoded := hex.decode(raw[2..]) catch { return .Blob(#clone(raw)) }
+      decoded := hex.decode(raw[2..]) catch { return .Blob(mem.clone(raw)) }
       return .Blob(decoded)
     }
-    return .Blob(#clone(raw))
+    return .Blob(mem.clone(raw))
   }
-  return .Text(#clone(text))
+  return .Text(mem.clone(text))
 }
 
 fn encode_param_text(v: orm.Value) str in region {
@@ -1111,13 +1112,13 @@ fn read_query_results(conn: *Conn) orm.ResultSet!io.IoErr in region {
       // RowDescription
       if msg.payload.len < 2 { fail .InvalidInput }
       ncols := #cast(usize, read_be_u16(msg.payload, 0))
-      cols = #alloc([]str, ncols)
-      col_oids = #alloc([]u32, ncols)
+      cols = #alloc_many(str, ncols)
+      col_oids = #alloc_many(u32, ncols)
       off: usize = 2
       for ci in 0..ncols {
         name_start := off
         for off < msg.payload.len && msg.payload[off] != 0 { off += 1 }
-        cols[ci] = #clone(strings.from_bytes(msg.payload[name_start..off]))
+        cols[ci] = mem.clone(strings.from_bytes(msg.payload[name_start..off]))
         if off < msg.payload.len { off += 1 } // skip NUL
         if off + 18 > msg.payload.len { fail .InvalidInput }
         // table_oid(4) + col_attr(2) + type_oid(4) + type_size(2) + type_mod(4) + fmt(2) = 18
@@ -1128,7 +1129,7 @@ fn read_query_results(conn: *Conn) orm.ResultSet!io.IoErr in region {
       // DataRow
       if msg.payload.len < 2 { fail .InvalidInput }
       ncols := #cast(usize, read_be_u16(msg.payload, 0))
-      cells := #alloc([]orm.Value, ncols)
+      cells := #alloc_many(orm.Value, ncols)
       off: usize = 2
       for ci in 0..ncols {
         if off + 4 > msg.payload.len { fail .InvalidInput }

@@ -15,6 +15,7 @@
 // ServerApp, and automation routes are passed on to home, which runs them.
 
 use "core/io"
+use "core/mem"
 use "core/parse"
 use "core/slice"
 use "core/sync/atomic"
@@ -436,7 +437,7 @@ fn handle_sync_snapshot(res: *http.Response, req: *const http.Request, app: *Ser
     if offset > file_len { offset = file_len }
     want := file_len - offset
     if want > SnapshotChunk { want = SnapshotChunk }
-    buf := #alloc([]u8, want)
+    buf := #alloc_many(u8, want)
     got: usize = 0
     if want > 0 {
       f := fs.open(spath) catch {
@@ -743,7 +744,7 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
             retry_single = true
           } else {
             in dst {
-              if push_problem.len == 0 { push_problem = #clone(err_str) }
+              if push_problem.len == 0 { push_problem = mem.clone(err_str) }
             }
             sq.checkout(&app.db_gate)
             quarantined := core.quarantine_first_pending_row(app.engine, reply.status, err_str) catch false
@@ -757,7 +758,7 @@ fn sync_once(app: *ServerApp) SyncRound in region dst {
         } else if reply.status != 200 {
           err_str := reply_error("sending changes", &reply)
           in dst {
-            if push_problem.len == 0 { push_problem = #clone(err_str) }
+            if push_problem.len == 0 { push_problem = mem.clone(err_str) }
           }
           stop_push = true
         } else {
@@ -1044,7 +1045,7 @@ pub fn join_home(url: str, token: str, name: str, db_path: str) JoinOutcome in r
   fs.close(&out_file)
   if err_len > 0 {
     fs.remove(db_path) catch {}
-    return join_failed(#clone(#cast(str, err_buf[..err_len])))
+    return join_failed(mem.clone(#cast(str, err_buf[..err_len])))
   }
   eng := core.open_sqlite(db_path) catch err {
     return join_failed(strings.format("opening {}: {}", db_path, err))

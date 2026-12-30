@@ -547,8 +547,12 @@ export function createCollectionBaseRenderer(deps: CollectionBaseDeps) {
         onToggleItemWidth={() => {
           const fresh = liveBlock();
           const nextCfg = parseFlatDcf(fresh.config_dcf);
-          nextCfg.item_width = nextCfg.item_width === "full" ? "standard" : "full";
+          const nextWidth = nextCfg.item_width === "full" ? "standard" : "full";
+          nextCfg.item_width = nextWidth;
           props.onCommitBlock({ ...fresh, config_dcf: encodeFlatDcf(nextCfg) });
+          if (isFullPageDb() && props.page) {
+            props.onQuickPropChange?.(props.page, "full_width", nextWidth === "full" ? true : "");
+          }
         }}
         onOpenNodeNewTab={props.onOpenNodeNewTab}
         onOpenWikilink={props.onOpenWikilink}

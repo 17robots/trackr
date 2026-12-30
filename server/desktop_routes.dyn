@@ -9,6 +9,7 @@
 // exposed or called from a foreign origin).
 
 use "core/io"
+use "core/mem"
 use "core/sync/atomic"
 use json "core/encoding/json"
 use "core/strings"
@@ -146,7 +147,7 @@ fn lookup_remote_token(origin: str) str in region {
     }
   }
   if n == 0 { return "" }
-  return #clone(#cast(str, buf[..n]))
+  return mem.clone(#cast(str, buf[..n]))
 }
 
 fn remote_origin_registered(origin: str) bool {
@@ -207,8 +208,8 @@ fn handle_remote_blob(res: *http.Response, req: *const http.Request) !io.IoErr i
     try send_json(res, 405, "{\"error\":\"method not allowed\"}")
     return
   }
-  obuf := #alloc([]u8, 512)
-  pbuf := #alloc([]u8, 1024)
+  obuf := #alloc_many(u8, 512)
+  pbuf := #alloc_many(u8, 1024)
   origin := core.trim_trailing_slashes(strings.trim(http.query_or(req, "origin", obuf, "") catch ""))
   rpath := strings.trim(http.query_or(req, "path", pbuf, "") catch "")
   if !valid_http_origin(origin) || !remote_origin_registered(origin) || !safe_remote_blob_path(rpath) {
@@ -290,7 +291,7 @@ fn save_linked_vaults() in region {
     slot := vault_slot(idxs[i])
     if !slot.removed && slot.external { size += 16 + slot.full_path.len * 6 }
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.array_begin(&w)
   for i in 0..n {
     slot := vault_slot(idxs[i])
@@ -453,7 +454,7 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoE
       try send_json(res, 404, "{\"error\":\"no .trackr vaults found in that folder\"}")
       return
     }
-    w := json.writer(#alloc([]u8, 512 + opened_n * 512))
+    w := json.writer(#alloc_many(u8, 512 + opened_n * 512))
     json.object_begin(&w)
     json.key(&w, "vault")
     write_vault_summary_json(&w, vault_slot(opened[0]))
@@ -481,7 +482,7 @@ fn handle_open_vault_path(res: *http.Response, req: *const http.Request) !io.IoE
     return
   }
   slot := vault_slot(slot_idx)
-  w := json.writer(#alloc([]u8, 512 + slot.full_path.len * 6))
+  w := json.writer(#alloc_many(u8, 512 + slot.full_path.len * 6))
   json.object_begin(&w)
   json.key(&w, "vault")
   write_vault_summary_json(&w, slot)
@@ -550,7 +551,7 @@ const picker_env_names: [25]str = [
 ]
 
 fn picker_environment() []str in region {
-  out := #alloc([]str, picker_env_names.len)
+  out := #alloc_many(str, picker_env_names.len)
   n: usize = 0
   for name in picker_env_names {
     value := process.environment(name) catch { continue }
@@ -642,7 +643,7 @@ fn handle_desktop_pick(res: *http.Response, req: *const http.Request) !io.IoErr 
     try send_json(res, 200, "{\"cancelled\":true}")
     return
   }
-  w := json.writer(#alloc([]u8, 128 + pick.path.len * 6))
+  w := json.writer(#alloc_many(u8, 128 + pick.path.len * 6))
   json.object_begin(&w)
   json.field(&w, "path", pick.path)
   json.object_end(&w)
@@ -687,7 +688,7 @@ fn encode_desktop_state_snap(snap: *const DesktopStateSnapshot) str in region {
     s := &snap.servers[i]
     size += 64 + (s.label_len + s.url_len + s.token_len) * 6
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "servers")
   json.array_begin(&w)
@@ -712,7 +713,7 @@ fn load_desktop_state() in region {
   doc := json.parse_borrowed(raw) catch { return }
   if !json.is_object(doc) { return }
 
-  next_servers := #alloc([]SavedDesktopServer, MaxRemoteOrigins)
+  next_servers := #alloc_many(SavedDesktopServer, MaxRemoteOrigins)
   next_count: usize = 0
   arr := json.object_get(doc, "servers")
   if json.is_array(arr) {
@@ -810,7 +811,7 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr
   // then encode JSON and write to disk outside the lock.
   servers_v := json.object_get(doc, "servers")
   has_servers := json.is_array(servers_v)
-  next_servers := #alloc([]SavedDesktopServer, MaxRemoteOrigins)
+  next_servers := #alloc_many(SavedDesktopServer, MaxRemoteOrigins)
   next_count: usize = 0
   if has_servers {
     next_item := servers_v.first
@@ -962,7 +963,7 @@ fn load_sharing_config() DesktopSharingConfig in region {
 }
 
 fn save_sharing_config(cfg: DesktopSharingConfig) !io.IoErr in region {
-  w := json.writer(#alloc([]u8, 1024))
+  w := json.writer(#alloc_many(u8, 1024))
   json.object_begin(&w)
   json.field(&w, "enabled", cfg.enabled)
   json.field(&w, "host", cfg.host)
@@ -1043,7 +1044,7 @@ fn encode_sharing_status(cfg: DesktopSharingConfig, new_token: str) str in regio
   needs_restart := cfg.enabled != is_exposed()
   local_vaults := count_local_host_vaults()
 
-  w := json.writer(#alloc([]u8, 4096))
+  w := json.writer(#alloc_many(u8, 4096))
   json.object_begin(&w)
   json.field(&w, "enabled", cfg.enabled)
   json.field(&w, "exposed", is_exposed())

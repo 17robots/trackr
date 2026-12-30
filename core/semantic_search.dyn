@@ -54,12 +54,12 @@ pub fn ensure_semantic_search_tables(db: *const orm.Db) !io.IoErr in region {
   if db.dialect == .Sqlite {
     try add_column_if_missing(db, "node_embeddings", "vec_blob", "BLOB")
   } else if db.dialect == .Postgres {
-    _ = orm.exec_sql(db, "ALTER TABLE node_embeddings ADD COLUMN IF NOT EXISTS vec_blob BYTEA") catch 0
+    _ = orm.exec_sql(db, "ALTER TABLE node_embeddings ADD COLUMN IF NOT EXISTS vec_blob BYTEA") catch {}
   }
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_node_embeddings_ws ON node_embeddings(workspace_id, node_id)",
-  ) catch 0
+  ) catch {}
 }
 
 fn sqrt_f64(x: f64) f64 {
@@ -404,13 +404,13 @@ fn list_unembedded_live_nodes(
     if (p.key == "_trashed" && p.val_text.len > 0 && p.val_text != "false") ||
       (p.key == "_page_template" && p.val_text == "true") ||
       (p.key == "_template_collection" && p.val_text.len > 0) {
-      excluded[p.node_id] = true
+      #set(&excluded, p.node_id, true)
     }
   }
   out: [..]Node
   #reserve(&out, cands.len)
   for n in cands {
-    if excluded[n.id] catch false { continue }
+    if n.id in excluded { continue }
     #push(&out, n)
     if #cast(i64, out.len) >= lim { break }
   }
@@ -532,7 +532,7 @@ pub fn reindex_workspace_embeddings_chunk(
   existing_idx: map[i64]usize
   defer #clear(&existing_idx)
   for i in 0..existing.len {
-    existing_idx[existing[i].node_id] = i
+    #set(&existing_idx, existing[i].node_id, i)
   }
   updated: i64 = 0
   tx := try orm.begin(&eng.db)
@@ -540,9 +540,9 @@ pub fn reindex_workspace_embeddings_chunk(
   for n in nodes {
     th := node_text_hash(n.title, n.body_md)
     same := false
-    ei := existing_idx[n.id] catch existing.len
-    if ei < existing.len {
-      e := existing[ei]
+    ei := #get(&existing_idx, n.id) catch nil
+    if ei != nil {
+      e := existing[ei.*]
       has_blob := e.vec_blob.valid && e.vec_blob.value.len == SemanticBlobBytes
       if e.text_hash == th && has_blob {
         same = true
@@ -614,7 +614,7 @@ pub fn hybrid_search_nodes(
   // 2. Flush any dirty/missing embeddings in one fast batch when writable so
   //    recently patched nodes are 100% fresh immediately on search.
   if !eng.is_readonly {
-    _ = flush_workspace_missing_embeddings(eng, workspace_id, 256) catch 0
+    _ = flush_workspace_missing_embeddings(eng, workspace_id, 256) catch {}
   }
 
   // 3. Embed query and pre-scale once for zero-allocation binary/hex dot-products.
@@ -627,8 +627,8 @@ pub fn hybrid_search_nodes(
   fts_rank_map: map[i64]i64
   fts_node_idx: map[i64]usize
   for fi in 0..fts_nodes.len {
-    fts_rank_map[fts_nodes[fi].id] = #cast(i64, fi + 1)
-    fts_node_idx[fts_nodes[fi].id] = fi
+    #set(&fts_rank_map, fts_nodes[fi].id, #cast(i64, fi + 1))
+    #set(&fts_node_idx, fts_nodes[fi].id, fi)
   }
 
   // Keep only compact top-K vector winners in memory (never loading 4,000 full bodies).
@@ -671,9 +671,11 @@ pub fn hybrid_search_nodes(
           }
         }
         scanned_cached += 1
-        fr := fts_rank_map[nid] catch 0
-        if fr > 0 {
-          fts_sim_map[nid] = sim
+        fp := #get(&fts_rank_map, nid) catch nil
+        fr: i64 = 0
+        if fp != nil {
+          fr = fp.*
+          if fr > 0 { #set(&fts_sim_map, nid, sim) }
         }
         if sim >= 0.14 {
           insert_top_k_semantic(&top_vec, .{
@@ -699,9 +701,11 @@ pub fn hybrid_search_nodes(
       } else if e.vec_hex.len >= SemanticDims * 4 {
         sim = cosine_similarity_hex(qvec_scaled, e.vec_hex)
       }
-      fr := fts_rank_map[e.node_id] catch 0
-      if fr > 0 {
-        fts_sim_map[e.node_id] = sim
+      fp := #get(&fts_rank_map, e.node_id) catch nil
+      fr: i64 = 0
+      if fp != nil {
+        fr = fp.*
+        if fr > 0 { #set(&fts_sim_map, e.node_id, sim) }
       }
       if sim >= 0.14 {
         insert_top_k_semantic(&top_vec, .{
@@ -721,11 +725,13 @@ pub fn hybrid_search_nodes(
       fallback_nodes = list_unembedded_live_nodes(eng, workspace_id, 256) catch []
       for i in 0..fallback_nodes.len {
         n := fallback_nodes[i]
-        fallback_node_idx[n.id] = i
+        #set(&fallback_node_idx, n.id, i)
         sim := cosine_similarity(qvec, embed_text_local(n.title, n.body_md))
-        fr := fts_rank_map[n.id] catch 0
-        if fr > 0 {
-          fts_sim_map[n.id] = sim
+        fp := #get(&fts_rank_map, n.id) catch nil
+        fr: i64 = 0
+        if fp != nil {
+          fr = fp.*
+          if fr > 0 { #set(&fts_sim_map, n.id, sim) }
         }
         if sim >= 0.14 {
           insert_top_k_semantic(&top_vec, .{
@@ -739,11 +745,13 @@ pub fn hybrid_search_nodes(
     }
     // Score any FTS hit whose embedding row hasn't been written yet.
     for fn_node in fts_nodes {
-      _ = fts_sim_map[fn_node.id] catch {
+      if !(fn_node.id in fts_sim_map) {
         sim := cosine_similarity(qvec, embed_text_local(fn_node.title, fn_node.body_md))
-        fts_sim_map[fn_node.id] = sim
+        #set(&fts_sim_map, fn_node.id, sim)
         if sim >= 0.14 {
-          fr := fts_rank_map[fn_node.id] catch 0
+          fp := #get(&fts_rank_map, fn_node.id) catch nil
+          fr: i64 = 0
+          if fp != nil { fr = fp.* }
           insert_top_k_semantic(&top_vec, .{
             node_id: fn_node.id,
             score: sim,
@@ -751,7 +759,6 @@ pub fn hybrid_search_nodes(
             fts_rank: fr,
           }, top_k)
         }
-        continue
       }
     }
   } else {
@@ -763,11 +770,13 @@ pub fn hybrid_search_nodes(
     ) catch []
     for i in 0..fallback_nodes.len {
       n := fallback_nodes[i]
-      fallback_node_idx[n.id] = i
+      #set(&fallback_node_idx, n.id, i)
       sim := cosine_similarity(qvec, embed_text_local(n.title, n.body_md))
-      fr := fts_rank_map[n.id] catch 0
-      if fr > 0 {
-        fts_sim_map[n.id] = sim
+      fp := #get(&fts_rank_map, n.id) catch nil
+      fr: i64 = 0
+      if fp != nil {
+        fr = fp.*
+        if fr > 0 { #set(&fts_sim_map, n.id, sim) }
       }
       if sim >= 0.14 {
         insert_top_k_semantic(&top_vec, .{
@@ -779,11 +788,13 @@ pub fn hybrid_search_nodes(
       }
     }
     for fn_node in fts_nodes {
-      _ = fts_sim_map[fn_node.id] catch {
+      if !(fn_node.id in fts_sim_map) {
         sim := cosine_similarity(qvec, embed_text_local(fn_node.title, fn_node.body_md))
-        fts_sim_map[fn_node.id] = sim
+        #set(&fts_sim_map, fn_node.id, sim)
         if sim >= 0.14 {
-          fr := fts_rank_map[fn_node.id] catch 0
+          fp := #get(&fts_rank_map, fn_node.id) catch nil
+          fr: i64 = 0
+          if fp != nil { fr = fp.* }
           insert_top_k_semantic(&top_vec, .{
             node_id: fn_node.id,
             score: sim,
@@ -791,7 +802,6 @@ pub fn hybrid_search_nodes(
             fts_rank: fr,
           }, top_k)
         }
-        continue
       }
     }
   }
@@ -807,7 +817,7 @@ pub fn hybrid_search_nodes(
     if item.fts_rank > 0 {
       rrf += 1.35 / (60.0 + #cast(f64, item.fts_rank))
     }
-    in_fused[item.node_id] = true
+    #set(&in_fused, item.node_id, true)
     #push(&fused, .{
       node_id: item.node_id,
       score: rrf,
@@ -817,11 +827,12 @@ pub fn hybrid_search_nodes(
   }
   for fi in 0..fts_nodes.len {
     nid := fts_nodes[fi].id
-    already := in_fused[nid] catch false
-    if already { continue }
-    in_fused[nid] = true
+    if nid in in_fused { continue }
+    #set(&in_fused, nid, true)
     fr := #cast(i64, fi + 1)
-    sim := fts_sim_map[nid] catch 0.0
+    sp := #get(&fts_sim_map, nid) catch nil
+    sim: f64 = 0.0
+    if sp != nil { sim = sp.* }
     rrf := 1.35 / (60.0 + #cast(f64, fr))
     #push(&fused, .{
       node_id: nid,
@@ -850,14 +861,8 @@ pub fn hybrid_search_nodes(
   missing_ids: [..]i64
   for i in 0..take {
     nid := fused[i].node_id
-    if fts_nodes.len > 0 {
-      idx_f := fts_node_idx[nid] catch fts_nodes.len
-      if idx_f < fts_nodes.len { continue }
-    }
-    if fallback_nodes.len > 0 {
-      idx_fb := fallback_node_idx[nid] catch fallback_nodes.len
-      if idx_fb < fallback_nodes.len { continue }
-    }
+    if fts_nodes.len > 0 && (nid in fts_node_idx) { continue }
+    if fallback_nodes.len > 0 && (nid in fallback_node_idx) { continue }
     #push(&missing_ids, nid)
   }
 
@@ -866,7 +871,7 @@ pub fn hybrid_search_nodes(
   if missing_ids.len > 0 {
     hydrated = list_nodes_by_ids(eng, workspace_id, missing_ids[..]) catch []
     for i in 0..hydrated.len {
-      hydrated_idx[hydrated[i].id] = i
+      #set(&hydrated_idx, hydrated[i].id, i)
     }
   }
 
@@ -874,30 +879,30 @@ pub fn hybrid_search_nodes(
   #reserve(&out, take)
   for i in 0..take {
     item := fused[i]
-    idx_f := fts_node_idx[item.node_id] catch fts_nodes.len
-    if idx_f < fts_nodes.len {
+    idx_f := #get(&fts_node_idx, item.node_id) catch nil
+    if idx_f != nil {
       #push(&out, .{
-        node: fts_nodes[idx_f],
+        node: fts_nodes[idx_f.*],
         score: item.score,
         semantic_score: item.semantic_score,
         fts_rank: item.fts_rank,
       })
       continue
     }
-    idx_fb := fallback_node_idx[item.node_id] catch fallback_nodes.len
-    if idx_fb < fallback_nodes.len {
+    idx_fb := #get(&fallback_node_idx, item.node_id) catch nil
+    if idx_fb != nil {
       #push(&out, .{
-        node: fallback_nodes[idx_fb],
+        node: fallback_nodes[idx_fb.*],
         score: item.score,
         semantic_score: item.semantic_score,
         fts_rank: item.fts_rank,
       })
       continue
     }
-    idx_h := hydrated_idx[item.node_id] catch hydrated.len
-    if idx_h < hydrated.len {
+    idx_h := #get(&hydrated_idx, item.node_id) catch nil
+    if idx_h != nil {
       #push(&out, .{
-        node: hydrated[idx_h],
+        node: hydrated[idx_h.*],
         score: item.score,
         semantic_score: item.semantic_score,
         fts_rank: item.fts_rank,

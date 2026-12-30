@@ -1,6 +1,7 @@
 // Folder-to-workspace import for plain-file Markdown + DCF mirror sync.
 
 use "core/io"
+use "core/mem"
 use "core/parse"
 use "core/strings"
 use "std/fs"
@@ -79,7 +80,7 @@ fn would_create_parent_cycle(eng: *const Engine, workspace_id: i64, node_id: i64
     if cur_id == node_id { return true }
     next_id: i64 = 0
     has_parent := false
-    region scratch(block: 16 * 1024) {
+    region scratch {
       p := get_node(eng, workspace_id, cur_id) catch { break }
       if p.parent_id.valid {
         has_parent = true
@@ -94,9 +95,9 @@ fn would_create_parent_cycle(eng: *const Engine, workspace_id: i64, node_id: i64
 
 fn disk_file_matches_manifest(manifest_hashes: *const map[str]str, rel_path: str, raw_content: str) bool in region {
   if manifest_hashes == nil || rel_path.len == 0 { return false }
-  prev := manifest_hashes.*[rel_path] catch ""
-  if prev.len == 0 { return false }
-  return prev == sha256_hex(raw_content)
+  pp := #get(manifest_hashes, rel_path) catch nil
+  if pp == nil || pp.*.len == 0 { return false }
+  return pp.* == sha256_hex(raw_content)
 }
 
 fn prop_list_has_key(props: []const PropInput, key: str) bool {
@@ -492,14 +493,14 @@ fn load_folders_meta_map(root_dir: str) map[str]ContainerMeta in region {
     item := dcf.at(list, i)
     p := strings.trim(dcf.text(dcf.get(item, "path")))
     if p.len == 0 { continue }
-    out[p] = .{
+    #set(&out, p, .{
       found: true,
       id: dcf.int64(dcf.get(item, "id")),
       host_id: dcf.int64(dcf.get(item, "host_id")),
       title: dcf.text(dcf.get(item, "title")),
       view: dcf.text(dcf.get(item, "view_mode")),
       collection_tag: strings.trim(dcf.text(dcf.get(item, "collection_tag"))),
-    }
+    })
   }
   return #take(&out)
 }
@@ -509,8 +510,8 @@ fn load_folders_meta_map(root_dir: str) map[str]ContainerMeta in region {
 fn read_folder_meta(root_dir: str, rel_path: str) ContainerMeta in region {
   m := load_folders_meta_map(root_dir)
   defer #clear(&m)
-  hit := m[rel_path] catch .{}
-  if hit.found { return hit }
+  hp := #get(&m, rel_path) catch nil
+  if hp != nil && hp.*.found { return hp.* }
   return read_container_meta(strings.format("{}/{}", root_dir, rel_path))
 }
 
@@ -863,10 +864,12 @@ fn walk_import_dir(
         col_meta := read_collection_dcf_in_root(dir_root, col_dcf_name)
         if col_meta.found {
           lower_name := unicode_fold_key(name)
-          in dir_reg { handled_col[#clone(lower_name)] = true }
+          in dir_reg { #set(&handled_col, mem.clone(lower_name), true) }
         }
 
-        meta := folders_meta[rel] catch .{}
+        mp := #get(folders_meta, rel) catch nil
+        meta: ContainerMeta
+        if mp != nil { meta = mp.* }
         if !meta.found {
           meta = read_container_meta(full)
         }
@@ -926,7 +929,7 @@ fn walk_import_dir(
         page_rel := ""
         if has_sibling_md {
           lower_name := unicode_fold_key(name)
-          in dir_reg { handled_md[#clone(lower_name)] = true }
+          in dir_reg { #set(&handled_md, mem.clone(lower_name), true) }
           page_raw = read_md_in_root(dir_root, sibling_md_name)
           page_rel = strings.format("{}.md", rel)
         } else {
@@ -1071,7 +1074,7 @@ fn walk_import_dir(
         sibling_md_raw := read_text_in_root(dir_root, sibling_md_name, 4 * (1024 * 1024)) catch ""
         if sibling_md_raw.len > 0 || fs.is_file(fs.metadata_in(dir_root, sibling_md_name) catch .{}) {
           lower_stem := unicode_fold_key(stem)
-          in dir_reg { handled_md[#clone(lower_stem)] = true }
+          in dir_reg { #set(&handled_md, mem.clone(lower_stem), true) }
         }
         if gate != nil { sq.checkout(gate) }
         import_canvas_file(
@@ -1155,7 +1158,7 @@ fn import_assets_from_dir(eng: *Engine, gate: *sq.Gate, workspace_id: i64, asset
         hash_hex,
       ) catch []
       if existing.len == 0 {
-        _ = save_blob(eng, workspace_id, orm.none<i64>(), e.name, "", data) catch .{}
+        _ = save_blob(eng, workspace_id, orm.none<i64>(), e.name, "", data) catch {}
       }
       if gate != nil { sq.checkin(gate) }
     }
@@ -1196,7 +1199,7 @@ fn load_db_touched_nodes(eng: *const Engine, workspace_id: i64, since_seq: i64) 
   ) catch []
   #reserve(&out, rows.len)
   for r in rows {
-    if r.id > 0 { out[r.id] = true }
+    if r.id > 0 { #set(&out, r.id, true) }
   }
   return #take(&out)
 }

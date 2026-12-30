@@ -1,6 +1,7 @@
 // Bootstrap, nodes, query, blocks, templates, search, events, and presence HTTP routes.
 
 use "core/io"
+use "core/mem"
 use "core/parse"
 use json "core/encoding/json"
 use "core/strings"
@@ -14,7 +15,7 @@ use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
 fn query_include_bodies_mode(req: *const http.Request) str in region {
-  buf := #alloc([]u8, 32)
+  buf := #alloc_many(u8, 32)
   return http.query_or(req, "include_bodies", buf, "1") catch "1"
 }
 
@@ -148,12 +149,12 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
                 defer #clear(&allowed_ids)
                 #reserve(&allowed_ids, nodes.len)
                 for n in nodes {
-                  allowed_ids[n.id] = true
+                  #set(&allowed_ids, n.id, true)
                 }
                 kept_att: [..]i64
                 #reserve(&kept_att, raw_att_ids.len)
                 for aid in raw_att_ids {
-                  if allowed_ids[aid] catch false {
+                  if aid in allowed_ids {
                     #push(&kept_att, aid)
                   }
                 }
@@ -228,7 +229,7 @@ fn send_bootstrap_for_workspace(res: *http.Response, req: *const http.Request, a
 
 fn handle_bootstrap(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region req_reg(label: "server.bootstrap", limit: 128 * 1024 * 1024) {
-    buf := #alloc([]u8, 64)
+    buf := #alloc_many(u8, 64)
     raw_ws := http.query_or(req, "ws", buf, "0") catch "0"
     ws_id := parse.value<i64>(raw_ws) catch 0
     try send_bootstrap_for_workspace(res, req, app, ws_id)
@@ -302,8 +303,8 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     title := json.get<str>(doc, "title") catch ""
@@ -385,7 +386,7 @@ fn handle_create_node(res: *http.Response, req: *const http.Request, app: *Serve
             msg := core.last_error(app.engine)
             if msg.len == 0 { msg = "failed to create node" }
             err_status = 422
-            err_msg = #clone(msg)
+            err_msg = mem.clone(msg)
             break
           }
         }
@@ -466,7 +467,7 @@ fn parse_batch_body_ids(ids_val: *const json.Value) []i64 in region {
     if ids.len >= MaxBatchBodyIds { break }
     nid := json.as<i64>(el) catch 0
     if nid <= 0 || (nid in seen) { continue }
-    seen[nid] = true
+    #set(&seen, nid, true)
     #push(&ids, nid)
   }
   return ids[..]
@@ -477,7 +478,7 @@ fn encode_node_bodies_json(rows: []const core.NodeBodyRow) str in region {
   for r in rows {
     size += 32 + jsize(r.body_md)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.key(&w, "bodies")
   json.object_begin(&w)
@@ -495,8 +496,8 @@ fn handle_batch_node_bodies(res: *http.Response, req: *const http.Request, app: 
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     ids_val := json.object_get(doc, "ids")
@@ -584,8 +585,8 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
       try send_json(res, 400, encode_error("invalid node id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
 
@@ -705,7 +706,7 @@ fn handle_update_node(res: *http.Response, req: *const http.Request, app: *Serve
             msg := core.last_error(app.engine)
             if msg.len > 0 {
               err_status = 422
-              err_msg = #clone(msg)
+              err_msg = mem.clone(msg)
             } else {
               err_status = 404
               err_msg = "node not found"
@@ -745,8 +746,8 @@ fn handle_query(res: *http.Response, req: *const http.Request, app: *ServerApp) 
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
 
@@ -915,8 +916,8 @@ fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *Serv
       try send_json(res, 400, encode_error("invalid container id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     kind := json.get<str>(doc, "kind") catch "collection"
@@ -969,7 +970,7 @@ fn handle_upsert_block(res: *http.Response, req: *const http.Request, app: *Serv
             msg := core.last_error(app.engine)
             if msg.len == 0 { msg = "failed to add the block" }
             err_status = 400
-            err_msg = #clone(msg)
+            err_msg = mem.clone(msg)
             break
           }
         }
@@ -1005,7 +1006,7 @@ fn handle_collection_rows(res: *http.Response, req: *const http.Request, app: *S
       try send_json(res, 400, encode_error("invalid block id"))
       return
     }
-    obuf := #alloc([]u8, 32)
+    obuf := #alloc_many(u8, 32)
     omit_param := http.query_or(req, "omit_body", obuf, "0") catch "0"
     body_mode := query_include_bodies_mode(req)
     omit_body := omit_param == "1" || omit_param == "true" || body_mode == "0" || body_mode == "false"
@@ -1064,7 +1065,7 @@ fn encode_collection_query_result(r: *const core.BlockCollectionQueryResult, omi
   for p in r.props {
     size += core.prop_json_size(p)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "total", r.total)
   json.field(&w, "offset", r.offset)
@@ -1107,8 +1108,8 @@ fn handle_collection_query(res: *http.Response, req: *const http.Request, app: *
       try send_json(res, 400, encode_error("invalid block id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     filters := core.parse_filters(json.object_get(doc, "filters"))
@@ -1168,8 +1169,8 @@ fn handle_insert_template(res: *http.Response, req: *const http.Request, app: *S
       try send_json(res, 400, encode_error("invalid node id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     tmpl_id := json.get<i64>(doc, "template") catch 0
@@ -1203,7 +1204,7 @@ fn handle_insert_template(res: *http.Response, req: *const http.Request, app: *S
             err_status = 400
             msg := core.last_error(app.engine)
             if msg.len == 0 { msg = "failed to insert the template" }
-            err_msg = #clone(msg)
+            err_msg = mem.clone(msg)
             break
           }
         }
@@ -1258,7 +1259,7 @@ fn handle_promote_block(res: *http.Response, req: *const http.Request, app: *Ser
             err_status = 400
             msg := core.last_error(app.engine)
             if msg.len == 0 { msg = "failed to turn the block into a page" }
-            err_msg = #clone(msg)
+            err_msg = mem.clone(msg)
             break
           }
         }
@@ -1344,8 +1345,8 @@ fn handle_batch_mutate_nodes(res: *http.Response, req: *const http.Request, app:
       try send_json(res, 403, encode_error("viewer role cannot modify nodes"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     ops_val := json.object_get(doc, "ops")
@@ -1593,8 +1594,8 @@ fn handle_merge_node(res: *http.Response, req: *const http.Request, app: *Server
       try send_json(res, 403, encode_error("viewer role cannot merge page edits"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     has_body := json_has_key(doc, "body_md")
@@ -1776,8 +1777,8 @@ fn handle_presence(res: *http.Response, req: *const http.Request, app: *ServerAp
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     node_id := json.get<i64>(doc, "node_id") catch 0
@@ -1849,7 +1850,7 @@ fn handle_presence(res: *http.Response, req: *const http.Request, app: *ServerAp
       try send_json(res, 200, "{\"viewers\":[]}")
       return
     }
-    w := json.writer(#alloc([]u8, 256 + viewer_count * 768))
+    w := json.writer(#alloc_many(u8, 256 + viewer_count * 768))
     json.object_begin(&w)
     json.key(&w, "viewers")
     json.array_begin(&w)

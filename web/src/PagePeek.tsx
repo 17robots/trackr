@@ -197,6 +197,13 @@ export function PagePeek(props: PagePeekProps) {
     if (raw === false || raw === "false") return false;
     return Boolean(props.defaultFullWidth);
   };
+  const isTitleHidden = () =>
+    node().props._hide_title === true || node().props._hide_title === "true";
+
+  function setTitleHidden(next: boolean) {
+    safeUpdateProp(node(), "_hide_title", next ? "true" : "");
+  }
+
   function setFullWidth(next: boolean) {
     props.onUpdateProp(node(), "full_width", next === Boolean(props.defaultFullWidth) ? "" : next);
   }
@@ -597,6 +604,8 @@ export function PagePeek(props: PagePeekProps) {
         onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(node()) : undefined}
         fullWidth={isFullWidth()}
         onSetFullWidth={props.view === "canvas" ? undefined : setFullWidth}
+        hideTitle={isTitleHidden()}
+        onSetHideTitle={setTitleHidden}
         pageLocked={isPageLocked()}
         onToggleLock={togglePageLock}
         peekMode={props.mode}
@@ -668,6 +677,11 @@ export function PagePeek(props: PagePeekProps) {
           detail.handled = true;
           detail.message = next ? "Full width" : "Standard width";
         }
+      } else if (detail.command === "page:toggle-title") {
+        const next = !isTitleHidden();
+        setTitleHidden(next);
+        detail.handled = true;
+        detail.message = next ? "Page title hidden" : "Page title shown";
       } else if (detail.command === "page:toggle-props") {
         const next = !propsCollapsed();
         setPropsCollapsed(next);
@@ -783,6 +797,7 @@ export function PagePeek(props: PagePeekProps) {
         isPinned={props.isPinned}
         onTogglePin={props.onTogglePin ? () => props.onTogglePin?.(node()) : undefined}
         locked={isPageLocked()}
+        hideTitle={isTitleHidden()}
         onUnlock={togglePageLock}
         barLeft={renderBarLeft()}
         menu={renderMenu()}

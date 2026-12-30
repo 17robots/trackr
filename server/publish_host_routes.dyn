@@ -133,7 +133,7 @@ fn handle_ph_health(res: *http.Response, req: *const http.Request, app: *Publish
 // Caddy On-Demand TLS verification endpoint: GET /publish/v1/tls-allow?domain=wiki.example.com
 fn handle_ph_tls_allow(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
   region req_reg(label: "publish_host.tls_allow", limit: 2 * 1024 * 1024) {
-    dbuf := #alloc([]u8, 256)
+    dbuf := #alloc_many(u8, 256)
     dom := http.query_or(req, "domain", dbuf, "") catch ""
     allowed := false
     {
@@ -155,8 +155,8 @@ fn handle_ph_signup(res: *http.Response, req: *const http.Request, app: *Publish
       try send_json(res, 403, encode_error("signups are disabled on this publish host"))
       return
     }
-    doc := json.parse_borrowed(#cast(str, req.body)) catch {
-      try send_json(res, 400, encode_error("invalid json"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     email := json.get<str>(doc, "email") catch ""
@@ -184,7 +184,7 @@ fn handle_ph_signup(res: *http.Response, req: *const http.Request, app: *Publish
       try send_json(res, err_status, encode_error(err_msg))
       return
     }
-    w := json.writer(#alloc([]u8, 512))
+    w := json.writer(#alloc_many(u8, 512))
     json.object_begin(&w)
     json.field(&w, "token", tr.token)
     json.field(&w, "email", tr.account.email)
@@ -196,8 +196,8 @@ fn handle_ph_signup(res: *http.Response, req: *const http.Request, app: *Publish
 
 fn handle_ph_login(res: *http.Response, req: *const http.Request, app: *PublishHostApp) !io.IoErr {
   region req_reg(label: "publish_host.login", limit: 512 * 1024, zero_on_exit: true) {
-    doc := json.parse_borrowed(#cast(str, req.body)) catch {
-      try send_json(res, 400, encode_error("invalid json"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     email := json.get<str>(doc, "email") catch ""
@@ -218,7 +218,7 @@ fn handle_ph_login(res: *http.Response, req: *const http.Request, app: *PublishH
       try send_json(res, 401, encode_error("invalid email or password"))
       return
     }
-    w := json.writer(#alloc([]u8, 512))
+    w := json.writer(#alloc_many(u8, 512))
     json.object_begin(&w)
     json.field(&w, "token", tr.token)
     json.field(&w, "email", tr.account.email)
@@ -249,7 +249,7 @@ fn handle_ph_list_sites(res: *http.Response, req: *const http.Request, app: *Pub
       try send_json(res, 401, encode_error("unauthorized"))
       return
     }
-    w := json.writer(#alloc([]u8, 512 + sites.len * 256))
+    w := json.writer(#alloc_many(u8, 512 + sites.len * 256))
     json.object_begin(&w)
     json.field(&w, "plan", acc.plan)
     json.key(&w, "sites")
@@ -272,8 +272,8 @@ fn handle_ph_sync_site(res: *http.Response, req: *const http.Request, app: *Publ
   region req_reg(label: "publish_host.sync", limit: 64 * 1024 * 1024) {
     tok := bearer_token(req)
     slug_param := http.param(req, "slug") catch ""
-    doc := json.parse_borrowed(#cast(str, req.body)) catch {
-      try send_json(res, 400, encode_error("invalid json"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     s_obj := json.object_get(doc, "site")
@@ -366,7 +366,7 @@ fn handle_ph_sync_site(res: *http.Response, req: *const http.Request, app: *Publ
       try send_json(res, err_status, encode_error(err_msg))
       return
     }
-    w := json.writer(#alloc([]u8, 256))
+    w := json.writer(#alloc_many(u8, 256))
     json.object_begin(&w)
     json.field(&w, "ok", true)
     json.field(&w, "slug", sum.slug)
@@ -556,7 +556,7 @@ fn serve_ph_blob(
         }
         if site_row.password_hash.len > 0 {
           pw_ok := false
-          region pw_scratch(block: 8 * 1024) {
+          region pw_scratch {
             skey := strings.format("phsite{:08}", site_row.id)
             cname := strings.format("trackr_pub_{}", skey[..8])
             cval := extract_cookie_value(req, cname)
@@ -660,7 +660,7 @@ fn make_publish_host_routes() []http.Route<PublishHostApp> in region {
     http.get("/p/:slug/blob/:hash", handle_ph_slug_blob),
     http.get("/p/:slug/:page", handle_ph_slug_sub),
   ]
-  out := #alloc([]http.Route<PublishHostApp>, raw.len)
+  out := #alloc_many(http.Route<PublishHostApp>, raw.len)
   for i in 0..raw.len { out[i] = raw[i] }
   return out
 }

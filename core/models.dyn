@@ -6,6 +6,7 @@
 // - Introspects `dcf.Rule` trees to auto-generate typed UI Form Descriptors.
 
 use "core/io"
+use "core/mem"
 use "core/slice"
 use json "core/encoding/json"
 use "core/strings"
@@ -524,7 +525,7 @@ fn validate_props_and_model_ids(
   if model_names.len == 0 { return props }
 
   // Compile all attached models first (resolving lexically from scope_node_id up to global).
-  schemas := #alloc([]*const dcf.Schema, model_names.len)
+  schemas := #alloc_many(*const dcf.Schema, model_names.len)
   for i in 0..model_names.len {
     m := resolve_model_for_scope(eng, workspace_id, scope_node_id, model_names[i]) catch {
       set_last_error(eng, strings.format("unknown model \"{}\"", model_names[i]))
@@ -592,7 +593,7 @@ fn validate_props_and_model_ids(
     count += 1
     mc = mc.next
   }
-  out := #alloc([]PropInput, count)
+  out := #alloc_many(PropInput, count)
   idx: usize = 0
   member := merged.first
   for member != nil {
@@ -695,7 +696,7 @@ pub fn validate_edited_props_for_scope(
 
   // Every edited key is valid; allow the edit plus any missing defaults.
   clear_last_error(eng)
-  existing_keys := #alloc([]str, combined.len)
+  existing_keys := #alloc_many(str, combined.len)
   for i in 0..combined.len { existing_keys[i] = combined[i].key }
   defaults := extract_model_defaults(eng, workspace_id, scope_node_id, model_names, existing_keys) catch []
   out: [..]PropInput
@@ -980,10 +981,10 @@ pub fn workspace_model_forms_json(
 ) str in region {
   if models.len == 0 { return "{}" }
   if eng.form_cache_valid && eng.form_cache_ws == workspace_id && eng.form_cache_json_len > 0 {
-    return #clone(#cast(str, eng.form_cache_json_buf[..eng.form_cache_json_len]))
+    return mem.clone(#cast(str, eng.form_cache_json_buf[..eng.form_cache_json_len]))
   }
-  form_ids := #alloc([]i64, models.len)
-  forms := #alloc([]ModelForm, models.len)
+  form_ids := #alloc_many(i64, models.len)
+  forms := #alloc_many(ModelForm, models.len)
   count: usize = 0
   size: usize = 64
   for m in models {
@@ -993,7 +994,7 @@ pub fn workspace_model_forms_json(
     size += 64 + model_form_json_size(f)
     count += 1
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   for i in 0..count {
     key := strings.format("{}", form_ids[i])

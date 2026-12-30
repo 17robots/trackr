@@ -6,6 +6,7 @@
 
 use "core/io"
 use json "core/encoding/json"
+use "core/mem"
 use "core/strings"
 use "std/fs"
 use "std/net/http"
@@ -108,7 +109,7 @@ fn upload_encrypted_blobs_for(
   for h in hashes {
     if h.len != 64 { continue }
     if h in seen { continue }
-    seen[h] = true
+    #set(&seen, h, true)
     region scratch(label: "server.relay_upload_blob", limit: 160 * 1024 * 1024) {
       bdir: str = ""
       {
@@ -307,7 +308,7 @@ fn relay_pull_deltas(
         before_snap := pulled.*
         serr := relay_hydrate_snapshot(app, pool, cfg, keys, pulled, page_head, true)
         if serr.len > 0 {
-          in dst { return #clone(serr) }
+          in dst { return mem.clone(serr) }
         }
         if pulled.* > before_snap {
           retry_after_snap = true
@@ -387,7 +388,7 @@ fn relay_push_pending(
     relay_note_sync_error(app)
     return "encryption failed"
   }
-  w := json.writer(#alloc([]u8, env_b64.len + 128))
+  w := json.writer(#alloc_many(u8, env_b64.len + 128))
   json.object_begin(&w)
   json.field(&w, "device_id", cfg.device_id)
   json.field(&w, "envelope_b64", env_b64)
@@ -521,7 +522,7 @@ fn write_relay_status_json(app: *ServerApp) str in region {
     cfg = core.load_relay_sync_config(app.engine)
     pending = core.pending_count(app.engine)
   }
-  w := json.writer(#alloc([]u8, 1024 + cfg.relay_url.len * 2 + cfg.last_error.len * 2))
+  w := json.writer(#alloc_many(u8, 1024 + cfg.relay_url.len * 2 + cfg.last_error.len * 2))
   json.object_begin(&w)
   json.field(&w, "enabled", cfg.enabled != 0)
   json.field(&w, "relay_url", cfg.relay_url)
@@ -556,7 +557,7 @@ fn handle_vault_relay_join(
     return
   }
   jpath := strings.format("/relay/v1/vaults/{}/devices", vault_uid_in)
-  jw := json.writer(#alloc([]u8, 128 + device_name.len * 2))
+  jw := json.writer(#alloc_many(u8, 128 + device_name.len * 2))
   json.object_begin(&jw)
   if device_name.len > 0 { json.field(&jw, "device_name", device_name) }
   json.object_end(&jw)
@@ -658,7 +659,7 @@ fn handle_vault_relay_create(
     if ws_l.len > 0 && ws_l[0].name.len > 0 { vault_label = ws_l[0].name }
   }
   name_enc := core.seal_meta_b64(&keys, uid_gen, vault_label) catch ""
-  cv_w := json.writer(#alloc([]u8, 640 + name_enc.len * 2 + device_name.len * 2))
+  cv_w := json.writer(#alloc_many(u8, 640 + name_enc.len * 2 + device_name.len * 2))
   json.object_begin(&cv_w)
   json.field(&cv_w, "uid", uid_gen)
   json.field(&cv_w, "salt_hex", salt_hex)
@@ -716,7 +717,7 @@ fn handle_vault_relay_create(
         region relay_seed_atts_scratch(block: 64 * 1024) {
           atts := core.list_attachments(app.engine, ws.id, orm.none<i64>()) catch []
           for a in atts {
-            in req_reg { #push(&seed_hashes, #clone(a.hash)) }
+            in req_reg { #push(&seed_hashes, mem.clone(a.hash)) }
           }
         }
       }
@@ -756,7 +757,7 @@ fn handle_vault_relay_create(
       try send_json(res, 500, encode_error("failed to encrypt initial vault seed"))
       return
     }
-    sw := json.writer(#alloc([]u8, env_b64.len + 128))
+    sw := json.writer(#alloc_many(u8, env_b64.len + 128))
     json.object_begin(&sw)
     json.field(&sw, "device_id", dev_id)
     json.field(&sw, "envelope_b64", env_b64)
@@ -801,7 +802,7 @@ fn handle_vault_relay_connect(res: *http.Response, req: *const http.Request, app
     }
 
     // 1. Authenticate (or register) on the Relay server.
-    auth_w := json.writer(#alloc([]u8, email.len * 6 + pw.len * 6 + 128))
+    auth_w := json.writer(#alloc_many(u8, email.len * 6 + pw.len * 6 + 128))
     json.object_begin(&auth_w)
     json.field(&auth_w, "email", email)
     json.field(&auth_w, "password", pw)
@@ -875,7 +876,7 @@ fn handle_vault_relay_list_vaults(res: *http.Response, req: *const http.Request,
       try send_json(res, 400, encode_error("relay_url, email, and password are required"))
       return
     }
-    aw := json.writer(#alloc([]u8, email.len * 6 + pw.len * 6 + 128))
+    aw := json.writer(#alloc_many(u8, email.len * 6 + pw.len * 6 + 128))
     json.object_begin(&aw)
     json.field(&aw, "email", email)
     json.field(&aw, "password", pw)
@@ -904,7 +905,7 @@ fn handle_vault_relay_list_vaults(res: *http.Response, req: *const http.Request,
     if json.is_array(arr) { n = json.count(arr) }
     // Cap PBKDF2 vault unlock iterations so a huge relay vault list cannot DoS HTTP workers (API-SEC-14).
     if n > 64 { n = 64 }
-    w := json.writer(#alloc([]u8, 512 + n * 1024))
+    w := json.writer(#alloc_many(u8, 512 + n * 1024))
     json.object_begin(&w)
     json.key(&w, "vaults")
     json.array_begin(&w)
@@ -1031,7 +1032,7 @@ fn handle_vault_relay_compact(res: *http.Response, req: *const http.Request, app
       try send_json(res, 500, encode_error("failed to encrypt snapshot"))
       return
     }
-    w := json.writer(#alloc([]u8, env_b64.len + 160))
+    w := json.writer(#alloc_many(u8, env_b64.len + 160))
     json.object_begin(&w)
     json.field(&w, "device_id", cfg.device_id)
     json.field(&w, "through_seq", cfg.pulled_seq)

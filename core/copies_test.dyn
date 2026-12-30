@@ -66,7 +66,7 @@ fn test_devices_remember_their_account() {
       return
     }
     defer close_engine(home)
-    _ = ensure_workspace(home, "default", "Work") catch .{}
+    _ = ensure_workspace(home, "default", "Work") catch {}
     by_token := add_device(home, "laptop", 0) catch .{}
     by_account := add_device(home, "desk", 7) catch .{}
     testing.expect(device_account(home, by_token.device) == 0, "a token's device has no account")

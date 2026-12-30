@@ -51,13 +51,13 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
       return
     }
     defer close_engine(dev1)
-    ws1 := ensure_workspace(dev1, "personal", "Personal") catch (.{})
+    ws1 := ensure_workspace(dev1, "personal", "Personal") catch .{}
     note1 := create_node(dev1, .{
       workspace_id: ws1.id,
       title: "Secret Roadmap",
       body_md: "Launch Trackr Sync E2EE\nZero knowledge FTW\n",
       actor: "alice",
-    }) catch (.{})
+    }) catch .{}
     blob1 := save_blob(dev1, ws1.id, orm.some<i64>(note1.id), "plan.png", "image/png", "RAW_SECRET_PNG_BYTES") catch {
       testing.expect(false, "save_blob on dev1 failed")
       return
@@ -108,7 +108,7 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
     }
 
     // Verify ZERO KNOWLEDGE: Relay DB & blob file contain NO plaintext!
-    pulled_raw := relay_pull_deltas(relay, acc.id, rv.uid, 0, 50) catch (.{})
+    pulled_raw := relay_pull_deltas(relay, acc.id, rv.uid, 0, 50) catch .{}
     testing.expect(pulled_raw.deltas.len == 1, "relay has 1 delta")
     testing.expect(!strings.contains(pulled_raw.deltas[0].envelope_b64, "Secret Roadmap"), "relay delta hides title")
     testing.expect(!strings.contains(pulled_raw.deltas[0].envelope_b64, "Zero knowledge"), "relay delta hides body")
@@ -183,10 +183,10 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
       title: "Mobile Thought",
       body_md: "Written offline on device 2\n",
       actor: "alice-phone",
-    }) catch (.{})
+    }) catch .{}
     testing.expect(note2.id > 2 * DeviceSpan, "dev2 node uses disjoint device 2 ID range")
 
-    push2 := relay_take_push_batch(dev2, 200) catch (.{})
+    push2 := relay_take_push_batch(dev2, 200) catch .{}
     testing.expect(push2.count > 0, "dev2 has pending changes to push")
     env2 := seal_envelope_b64(&keys2, rv.uid, 2, push2.json) catch ""
     seq2 := relay_append_delta(relay, acc.id, rv.uid, 2, env2) catch 0
@@ -195,7 +195,7 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
     testing.expect(pending_count(dev2) == 0, "ack cleared dev2 pending queue")
 
     // Device 1 pulls delta 2 -> now has both notes!
-    page_for_1 := relay_pull_deltas(relay, acc.id, rv.uid, 1, 50) catch (.{})
+    page_for_1 := relay_pull_deltas(relay, acc.id, rv.uid, 1, 50) catch .{}
     testing.expect(page_for_1.deltas.len == 1 && page_for_1.deltas[0].device_id == 2, "dev1 pulls dev2 delta")
     dec2 := open_envelope_b64(&keys1, rv.uid, 2, page_for_1.deltas[0].envelope_b64) catch ""
     _ = relay_apply_remote_batch(dev1, 2, dec2) catch {
@@ -214,11 +214,11 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
     snap_env := seal_envelope_b64(&keys1, rv.uid, 1, snap_json) catch ""
     pruned := relay_put_snapshot(relay, acc.id, rv.uid, 1, 2, snap_env) catch -1
     testing.expect(pruned == 2, "compaction pruned both old deltas")
-    after_compact := relay_pull_deltas(relay, acc.id, rv.uid, 0, 50) catch (.{})
+    after_compact := relay_pull_deltas(relay, acc.id, rv.uid, 0, 50) catch .{}
     testing.expect(after_compact.deltas.len == 0, "pruned deltas are gone from relay_deltas")
-    got_snap := relay_get_snapshot(relay, acc.id, rv.uid) catch (.{})
+    got_snap := relay_get_snapshot(relay, acc.id, rv.uid) catch .{}
     testing.expect(got_snap.through_seq == 2, "snapshot records through_seq = 2")
-    head_now := relay_vault_head(relay, acc.id, rv.uid) catch (.{})
+    head_now := relay_vault_head(relay, acc.id, rv.uid) catch .{}
     testing.expect(head_now.head == 2 && head_now.snapshot_seq == 2, "head reflects snapshot_seq")
 
     // 6. Device list & revocation: revoking device 2 blocks future pushes from device 2.
@@ -248,7 +248,7 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
       }
     }
     testing.expect(!old_valid, "old session revoked on password change")
-    new_acc := relay_session_account(relay, new_tok) catch (.{})
+    new_acc := relay_session_account(relay, new_tok) catch .{}
     testing.expect(new_acc.id == acc.id, "new session token works")
 
     // 8. Stripe billing webhook verification + Pro/Free plan updates.
@@ -259,7 +259,7 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
     testing.expect(verify_stripe_signature(stripe_sec, hdr, stripe_body, 1700000050), "valid stripe signature verifies")
     testing.expect(!verify_stripe_signature(stripe_sec, hdr, stripe_body, 1700000500), "expired stripe signature fails replay check")
     testing.expect(!verify_stripe_signature("wrong_secret", hdr, stripe_body, 1700000050), "wrong stripe secret fails")
-    sr := apply_stripe_webhook_event(relay, stripe_body) catch (.{})
+    sr := apply_stripe_webhook_event(relay, stripe_body) catch .{}
     testing.expect(sr.updated && sr.plan == "pro", "checkout.session.completed upgrades account to pro")
 
     // 9. AWS SigV4 (S3 / Cloudflare R2) request signing produces valid AWS4-HMAC-SHA256 headers.
@@ -272,7 +272,7 @@ pub fn test_relay_e2ee_two_devices_full_sync_and_zero_knowledge() {
       prefix: "blobs",
     }
     uri := s3_object_uri(&s3_cfg, rv.uid, bid)
-    signed := s3_sign_request(&s3_cfg, "PUT", uri, "CIPHERTEXT", "20261214T000000Z") catch (.{})
+    signed := s3_sign_request(&s3_cfg, "PUT", uri, "CIPHERTEXT", "20261214T000000Z") catch .{}
     testing.expect(strings.starts_with(signed.authorization, "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261214/auto/s3/aws4_request"), "SigV4 authorization header formatted correctly")
     testing.expect(strings.contains(signed.url, "/trackr-sync/blobs/"), "S3/R2 URL includes bucket & prefix")
 

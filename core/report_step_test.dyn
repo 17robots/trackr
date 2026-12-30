@@ -274,8 +274,8 @@ fn test_report_step_renders_with_bun() {
       .{ key: "_collection", val_type: .String, val_text: "work", val_dcf: "work" },
       .{ key: "day", val_type: .String, val_text: "2026-03-02", val_dcf: "2026-03-02" },
     ]
-    _ = create_node(fx.eng, .{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "January task", props: early[..], actor: "test" }) catch .{}
-    _ = create_node(fx.eng, .{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "March task", props: late[..], actor: "test" }) catch .{}
+    _ = create_node(fx.eng, .{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "January task", props: early[..], actor: "test" }) catch {}
+    _ = create_node(fx.eng, .{ workspace_id: fx.ws, parent_id: orm.some<i64>(fx.hub), title: "March task", props: late[..], actor: "test" }) catch {}
     lock := sq.gate()
     run := run_steps(&fx, &lock, strings.format("[{{\"kind\": \"generate_report\", \"reportId\": {}, \"params\": {{\"start\": \"{{{{input.start}}}}\"}}}}, {{\"kind\": \"notify\", \"message\": \"{{{{steps.1.text}}}}\"}}]", fx.report), "{\"start\": \"2026-02-01\"}", 0)
     testing.expect(run.status == "ok", strings.format("real render ok: {}", run.steps_json))

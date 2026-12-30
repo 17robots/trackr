@@ -20,7 +20,7 @@ fn ensure_mirror_status_table(db: *const orm.Db) {
   _ = orm.exec_sql(
     db,
     "CREATE TABLE IF NOT EXISTS mirror_status (workspace_id INTEGER PRIMARY KEY, dir_path TEXT NOT NULL DEFAULT '', last_ok INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', last_error_at INTEGER NOT NULL DEFAULT 0)",
-  ) catch 0
+  ) catch {}
 }
 
 pub fn record_mirror_status(
@@ -40,12 +40,12 @@ pub fn record_mirror_status(
     last_ok,
     last_error,
     last_error_at,
-  ) catch 0
+  ) catch {}
 }
 
 pub fn clear_mirror_status(eng: *Engine, workspace_id: i64) {
   ensure_mirror_status_table(&eng.db)
-  _ = orm.exec_sql(&eng.db, "DELETE FROM mirror_status WHERE workspace_id = {}", workspace_id) catch 0
+  _ = orm.exec_sql(&eng.db, "DELETE FROM mirror_status WHERE workspace_id = {}", workspace_id) catch {}
 }
 
 pub fn list_mirror_statuses(eng: *const Engine) []MirrorStatus in region {

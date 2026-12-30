@@ -39,6 +39,7 @@
 // A whole day compared with a time stands for its local midnight.
 
 use "core/bytes"
+use "core/mem"
 use "core/parse"
 use json "core/encoding/json"
 use "core/strings"
@@ -420,7 +421,7 @@ pub fn format_moment(clock: *const Clock, m: Moment) str in region {
     n = append_two_digits(buf[..], n + 1, dt.month)
     buf[n] = '-'
     n = append_two_digits(buf[..], n + 1, dt.day)
-    return #clone(#cast(str, buf[..n]))
+    return mem.clone(#cast(str, buf[..n]))
   }
   dt := local_of(clock, m.at)
   n := append_i64_buf(buf[..], 0, dt.year)
@@ -432,7 +433,7 @@ pub fn format_moment(clock: *const Clock, m: Moment) str in region {
   n = append_two_digits(buf[..], n + 1, dt.hour)
   buf[n] = ':'
   n = append_two_digits(buf[..], n + 1, dt.minute)
-  return #clone(#cast(str, buf[..n]))
+  return mem.clone(#cast(str, buf[..n]))
 }
 
 // A value an automation sets: a date expression that starts with today or

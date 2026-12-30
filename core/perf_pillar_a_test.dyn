@@ -44,7 +44,7 @@ fn test_pillar_a_chunked_props_and_models_no_250_cliff() {
         strings.format("Row {}", nid),
         strings.format("Body {}", nid),
         now,
-      ) catch 0
+      ) catch {}
       _ = orm.exec_sql(
         &eng.db,
         "INSERT INTO node_props (node_id, workspace_id, key, val_type, val_text, val_num, val_bool, val_dcf) VALUES ({}, {}, 'tag', 'string', {}, NULL, NULL, {})",
@@ -52,13 +52,13 @@ fn test_pillar_a_chunked_props_and_models_no_250_cliff() {
         ws.id,
         strings.format("v{}", nid),
         strings.format("v{}", nid),
-      ) catch 0
+      ) catch {}
       _ = orm.exec_sql(
         &eng.db,
         "INSERT INTO node_models (node_id, model_id) VALUES ({}, {})",
         nid,
         m.id,
-      ) catch 0
+      ) catch {}
     }
     orm.commit(&tx) catch {
       testing.expect(false, "commit failed")
@@ -67,7 +67,7 @@ fn test_pillar_a_chunked_props_and_models_no_250_cliff() {
 
     // Request 510 nodes in REVERSED order (crossing both 250 and 500 thresholds).
     // 50 extra workspace nodes (IDs 511..560) must NOT be returned.
-    subset := #alloc([]Node, 510)
+    subset := #alloc_many(Node, 510)
     for i in 0..510 {
       id := #cast(i64, 510 - i)
       subset[i] = .{ id: id, workspace_id: ws.id }
@@ -112,7 +112,7 @@ fn test_pillar_a_collection_rows_preloaded_omit_body() {
     }
     defer close_engine(eng)
     ws := ensure_workspace(eng, "default", "Vault") catch .{}
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "Task", schema_dcf: "status: string" }) catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "Task", schema_dcf: "status: string" }) catch {}
     host := create_node(eng, .{ workspace_id: ws.id, title: "Tasks" }) catch .{}
     col := upsert_block(eng, .{
       workspace_id: ws.id,
@@ -129,7 +129,7 @@ fn test_pillar_a_collection_rows_preloaded_omit_body() {
       body_md: "Long markdown body content",
       models: m1[..],
       props: p1[..],
-    }) catch .{}
+    }) catch {}
 
     omitted := collection_rows_preloaded(eng, ws.id, col.id, true) catch .{}
     testing.expect(omitted.nodes.len == 1, "omit_body returns 1 row")
@@ -200,7 +200,7 @@ fn test_pillar_a_fts5_non_ascii_and_bounded_multi_workspace_cte() {
         ws.id,
         strings.format("Alpha {}", i),
         now,
-      ) catch 0
+      ) catch {}
     }
     orm.commit(&tx) catch {}
 
@@ -229,7 +229,7 @@ fn test_pillar_a_zero_policy_perms_fast_path_parity() {
       container_id: host.id,
       kind: "collection",
       config_dcf: "title = Normal\nscope = local\n",
-    }, "test") catch .{}
+    }, "test") catch {}
     row := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(host.id), title: "Row 1" }) catch .{}
 
     ctx_fast := load_workspace_perm_ctx(eng, ws.id)
@@ -251,7 +251,7 @@ fn test_pillar_a_zero_policy_perms_fast_path_parity() {
       container_id: locked_host.id,
       kind: "collection",
       config_dcf: "title = Locked\nscope = local\nperm_mode = custom\nperm_edit = owners\nlock_field = Status\nlock_values = Final\nlock_scope = all\n",
-    }, "test") catch .{}
+    }, "test") catch {}
     lprops: [1]PropInput = [.{ key: "Status", val_type: .String, val_text: "Final", val_dcf: "Final" }]
     lrow := create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(locked_host.id), title: "Frozen", props: lprops[..] }) catch .{}
 
@@ -294,12 +294,12 @@ fn test_pillar_a_cache_sweeps_and_events_log_pruning() {
     ws := ensure_workspace(eng, "default", "Events") catch .{}
     live := create_node(eng, .{ workspace_id: ws.id, title: "Live" }) catch .{}
     dead := create_node(eng, .{ workspace_id: ws.id, title: "Dead" }) catch .{}
-    _ = update_node(eng, .{ workspace_id: ws.id, id: live.id, title: orm.some<str>("Live 2") }) catch .{}
-    _ = update_node(eng, .{ workspace_id: ws.id, id: live.id, title: orm.some<str>("Live 3") }) catch .{}
-    _ = batch_delete_nodes(eng, ws.id, [dead.id], "test") catch 0
+    _ = update_node(eng, .{ workspace_id: ws.id, id: live.id, title: orm.some<str>("Live 2") }) catch {}
+    _ = update_node(eng, .{ workspace_id: ws.id, id: live.id, title: orm.some<str>("Live 3") }) catch {}
+    _ = batch_delete_nodes(eng, ws.id, [dead.id], "test") catch {}
 
     cutoff := (latest_event_seq(eng, ws.id) catch 0) + 1
-    _ = update_node(eng, .{ workspace_id: ws.id, id: live.id, title: orm.some<str>("Live 4") }) catch .{}
+    _ = update_node(eng, .{ workspace_id: ws.id, id: live.id, title: orm.some<str>("Live 4") }) catch {}
 
     before_total := orm.one_sql<PerfCountRow>(&eng.db, "SELECT COUNT(*) AS n FROM events_log") catch .{}
     _ = prune_events_log_before(eng, cutoff)
@@ -438,7 +438,7 @@ fn test_post_commit_sse_coalescing_perm_cache_and_ro_backup() {
       container_id: n1.id,
       kind: "collection",
       config_dcf: "title = Locked\nscope = local\nperm_mode = custom\nperm_edit = owners\n",
-    }, "test") catch .{}
+    }, "test") catch {}
     testing.expect(!eng.perm_flags_valid, "block.updated invalidates cached perm flags")
     prime_workspace_perm_flags(eng, ws.id)
     testing.expect(eng.perm_flags_valid && eng.perm_has_custom_blocks, "re-primed perm flags detect custom-perm block")
@@ -469,7 +469,7 @@ fn test_pass3_json_each_batch_queries_and_attachment_node_ids() {
     }
     defer close_engine(eng)
     ws := ensure_workspace(eng, "default", "Batch") catch .{}
-    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: todo | done = todo" }) catch .{}
+    _ = upsert_model(eng, .{ workspace_id: ws.id, name: "task", schema_dcf: "status: todo | done = todo" }) catch {}
 
     n1 := create_node(eng, .{
       workspace_id: ws.id,
@@ -514,9 +514,9 @@ fn test_pass3_json_each_batch_queries_and_attachment_node_ids() {
       return
     }
     testing.expect(prep.hash_hex.len == 64 && strings.contains(prep.index_text, "searchable"), "prepare_blob_on_disk hashed and extracted text off db_gate")
-    _ = commit_prepared_blob(eng, ws.id, orm.some<i64>(n3.id), &prep) catch .{}
-    _ = commit_prepared_blob(eng, ws.id, orm.some<i64>(n3.id), &prep) catch .{}
-    _ = commit_prepared_blob(eng, ws.id, orm.some<i64>(n1.id), &prep) catch .{}
+    _ = commit_prepared_blob(eng, ws.id, orm.some<i64>(n3.id), &prep) catch {}
+    _ = commit_prepared_blob(eng, ws.id, orm.some<i64>(n3.id), &prep) catch {}
+    _ = commit_prepared_blob(eng, ws.id, orm.some<i64>(n1.id), &prep) catch {}
     att_ids := list_workspace_attachment_node_ids(eng, ws.id) catch []
     testing.expect(att_ids.len == 2 && att_ids[0] == n1.id && att_ids[1] == n3.id, "list_workspace_attachment_node_ids returns distinct sorted node IDs")
     _ = n2
@@ -546,7 +546,7 @@ fn test_pass3_positive_perm_and_two_way_relation_caches() {
     testing.expect(pctx.collection_blocks.len == 1 && pctx.collection_blocks[0].id == col_perm.id, "cached positive perm ctx matches block")
 
     // Invalidated on _perm_policy prop mutation.
-    _ = set_prop(eng, ws.id, host.id, .{
+    set_prop(eng, ws.id, host.id, .{
       key: "_perm_policy",
       val_type: .String,
       val_text: `{"row":{"enabled":true,"edit":"owners"}}`,
@@ -562,7 +562,7 @@ fn test_pass3_positive_perm_and_two_way_relation_caches() {
       container_id: host.id,
       kind: "collection",
       config_dcf: "title = Tasks\nscope = local\nfields_json = \"[{\\\"name\\\":\\\"Project\\\",\\\"type\\\":\\\"relation\\\",\\\"twoWay\\\":true,\\\"reverseField\\\":\\\"Tasks\\\"}]\"\n",
-    }, "test") catch .{}
+    }, "test") catch {}
     testing.expect(!eng.two_way_rel_valid, "block upsert invalidates two-way relation cache")
     rctx1 := load_two_way_relation_ctx_mut(eng, ws.id)
     testing.expect(rctx1.fields.len == 1 && rctx1.fields[0].source_key == "Project" && rctx1.fields[0].reverse_field == "Tasks", "first load parses two-way relation rule")
@@ -597,7 +597,7 @@ fn test_pass3_block_deleted_block_id_and_batched_move_pages() {
 
     // trash_items on a block emits {"block_id":<id>} on block.deleted
     seq_before_del := latest_event_seq(eng, ws.id) catch 0
-    _ = trash_items(eng, ws.id, [], [added.block.id], "test") catch .{}
+    _ = trash_items(eng, ws.id, [], [added.block.id], "test") catch {}
     ev_del := list_events(eng, ws.id, seq_before_del, 10) catch []
     found_del_bid := false
     for ev in ev_del {
@@ -635,13 +635,13 @@ fn test_pass3_local_vault_sync_log_gating() {
     // Local-only vault starts with logging = 0 and writes 0 sync_log rows on page mutations.
     testing.expect(!sync_logging_enabled(eng), "local-only vault starts with sync_log triggers gated off")
     n := create_node(eng, .{ workspace_id: ws.id, title: "Draft", body_md: "v1" }) catch .{}
-    _ = update_node(eng, .{ workspace_id: ws.id, id: n.id, body_md: orm.some<str>("v2") }) catch .{}
+    _ = update_node(eng, .{ workspace_id: ws.id, id: n.id, body_md: orm.some<str>("v2") }) catch {}
     testing.expect(pending_count(eng) == 0 && last_seq(eng) == 0, "local-only autosaves write 0 rows to sync_log")
 
     // Pairing a device automatically enables sync_log triggers for subsequent mutations.
     joined := add_device(eng, "laptop", 0) catch .{}
     testing.expect(joined.device > 0 && sync_logging_enabled(eng), "add_device enables sync_log triggers")
-    _ = update_node(eng, .{ workspace_id: ws.id, id: n.id, body_md: orm.some<str>("v3") }) catch .{}
+    _ = update_node(eng, .{ workspace_id: ws.id, id: n.id, body_md: orm.some<str>("v3") }) catch {}
     testing.expect(pending_count(eng) > 0 && last_seq(eng) > 0, "paired vault logs mutations to sync_log")
 
     // Revoking the last device disables sync_log triggers again.

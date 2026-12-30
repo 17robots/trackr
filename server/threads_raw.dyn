@@ -140,7 +140,7 @@ fn publish_workspace_sse_frame(boot_nonce: u64, ws_id: i64, frame: []const u8) {
   workers := sse_broker_load_workers()
   if workers.len == 0 { return }
   topic := sse_topic(boot_nonce, ws_id)
-  _ = evented.publish(workers, topic, frame, false) catch {}
+  evented.publish(workers, topic, frame, false) catch {}
 }
 
 fn send_sse_peer(peer: evented.Peer, frame: []const u8) {
@@ -151,7 +151,7 @@ fn send_sse_peer(peer: evented.Peer, frame: []const u8) {
   if atomic.load_u32(&sse_broker_active, atomic.Acquire) == 0 { return }
   workers := sse_broker_load_workers()
   if workers.len == 0 { return }
-  _ = evented.send(workers, peer, frame, false) catch {}
+  evented.send(workers, peer, frame, false) catch {}
 }
 
 // Per-page WebSocket co-editing peer registry (relays text/CRDT frames by topic).
@@ -312,7 +312,7 @@ fn publish_topic_frame(topic: u64, payload: []const u8, binary: bool) {
   if atomic.load_u32(&sse_broker_active, atomic.Acquire) == 0 { return }
   workers := sse_broker_load_workers()
   if workers.len == 0 { return }
-  _ = evented.publish(workers, topic, payload, binary) catch {}
+  evented.publish(workers, topic, payload, binary) catch {}
 }
 
 fn on_collab_ws_message(msg: *const evented.Message) {

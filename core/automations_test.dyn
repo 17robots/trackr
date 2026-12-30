@@ -210,7 +210,7 @@ fn test_automation_event_triggers() {
       testing.expect(false, "create task failed")
       return
     }
-    _ = create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(elsewhere.id), title: "Untagged", actor: "web" }) catch .{}
+    _ = create_node(eng, .{ workspace_id: ws.id, parent_id: orm.some<i64>(elsewhere.id), title: "Untagged", actor: "web" }) catch {}
 
     runs := dispatch_events(eng, &lock, ws.id)
     testing.expect(runs == 1, "only the tagged item matches item_created")
@@ -400,8 +400,8 @@ fn test_automation_run_pruning_is_per_workspace() {
       return
     }
     // Workspace A's few runs survive B adding more than the limit after them.
-    for _ in 0..3 { _ = insert_run(eng, .{ workspace_id: a.id, automation_id: 1, automation_name: "a", trigger_kind: "manual", status: "ok", steps_json: "[]" }) catch 0 }
-    for _ in 0..RunHistoryLimit + 5 { _ = insert_run(eng, .{ workspace_id: b.id, automation_id: 2, automation_name: "b", trigger_kind: "manual", status: "ok", steps_json: "[]" }) catch 0 }
+    for _ in 0..3 { _ = insert_run(eng, .{ workspace_id: a.id, automation_id: 1, automation_name: "a", trigger_kind: "manual", status: "ok", steps_json: "[]" }) catch {} }
+    for _ in 0..RunHistoryLimit + 5 { _ = insert_run(eng, .{ workspace_id: b.id, automation_id: 2, automation_name: "b", trigger_kind: "manual", status: "ok", steps_json: "[]" }) catch {} }
     a_runs := list_automation_runs(eng, a.id, 0, -1, 200) catch []
     testing.expect(a_runs.len == 3, "other workspaces' runs never prune this one")
     b_count := orm.one_sql<IdRow>(&eng.db, "SELECT COUNT(*) AS id FROM automation_runs WHERE workspace_id = {}", b.id) catch .{}

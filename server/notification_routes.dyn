@@ -4,6 +4,7 @@
 //   POST /api/v1/workspaces/:ws/notifications/read-all
 
 use "core/io"
+use "core/mem"
 use "core/parse"
 use json "core/encoding/json"
 use "core/strings"
@@ -15,7 +16,7 @@ fn notification_recipient_for_req(req: *const http.Request) str in region {
   u := strings.trim(current_vault_username())
   if u.len > 0 { return u }
   qbuf: [128]u8
-  return #clone(strings.trim(http.query_or(req, "recipient", qbuf[..], "") catch ""))
+  return mem.clone(strings.trim(http.query_or(req, "recipient", qbuf[..], "") catch ""))
 }
 
 fn publish_notify_sse(boot_nonce: u64, ws_id: i64, node_id: i64) {
@@ -31,7 +32,7 @@ fn encode_notifications_response(unread_count: i64, items: []const core.Notifica
   for n in items {
     size += 192 + jsize(n.recipient) + jsize(n.actor) + jsize(n.kind) + jsize(n.title) + jsize(n.body) + jsize(n.read_at) + jsize(n.created_at)
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "unread_count", unread_count)
   json.key(&w, "notifications")
@@ -112,7 +113,7 @@ fn handle_mark_notification_read(res: *http.Response, req: *const http.Request, 
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      _ = core.mark_notification_read(app.engine, ws_id, recip, nid) catch {}
+      core.mark_notification_read(app.engine, ws_id, recip, nid) catch {}
     }
     try send_json(res, 200, "{\"ok\":true}")
   }
@@ -128,7 +129,7 @@ fn handle_mark_all_notifications_read(res: *http.Response, req: *const http.Requ
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
-      _ = core.mark_all_notifications_read(app.engine, ws_id, recip) catch {}
+      core.mark_all_notifications_read(app.engine, ws_id, recip) catch {}
     }
     try send_json(res, 200, "{\"ok\":true}")
   }

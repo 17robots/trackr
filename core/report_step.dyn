@@ -32,6 +32,7 @@
 
 use "core/crypto/sha256"
 use "core/io"
+use "core/mem"
 use "core/slice"
 use "core/sync/atomic"
 use "core/compress/gzip"
@@ -81,7 +82,7 @@ fn get_or_extract_embedded_renderer() str in region {
   }
   if n > 0 {
     cached := #cast(str, buf[..n])
-    if fs.exists(cached) && !is_symlink_path(cached) { return #clone(cached) }
+    if fs.exists(cached) && !is_symlink_path(cached) { return mem.clone(cached) }
   }
   n = 0
   region scratch(label: "core.report_renderer_extract", limit: 8 * 1024 * 1024) {
@@ -106,7 +107,7 @@ fn get_or_extract_embedded_renderer() str in region {
     defer sync.release(&report_cfg)
     cfg.embedded_renderer_path_len = slice.copy(cfg.embedded_renderer_path_buf[..], buf[..n])
   }
-  return #clone(#cast(str, buf[..n]))
+  return mem.clone(#cast(str, buf[..n]))
 }
 
 fn set_report_bun_path(path: str) {
@@ -128,7 +129,7 @@ fn get_report_bun_path() str in region {
     for i in 0..n { buf[i] = cfg.bun_path_buf[i] }
   }
   if n == 0 { return "" }
-  return #clone(#cast(str, buf[..n]))
+  return mem.clone(#cast(str, buf[..n]))
 }
 // Tests flip this to exercise the embedded bundle even inside a repo checkout.
 report_force_embedded_flag: atomic.AtomicU32
@@ -304,7 +305,7 @@ fn encode_report_input_json(snap: *const ReportWorkspaceSnapshot, report_id: i64
   for m in snap.models { size += model_json_size(m) + JsonMemberSize }
   for f in snap.forms { size += model_form_json_size(f) }
 
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "reportId", report_id)
   json.key(&w, "params")
@@ -471,10 +472,10 @@ fn report_text(mime: str, content: []const u8) str in region {
   textual := strings.starts_with(mime, "text/markdown") || strings.starts_with(mime, "text/csv") || strings.starts_with(mime, "application/json")
   if !textual { return "" }
   text := #cast(str, content)
-  if text.len <= ReportTextLimit { return #clone(text) }
+  if text.len <= ReportTextLimit { return mem.clone(text) }
   end := ReportTextLimit
   for end > 0 && (text[end] & 0xC0) == 0x80 { end -= 1 }
-  return #clone(text[..end])
+  return mem.clone(text[..end])
 }
 
 fn step_generate_report(r: *Runner, step: *const json.Value) in region out {
@@ -513,7 +514,7 @@ fn step_generate_report(r: *Runner, step: *const json.Value) in region out {
       ch = ch.next
     }
   }
-  pw := json.writer(#alloc([]u8, size))
+  pw := json.writer(#alloc_many(u8, size))
   json.object_begin(&pw)
   for i in 0..keys.len { json.field(&pw, keys[i], values[i]) }
   json.object_end(&pw)
@@ -556,13 +557,13 @@ fn step_generate_report(r: *Runner, step: *const json.Value) in region out {
           target_ok = false
           break
         }
-        in out { target_title = #clone(page.title) }
+        in out { target_title = mem.clone(page.title) }
       }
     }
     has_snap := false
     snap := ReportWorkspaceSnapshot{}
     if blk.id > 0 && is_report_block(blk) && target_ok {
-      in out { report_name = #clone(report_block_name(blk)) }
+      in out { report_name = mem.clone(report_block_name(blk)) }
       snap = load_report_workspace_snapshot(r.eng, r.req.workspace_id) catch .{}
       has_snap = true
     }

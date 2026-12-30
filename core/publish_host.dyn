@@ -159,8 +159,8 @@ pub fn open_publish_host(path: str, enforce_plans: bool) *PublishHostStore!io.Io
   _ = try orm.exec_sql(&db, "PRAGMA foreign_keys = ON")
   _ = try orm.exec_sql(&db, "PRAGMA busy_timeout = 5000")
   _ = try orm.exec_sql(&db, "PRAGMA cache_size = -16000")
-  _ = orm.exec_sql(&db, "PRAGMA temp_store = MEMORY") catch 0
-  _ = orm.exec_sql(&db, "PRAGMA journal_size_limit = 67108864") catch 0
+  _ = orm.exec_sql(&db, "PRAGMA temp_store = MEMORY") catch {}
+  _ = orm.exec_sql(&db, "PRAGMA journal_size_limit = 67108864") catch {}
 
   _ = try orm.exec_sql(
     &db,
@@ -174,7 +174,7 @@ pub fn open_publish_host(path: str, enforce_plans: bool) *PublishHostStore!io.Io
     &db,
     "CREATE TABLE IF NOT EXISTS ph_sites (id INTEGER PRIMARY KEY AUTOINCREMENT, account_id INTEGER NOT NULL REFERENCES ph_accounts(id) ON DELETE CASCADE, slug TEXT NOT NULL UNIQUE, custom_domain TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', theme TEXT NOT NULL DEFAULT 'auto', accent_color TEXT NOT NULL DEFAULT '', custom_css TEXT NOT NULL DEFAULT '', show_nav INTEGER NOT NULL DEFAULT 1, show_toc INTEGER NOT NULL DEFAULT 1, show_graph INTEGER NOT NULL DEFAULT 1, show_backlinks INTEGER NOT NULL DEFAULT 1, show_search INTEGER NOT NULL DEFAULT 1, show_properties INTEGER NOT NULL DEFAULT 1, allow_indexing INTEGER NOT NULL DEFAULT 0, password_hash TEXT NOT NULL DEFAULT '', auto_update INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)",
   )
-  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_ph_sites_domain ON ph_sites(custom_domain)") catch 0
+  _ = orm.exec_sql(&db, "CREATE INDEX IF NOT EXISTS idx_ph_sites_domain ON ph_sites(custom_domain)") catch {}
   _ = try orm.exec_sql(
     &db,
     "CREATE TABLE IF NOT EXISTS ph_pages (site_id INTEGER NOT NULL REFERENCES ph_sites(id) ON DELETE CASCADE, page_slug TEXT NOT NULL, node_id INTEGER NOT NULL DEFAULT 0, parent_slug TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', cover TEXT NOT NULL DEFAULT '', body_md TEXT NOT NULL DEFAULT '', props_json TEXT NOT NULL DEFAULT '[]', collections_json TEXT NOT NULL DEFAULT '[]', sort_order INTEGER NOT NULL DEFAULT 0, content_hash TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL, PRIMARY KEY (site_id, page_slug))",
@@ -290,7 +290,7 @@ pub fn ph_ensure_owner_token(store: *PublishHostStore, static_token: str) Publis
     th,
     acc_id,
     now,
-  ) catch 0
+  ) catch {}
   return try ph_account_by_id(store, acc_id)
 }
 

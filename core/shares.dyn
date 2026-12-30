@@ -109,45 +109,45 @@ pub fn ensure_share_tables(db: *const orm.Db) !io.IoErr {
     "CREATE TABLE IF NOT EXISTS page_shares (token TEXT PRIMARY KEY, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE, mode TEXT NOT NULL DEFAULT 'single', slug TEXT NOT NULL DEFAULT '', site_title TEXT NOT NULL DEFAULT '', site_description TEXT NOT NULL DEFAULT '', custom_domain TEXT NOT NULL DEFAULT '', theme TEXT NOT NULL DEFAULT 'auto', accent_color TEXT NOT NULL DEFAULT '', custom_css TEXT NOT NULL DEFAULT '', show_nav INTEGER NOT NULL DEFAULT 1, show_toc INTEGER NOT NULL DEFAULT 1, show_graph INTEGER NOT NULL DEFAULT 1, show_backlinks INTEGER NOT NULL DEFAULT 1, show_search INTEGER NOT NULL DEFAULT 1, show_properties INTEGER NOT NULL DEFAULT 1, allow_indexing INTEGER NOT NULL DEFAULT 0, exclude_drafts INTEGER NOT NULL DEFAULT 1, excluded_node_ids_json TEXT NOT NULL DEFAULT '[]', password_hash TEXT NOT NULL DEFAULT '', expires_at TEXT NOT NULL DEFAULT '', auto_update INTEGER NOT NULL DEFAULT 1, remote_host_url TEXT NOT NULL DEFAULT '', remote_site_slug TEXT NOT NULL DEFAULT '', remote_api_token TEXT NOT NULL DEFAULT '', last_synced_at TEXT NOT NULL DEFAULT '', last_synced_hashes_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT '')",
   )
   // Idempotent upgrades for existing vaults created before Trackr Publish.
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN mode TEXT NOT NULL DEFAULT 'single'") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN slug TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN site_title TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN site_description TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN custom_domain TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN theme TEXT NOT NULL DEFAULT 'auto'") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN accent_color TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN custom_css TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_nav INTEGER NOT NULL DEFAULT 1") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_toc INTEGER NOT NULL DEFAULT 1") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_graph INTEGER NOT NULL DEFAULT 1") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_backlinks INTEGER NOT NULL DEFAULT 1") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_search INTEGER NOT NULL DEFAULT 1") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_properties INTEGER NOT NULL DEFAULT 1") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN allow_indexing INTEGER NOT NULL DEFAULT 0") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN exclude_drafts INTEGER NOT NULL DEFAULT 1") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN excluded_node_ids_json TEXT NOT NULL DEFAULT '[]'") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 1") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN remote_host_url TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN remote_site_slug TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN remote_api_token TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN last_synced_at TEXT NOT NULL DEFAULT ''") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN last_synced_hashes_json TEXT NOT NULL DEFAULT '{}'") catch 0
-  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''") catch 0
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN mode TEXT NOT NULL DEFAULT 'single'") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN slug TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN site_title TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN site_description TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN custom_domain TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN theme TEXT NOT NULL DEFAULT 'auto'") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN accent_color TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN custom_css TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_nav INTEGER NOT NULL DEFAULT 1") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_toc INTEGER NOT NULL DEFAULT 1") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_graph INTEGER NOT NULL DEFAULT 1") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_backlinks INTEGER NOT NULL DEFAULT 1") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_search INTEGER NOT NULL DEFAULT 1") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN show_properties INTEGER NOT NULL DEFAULT 1") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN allow_indexing INTEGER NOT NULL DEFAULT 0") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN exclude_drafts INTEGER NOT NULL DEFAULT 1") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN excluded_node_ids_json TEXT NOT NULL DEFAULT '[]'") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN auto_update INTEGER NOT NULL DEFAULT 1") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN remote_host_url TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN remote_site_slug TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN remote_api_token TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN last_synced_at TEXT NOT NULL DEFAULT ''") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN last_synced_hashes_json TEXT NOT NULL DEFAULT '{}'") catch {}
+  _ = orm.exec_sql(db, "ALTER TABLE page_shares ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''") catch {}
 
   _ = orm.exec_sql(
     db,
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_page_shares_node ON page_shares(workspace_id, node_id)",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_page_shares_slug ON page_shares(slug)",
-  ) catch 0
+  ) catch {}
   _ = orm.exec_sql(
     db,
     "CREATE INDEX IF NOT EXISTS idx_page_shares_domain ON page_shares(custom_domain)",
-  ) catch 0
+  ) catch {}
 }
 
 fn bool_i64(b: bool) i64 {
@@ -232,10 +232,10 @@ pub fn hash_share_password(pw: str) str!io.IoErr in region {
   digest: [32]u8
   defer crypto_core.zeroize(digest[..])
   region argon_work(label: "core.share_argon2_hash", limit: 128 * 1024 * 1024) {
-    work := #try_alloc([]u64, password.argon2id_workspace_words(params)) catch { fail .Capacity }
+    work := #try_alloc_many(u64, password.argon2id_workspace_words(params)) catch { fail .Capacity }
     password.argon2id(digest[..], pw, salt[..], params, work) catch { fail .Unsupported }
   }
-  out := #alloc([]u8, 256)
+  out := #alloc_many(u8, 256)
   return #cast(str, password.argon2id_encode(out, params, salt[..], digest[..]))
 }
 
@@ -243,7 +243,7 @@ pub fn verify_share_password(encoded: str, pw: str) bool {
   if encoded.len == 0 { return true }
   words := password.argon2id_verify_words(encoded) catch { return false }
   region argon_work(label: "core.share_argon2_verify", limit: 128 * 1024 * 1024) {
-    work := #try_alloc([]u64, words) catch { return false }
+    work := #try_alloc_many(u64, words) catch { return false }
     return password.argon2id_verify(encoded, pw, work) catch false
   }
 }

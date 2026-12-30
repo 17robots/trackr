@@ -14,16 +14,16 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     // idle memory is still released periodically via PRAGMA shrink_memory.
     _ = try orm.exec_sql(db, "PRAGMA cache_size = -32000")
     _ = try orm.exec_sql(db, "PRAGMA temp_store = MEMORY")
-    _ = orm.exec_sql(db, "PRAGMA journal_size_limit = 67108864") catch 0
+    _ = orm.exec_sql(db, "PRAGMA journal_size_limit = 67108864") catch {}
     // Keep mmap_size = 0 for cross-platform safety (avoids Windows/macOS/network-FS
     // SIGBUS/truncation hazards and allows PRAGMA shrink_memory to reclaim cache cleanly).
-    _ = orm.exec_sql(db, "PRAGMA mmap_size = 0") catch 0
+    _ = orm.exec_sql(db, "PRAGMA mmap_size = 0") catch {}
 
     // Fast-path: vaults already stamped at VaultSchemaStamp skip all redundant
     // migration & CREATE TABLE/INDEX/TRIGGER IF NOT EXISTS DDL on open (API-PERF-10).
     uv_rows := orm.query_sql<IdRow>(db, "PRAGMA user_version") catch []
     if uv_rows.len > 0 && uv_rows[0].id >= VaultSchemaStamp {
-      _ = orm.exec_sql(db, "UPDATE sync_self SET applying = 0 WHERE applying != 0") catch 0
+      _ = orm.exec_sql(db, "UPDATE sync_self SET applying = 0 WHERE applying != 0") catch {}
       return
     }
   }
@@ -61,13 +61,13 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     db,
     "CREATE TABLE IF NOT EXISTS attachment_text (attachment_id INTEGER PRIMARY KEY REFERENCES attachments(id) ON DELETE CASCADE, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, node_id INTEGER REFERENCES nodes(id) ON DELETE SET NULL, filename TEXT NOT NULL DEFAULT '', content_text TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL)",
   )
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachment_text_ws_node ON attachment_text(workspace_id, node_id)") catch 0
-  _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_attachments_node") catch 0
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_node ON attachments(node_id)") catch 0
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_ws_node ON attachments(workspace_id, node_id)") catch 0
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_hash ON attachments(hash)") catch 0
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_ws_hash ON attachments(workspace_id, hash, id)") catch 0
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_ws_id ON attachments(workspace_id, id)") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachment_text_ws_node ON attachment_text(workspace_id, node_id)") catch {}
+  _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_attachments_node") catch {}
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_node ON attachments(node_id)") catch {}
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_ws_node ON attachments(workspace_id, node_id)") catch {}
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_hash ON attachments(hash)") catch {}
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_ws_hash ON attachments(workspace_id, hash, id)") catch {}
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_attachments_ws_id ON attachments(workspace_id, id)") catch {}
 
   // Lexically scoped Models: add nullable `scope_node_id` to `models` and replace the old
   // workspace-only UNIQUE(workspace_id, name) constraint with partial unique indexes so two
@@ -82,7 +82,7 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     }
     if !has_scope_col {
       _ = try orm.exec_sql(db, "PRAGMA foreign_keys = OFF")
-      defer { _ = orm.exec_sql(db, "PRAGMA foreign_keys = ON") catch 0 }
+      defer { _ = orm.exec_sql(db, "PRAGMA foreign_keys = ON") catch {} }
       mtx := try orm.begin(db)
       defer orm.rollback_if_open(&mtx)
       _ = try orm.exec_sql(
@@ -100,28 +100,28 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     _ = orm.exec_sql(
       db,
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_models_global_name ON models(workspace_id, name) WHERE scope_node_id IS NULL",
-    ) catch 0
+    ) catch {}
     _ = orm.exec_sql(
       db,
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_models_scoped_name ON models(workspace_id, scope_node_id, name) WHERE scope_node_id IS NOT NULL",
-    ) catch 0
-    _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_models_scope_node") catch 0
+    ) catch {}
+    _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_models_scope_node") catch {}
     _ = orm.exec_sql(
       db,
       "CREATE INDEX IF NOT EXISTS idx_models_scope_node ON models(scope_node_id)",
-    ) catch 0
+    ) catch {}
     _ = orm.exec_sql(
       db,
       "CREATE INDEX IF NOT EXISTS idx_models_ws_scope_node ON models(workspace_id, scope_node_id)",
-    ) catch 0
+    ) catch {}
   }
 
   if db.dialect == .Postgres {
-    _ = orm.exec_sql(db, "ALTER TABLE models ADD COLUMN IF NOT EXISTS scope_node_id INTEGER REFERENCES nodes(id) ON DELETE CASCADE") catch 0
-    _ = orm.exec_sql(db, "ALTER TABLE models DROP CONSTRAINT IF EXISTS models_workspace_id_name_key") catch 0
-    _ = orm.exec_sql(db, "ALTER TABLE container_blocks ADD COLUMN IF NOT EXISTS trashed TEXT NOT NULL DEFAULT ''") catch 0
-    _ = orm.exec_sql(db, "ALTER TABLE container_blocks ADD COLUMN IF NOT EXISTS trash_before TEXT NOT NULL DEFAULT ''") catch 0
-    _ = orm.exec_sql(db, "ALTER TABLE container_blocks ADD COLUMN IF NOT EXISTS trash_after TEXT NOT NULL DEFAULT ''") catch 0
+    _ = orm.exec_sql(db, "ALTER TABLE models ADD COLUMN IF NOT EXISTS scope_node_id INTEGER REFERENCES nodes(id) ON DELETE CASCADE") catch {}
+    _ = orm.exec_sql(db, "ALTER TABLE models DROP CONSTRAINT IF EXISTS models_workspace_id_name_key") catch {}
+    _ = orm.exec_sql(db, "ALTER TABLE container_blocks ADD COLUMN IF NOT EXISTS trashed TEXT NOT NULL DEFAULT ''") catch {}
+    _ = orm.exec_sql(db, "ALTER TABLE container_blocks ADD COLUMN IF NOT EXISTS trash_before TEXT NOT NULL DEFAULT ''") catch {}
+    _ = orm.exec_sql(db, "ALTER TABLE container_blocks ADD COLUMN IF NOT EXISTS trash_after TEXT NOT NULL DEFAULT ''") catch {}
     try ensure_postgres_indexes(db)
   }
 
@@ -166,19 +166,19 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
       _ = orm.exec_sql(
         db,
         "CREATE TRIGGER IF NOT EXISTS nodes_fts_ai AFTER INSERT ON nodes BEGIN INSERT INTO nodes_fts(rowid, title, body_md) VALUES (new.id, new.title, new.body_md); END",
-      ) catch 0
+      ) catch {}
       _ = orm.exec_sql(
         db,
         "CREATE TRIGGER IF NOT EXISTS nodes_fts_ad AFTER DELETE ON nodes BEGIN INSERT INTO nodes_fts(nodes_fts, rowid, title, body_md) VALUES('delete', old.id, old.title, old.body_md); END",
-      ) catch 0
+      ) catch {}
       // Scope nodes_fts_au to title/body_md updates so metadata touches don't rebuild FTS5 (PERF-02).
-      _ = orm.exec_sql(db, "DROP TRIGGER IF EXISTS nodes_fts_au") catch 0
+      _ = orm.exec_sql(db, "DROP TRIGGER IF EXISTS nodes_fts_au") catch {}
       _ = orm.exec_sql(
         db,
         "CREATE TRIGGER nodes_fts_au AFTER UPDATE OF title, body_md ON nodes BEGIN INSERT INTO nodes_fts(nodes_fts, rowid, title, body_md) VALUES('delete', old.id, old.title, old.body_md); INSERT INTO nodes_fts(rowid, title, body_md) VALUES (new.id, new.title, new.body_md); END",
-      ) catch 0
+      ) catch {}
       if !fts_had_triggers {
-        _ = orm.exec_sql(db, "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')") catch 0
+        _ = orm.exec_sql(db, "INSERT INTO nodes_fts(nodes_fts) VALUES('rebuild')") catch {}
       }
 
       // FTS5 full-text index on node_props(val_text) so property search avoids full table LIKE scans.
@@ -206,17 +206,17 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
         _ = orm.exec_sql(
           db,
           "CREATE TRIGGER IF NOT EXISTS node_props_fts_ai AFTER INSERT ON node_props BEGIN INSERT INTO node_props_fts(rowid, val_text) VALUES (new.rowid, new.val_text); END",
-        ) catch 0
+        ) catch {}
         _ = orm.exec_sql(
           db,
           "CREATE TRIGGER IF NOT EXISTS node_props_fts_ad AFTER DELETE ON node_props BEGIN INSERT INTO node_props_fts(node_props_fts, rowid, val_text) VALUES('delete', old.rowid, old.val_text); END",
-        ) catch 0
+        ) catch {}
         _ = orm.exec_sql(
           db,
           "CREATE TRIGGER IF NOT EXISTS node_props_fts_au AFTER UPDATE OF val_text ON node_props BEGIN INSERT INTO node_props_fts(node_props_fts, rowid, val_text) VALUES('delete', old.rowid, old.val_text); INSERT INTO node_props_fts(rowid, val_text) VALUES (new.rowid, new.val_text); END",
-        ) catch 0
+        ) catch {}
         if !prop_fts_had_triggers {
-          _ = orm.exec_sql(db, "INSERT INTO node_props_fts(node_props_fts) VALUES('rebuild')") catch 0
+          _ = orm.exec_sql(db, "INSERT INTO node_props_fts(node_props_fts) VALUES('rebuild')") catch {}
         }
       }
 
@@ -246,26 +246,26 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
         _ = orm.exec_sql(
           db,
           "CREATE TRIGGER IF NOT EXISTS attachment_text_fts_ai AFTER INSERT ON attachment_text BEGIN INSERT INTO attachment_text_fts(rowid, filename, content_text) VALUES (new.attachment_id, new.filename, new.content_text); END",
-        ) catch 0
+        ) catch {}
         _ = orm.exec_sql(
           db,
           "CREATE TRIGGER IF NOT EXISTS attachment_text_fts_ad AFTER DELETE ON attachment_text BEGIN INSERT INTO attachment_text_fts(attachment_text_fts, rowid, filename, content_text) VALUES('delete', old.attachment_id, old.filename, old.content_text); END",
-        ) catch 0
+        ) catch {}
         _ = orm.exec_sql(
           db,
           "CREATE TRIGGER IF NOT EXISTS attachment_text_fts_au AFTER UPDATE OF filename, content_text ON attachment_text BEGIN INSERT INTO attachment_text_fts(attachment_text_fts, rowid, filename, content_text) VALUES('delete', old.attachment_id, old.filename, old.content_text); INSERT INTO attachment_text_fts(rowid, filename, content_text) VALUES (new.attachment_id, new.filename, new.content_text); END",
-        ) catch 0
+        ) catch {}
         if !att_fts_had_triggers {
-          _ = orm.exec_sql(db, "INSERT INTO attachment_text_fts(attachment_text_fts) VALUES('rebuild')") catch 0
+          _ = orm.exec_sql(db, "INSERT INTO attachment_text_fts(attachment_text_fts) VALUES('rebuild')") catch {}
         }
       }
     }
     // Covering / ordering indexes eliminating TEMP B-TREE sorts on bootstrap, node lists, and blocks.
-    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_nodes_ws_id ON nodes(workspace_id, id)") catch 0
-    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_props_ws_node_key ON node_props(workspace_id, node_id, key)") catch 0
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_nodes_ws_id ON nodes(workspace_id, id)") catch {}
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_props_ws_node_key ON node_props(workspace_id, node_id, key)") catch {}
     // Drop exact duplicates of idx_props_ws_key_text / idx_props_ws_key_num from 001_init.sql.
-    _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_node_props_ws_key_text") catch 0
-    _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_node_props_ws_key_num") catch 0
+    _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_node_props_ws_key_text") catch {}
+    _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_node_props_ws_key_num") catch {}
   }
 
   // Change-log triggers read the current columns, so they go in last. Before
@@ -278,20 +278,20 @@ pub fn run_migrations(db: *const orm.Db) !io.IoErr in region {
     try add_column_if_missing(db, "container_blocks", "trashed", "TEXT NOT NULL DEFAULT ''")
     try add_column_if_missing(db, "container_blocks", "trash_before", "TEXT NOT NULL DEFAULT ''")
     try add_column_if_missing(db, "container_blocks", "trash_after", "TEXT NOT NULL DEFAULT ''")
-    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_trashed_container ON container_blocks(workspace_id, trashed, container_id, id)") catch 0
-    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_kind_trashed ON container_blocks(workspace_id, kind, trashed)") catch 0
-    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_id)") catch 0
-    _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_nodes_ws_kind") catch 0
-    _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_events_ws_type_node") catch 0
-    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_events_ws_type_node_at ON events_log(workspace_id, event_type, node_id, created_at)") catch 0
-    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_node_models_model ON node_models(model_id)") catch 0
-    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_automation_matches_node ON automation_matches(node_id)") catch 0
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_trashed_container ON container_blocks(workspace_id, trashed, container_id, id)") catch {}
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_blocks_ws_kind_trashed ON container_blocks(workspace_id, kind, trashed)") catch {}
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_id)") catch {}
+    _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_nodes_ws_kind") catch {}
+    _ = orm.exec_sql(db, "DROP INDEX IF EXISTS idx_events_ws_type_node") catch {}
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_events_ws_type_node_at ON events_log(workspace_id, event_type, node_id, created_at)") catch {}
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_node_models_model ON node_models(model_id)") catch {}
+    _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_automation_matches_node ON automation_matches(node_id)") catch {}
     try ensure_relay_sync_table(db)
     try ensure_sync_tables(db)
     try ensure_prop_time_triggers(db)
-    _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('block_templates')") catch 0
-    _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('columns_blocks')") catch 0
-    _ = orm.exec_sql(db, "PRAGMA user_version = 1827") catch 0
+    _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('block_templates')") catch {}
+    _ = orm.exec_sql(db, "INSERT OR IGNORE INTO pending_sweeps (name) VALUES ('columns_blocks')") catch {}
+    _ = orm.exec_sql(db, "PRAGMA user_version = 1827") catch {}
     try orm.commit(&tx)
   }
 }

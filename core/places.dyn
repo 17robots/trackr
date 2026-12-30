@@ -146,9 +146,9 @@ fn put_in_stack(now: []const RowItem, was: []const RowItem, at: usize, id: i64) 
 }
 
 fn copy_columns(cols: []const RowColumn) []RowColumn in region {
-  out := #alloc([]RowColumn, cols.len)
+  out := #alloc_many(RowColumn, cols.len)
   for c in 0..cols.len {
-    items := #alloc([]RowItem, cols[c].items.len)
+    items := #alloc_many(RowItem, cols[c].items.len)
     for i in 0..items.len { items[i] = cols[c].items[i] }
     out[c] = .{ w: cols[c].w, items: items }
   }
@@ -219,7 +219,7 @@ fn put_in_row(now: []const RowColumn, was: []const RowColumn, spot: BlockSpot, i
     cols[last].items = insert_item(cols[last].items, cols[last].items.len, block_item(id))
     return cols
   }
-  items := #alloc([]RowItem, 1)
+  items := #alloc_many(RowItem, 1)
   items[0] = block_item(id)
   out: [..]RowColumn
   #reserve(&out, cols.len + 1)

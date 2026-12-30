@@ -111,7 +111,7 @@ fn ascii_lower_key(s: str) str in region {
     }
   }
   if !has_upper { return s }
-  buf := #alloc([]u8, s.len)
+  buf := #alloc_many(u8, s.len)
   for i in 0..s.len {
     c := s[i]
     if c >= 'A' && c <= 'Z' { c = c + 32 }
@@ -866,7 +866,7 @@ fn try_run_block_collection_query_sql(
   #push(&sel_params, .Int(offset))
 
   page_nodes := try sqlite_scan_nodes(eng, strings.text(&sel_b), sel_params[..])
-  page_omitted := #alloc([]bool, page_nodes.len)
+  page_omitted := #alloc_many(bool, page_nodes.len)
   if q.omit_body {
     for i in 0..page_nodes.len { page_omitted[i] = true }
   }
@@ -921,10 +921,7 @@ fn run_block_collection_query_in_memory(eng: *const Engine, q: BlockCollectionQu
 
   for i in 0..pre.nodes.len {
     n := pre.nodes[i]
-    if hidden.len > 0 {
-      is_hid := hidden[n.id] catch false
-      if is_hid { continue }
-    }
+    if hidden.len > 0 && (n.id in hidden) { continue }
     nprops: []const NodeProp
     if props_sorted {
       nprops = prop_slice_for_node_sorted(pre.props, n.id)
@@ -962,13 +959,13 @@ fn run_block_collection_query_in_memory(eng: *const Engine, q: BlockCollectionQu
     add_agg_sample(&summary, agg_has_num, agg_num)
     if group_by.len > 0 {
       gkey := ascii_lower_key(gval)
-      if gkey in group_index {
-        gi := group_index[gkey] catch 0
-        add_agg_sample(&group_list[gi].stats, agg_has_num, agg_num)
+      gp := #get(&group_index, gkey) catch nil
+      if gp != nil {
+        add_agg_sample(&group_list[gp.*].stats, agg_has_num, agg_num)
       } else {
         b := QueryGroupBucket{ value: gval, stats: .{} }
         add_agg_sample(&b.stats, agg_has_num, agg_num)
-        group_index[gkey] = group_list.len
+        #set(&group_index, gkey, group_list.len)
         #push(&group_list, b)
       }
     }
@@ -1005,8 +1002,8 @@ fn run_block_collection_query_in_memory(eng: *const Engine, q: BlockCollectionQu
   if end_u > matched.len { end_u = matched.len }
 
   page_len := end_u - start_u
-  page_nodes := #alloc([]Node, page_len)
-  page_omitted := #alloc([]bool, page_len)
+  page_nodes := #alloc_many(Node, page_len)
+  page_omitted := #alloc_many(bool, page_len)
   page_id_set: map[i64]bool
   defer #clear(&page_id_set)
   if page_len > 0 { #reserve(&page_id_set, page_len) }
@@ -1016,7 +1013,7 @@ fn run_block_collection_query_in_memory(eng: *const Engine, q: BlockCollectionQu
     if orig_i < pre.body_omitted.len {
       page_omitted[j] = pre.body_omitted[orig_i]
     }
-    page_id_set[pre.nodes[orig_i].id] = true
+    #set(&page_id_set, pre.nodes[orig_i].id, true)
   }
 
   page_models: [..]NodeModelRow

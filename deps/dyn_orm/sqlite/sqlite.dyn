@@ -5,6 +5,7 @@
 
 use "core/bytes"
 use "core/io"
+use "core/mem"
 use "core/slice"
 use "core/strings"
 use sq "vendor/sqlite"
@@ -158,11 +159,11 @@ fn bind_orm_params(stmt: *sq.Statement, params: []const orm.Value) !io.IoErr {
 fn run_query_stmt(stmt: *sq.Statement, params: []const orm.Value) orm.ResultSet!io.IoErr in region {
   try bind_orm_params(stmt, params)
   ncols := sq.column_count(stmt)
-  cols := #alloc([]str, ncols)
+  cols := #alloc_many(str, ncols)
   for ci in 0..ncols {
     cname := sq.column_name(stmt, ci)
     if cname.len != 0 {
-      cols[ci] = #clone(cname)
+      cols[ci] = mem.clone(cname)
     } else {
       cols[ci] = ""
     }
@@ -173,7 +174,7 @@ fn run_query_stmt(stmt: *sq.Statement, params: []const orm.Value) orm.ResultSet!
     st := try sq.step(stmt)
     if st == .Done { break }
     if st != .Row { fail .InvalidInput }
-    cells := #alloc([]orm.Value, ncols)
+    cells := #alloc_many(orm.Value, ncols)
     for cidx in 0..ncols {
       col := try sq.column(stmt, cidx)
       case col.kind {
@@ -184,14 +185,14 @@ fn run_query_stmt(stmt: *sq.Statement, params: []const orm.Value) orm.ResultSet!
           if col.bytes.len == 0 {
             cells[cidx] = .Text("")
           } else {
-            cells[cidx] = .Text(#clone(strings.from_bytes(col.bytes)))
+            cells[cidx] = .Text(mem.clone(strings.from_bytes(col.bytes)))
           }
         }
         .Blob => {
           if col.bytes.len == 0 {
             cells[cidx] = .Blob("")
           } else {
-            cells[cidx] = .Blob(#clone(col.bytes))
+            cells[cidx] = .Blob(mem.clone(col.bytes))
           }
         }
       }
@@ -303,7 +304,8 @@ fn sqlite_close(conn: *Conn) {
 // Opens a SQLite database (":memory:" or file path) and returns an orm.Db.
 pub fn open(path: str) orm.Db!io.IoErr in region {
   raw_db := try sq.open(path)
-  conn := #alloc(Conn{ db: raw_db, owned: true })
+  conn := #alloc(Conn)
+  conn.* = .{ db: raw_db, owned: true }
   return orm.make_db<Conn>(.Sqlite, conn, sqlite_exec, sqlite_query, sqlite_close, nil)
 }
 
@@ -311,7 +313,8 @@ pub fn open(path: str) orm.Db!io.IoErr in region {
 // caller_serialized: true when the caller strictly serializes all DB access).
 pub fn open_with_options(path: str, options: sq.OpenOptions) orm.Db!io.IoErr in region {
   raw_db := try sq.open_str_with_options(path, options)
-  conn := #alloc(Conn{ db: raw_db, owned: true })
+  conn := #alloc(Conn)
+  conn.* = .{ db: raw_db, owned: true }
   return orm.make_db<Conn>(.Sqlite, conn, sqlite_exec, sqlite_query, sqlite_close, nil)
 }
 
@@ -319,7 +322,8 @@ pub fn open_with_options(path: str, options: sq.OpenOptions) orm.Db!io.IoErr in 
 // The caller retains ownership of raw_db; orm.close() finalizes cached
 // statements and detaches without closing raw_db.
 pub fn wrap(raw_db: sq.Database) orm.Db in region {
-  conn := #alloc(Conn{ db: raw_db, owned: false })
+  conn := #alloc(Conn)
+  conn.* = .{ db: raw_db, owned: false }
   return orm.make_db<Conn>(.Sqlite, conn, sqlite_exec, sqlite_query, sqlite_close, nil)
 }
 

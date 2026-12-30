@@ -973,7 +973,7 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                   ? "ghost-tool collection-desktop-only base-secondary-tool active"
                   : "ghost-tool collection-desktop-only base-secondary-tool"
               }
-              title={`Collection entry page width: ${props.itemWidth === "full" ? "Full" : "Standard"} (Shift+W)`}
+              title={`Collection & entry page width: ${props.itemWidth === "full" ? "Full" : "Standard"} (Shift+W)`}
               onClick={() => props.onToggleItemWidth?.()}
             >
               {props.itemWidth === "full" ? "↔ Full" : "↔ Std"}

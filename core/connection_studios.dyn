@@ -84,12 +84,12 @@ pub fn ensure_connection_studio_tables(db: *const orm.Db) !io.IoErr in region {
     db,
     "CREATE TABLE IF NOT EXISTS connection_inputs (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, connection_name TEXT NOT NULL DEFAULT '', container_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, event_kind TEXT NOT NULL DEFAULT 'custom_poll', config_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL)",
   )
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_conn_inputs_ws ON connection_inputs(workspace_id, connection_name)") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_conn_inputs_ws ON connection_inputs(workspace_id, connection_name)") catch {}
   try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS connection_outputs (id INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, connection_name TEXT NOT NULL DEFAULT '', container_id INTEGER NOT NULL DEFAULT 0, name TEXT NOT NULL, action_kind TEXT NOT NULL DEFAULT 'custom_http', config_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL)",
   )
-  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_conn_outputs_ws ON connection_outputs(workspace_id, connection_name)") catch 0
+  _ = orm.exec_sql(db, "CREATE INDEX IF NOT EXISTS idx_conn_outputs_ws ON connection_outputs(workspace_id, connection_name)") catch {}
   try exec_ddl_dialect(
     db,
     "CREATE TABLE IF NOT EXISTS connection_resources (workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE, connection_name TEXT NOT NULL, resources_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL, PRIMARY KEY (workspace_id, connection_name))",
@@ -263,7 +263,7 @@ pub fn save_cached_connection_resources(eng: *Engine, workspace_id: i64, connect
     connection_name,
     resources_json,
     now_iso(),
-  ) catch 0
+  ) catch {}
 }
 
 pub fn invalidate_connection_resources(eng: *Engine, workspace_id: i64, connection_name: str) {
@@ -272,7 +272,7 @@ pub fn invalidate_connection_resources(eng: *Engine, workspace_id: i64, connecti
     "DELETE FROM connection_resources WHERE workspace_id = {} AND connection_name = {}",
     workspace_id,
     connection_name,
-  ) catch 0
+  ) catch {}
 }
 
 fn cached_resources_fresh(cached: *const ConnectionResourcesRow, now_unix: i64) bool {
@@ -805,7 +805,7 @@ pub fn compile_connection_output_request(
         return .{ ok: false, error: "Email output requires at least one To recipient" }
       }
       html := cs_markdown_to_email_html(body_md)
-      w := json.writer(#alloc([]u8, (to_raw.len + cc_raw.len + bcc_raw.len + subj.len + html.len) * 6 + 512))
+      w := json.writer(#alloc_many(u8, (to_raw.len + cc_raw.len + bcc_raw.len + subj.len + html.len) * 6 + 512))
       if is_draft {
         json.object_begin(&w)
         json.field(&w, "subject", subj)
@@ -856,7 +856,7 @@ pub fn compile_connection_output_request(
       msg_id := cs_safe_path_seg(cs_render_value(cs_str(cfg, "messageId"), params, account_email, tz_default, scope, has_scope))
       comment := cs_render_value(cs_str(cfg, "body"), params, account_email, tz_default, scope, has_scope)
       if msg_id.len == 0 { return .{ ok: false, error: "Reply output requires a Message ID" } }
-      w := json.writer(#alloc([]u8, comment.len * 6 + 128))
+      w := json.writer(#alloc_many(u8, comment.len * 6 + 128))
       json.object_begin(&w)
       json.field(&w, "comment", comment)
       json.object_end(&w)
@@ -882,7 +882,7 @@ pub fn compile_connection_output_request(
       teams := cs_bool(cfg, "isOnlineMeeting")
       if title.len == 0 { return .{ ok: false, error: "Calendar event requires a Title" } }
       html := cs_markdown_to_email_html(body_md)
-      w := json.writer(#alloc([]u8, (title.len + start_dt.len + end_dt.len + loc.len + att.len + html.len) * 6 + 512))
+      w := json.writer(#alloc_many(u8, (title.len + start_dt.len + end_dt.len + loc.len + att.len + html.len) * 6 + 512))
       json.object_begin(&w)
       json.field(&w, "subject", title)
       json.key(&w, "start")
@@ -936,7 +936,7 @@ pub fn compile_connection_output_request(
       tz := cs_render_value(cs_str(cfg, "timeZone"), params, account_email, tz_default, scope, has_scope)
       if tz.len == 0 { tz = tz_default }
       body_md := cs_render_value(cs_str(cfg, "body"), params, account_email, tz_default, scope, has_scope)
-      w := json.writer(#alloc([]u8, (title.len + start_dt.len + end_dt.len + body_md.len) * 6 + 384))
+      w := json.writer(#alloc_many(u8, (title.len + start_dt.len + end_dt.len + body_md.len) * 6 + 384))
       json.object_begin(&w)
       if title.len > 0 { json.field(&w, "subject", title) }
       if start_dt.len > 0 {
@@ -978,7 +978,7 @@ pub fn compile_connection_output_request(
       assignees := cs_split_csv(cs_render_value(cs_str(cfg, "assignees"), params, account_email, tz_default, scope, has_scope))
       if repo.len == 0 || !strings.contains(repo, "/") { return .{ ok: false, error: "GitHub Create Issue requires a repo (owner/name)" } }
       if title.len == 0 { return .{ ok: false, error: "GitHub Create Issue requires a Title" } }
-      w := json.writer(#alloc([]u8, (title.len + body.len) * 6 + (labels.len + assignees.len) * 64 + 256))
+      w := json.writer(#alloc_many(u8, (title.len + body.len) * 6 + (labels.len + assignees.len) * 64 + 256))
       json.object_begin(&w)
       json.field(&w, "title", title)
       if body.len > 0 { json.field(&w, "body", body) }
@@ -1014,7 +1014,7 @@ pub fn compile_connection_output_request(
       labels := cs_split_csv(cs_render_value(cs_str(cfg, "labels"), params, account_email, tz_default, scope, has_scope))
       if repo.len == 0 || !strings.contains(repo, "/") { return .{ ok: false, error: "GitHub Update Issue requires a repo (owner/name)" } }
       if num.len == 0 { return .{ ok: false, error: "GitHub Update Issue requires an Issue #" } }
-      w := json.writer(#alloc([]u8, (title.len + body.len + state.len) * 6 + labels.len * 64 + 256))
+      w := json.writer(#alloc_many(u8, (title.len + body.len + state.len) * 6 + labels.len * 64 + 256))
       json.object_begin(&w)
       if state.len > 0 { json.field(&w, "state", state) }
       if title.len > 0 { json.field(&w, "title", title) }
@@ -1043,7 +1043,7 @@ pub fn compile_connection_output_request(
       if repo.len == 0 || !strings.contains(repo, "/") { return .{ ok: false, error: "GitHub Comment requires a repo (owner/name)" } }
       if num.len == 0 { return .{ ok: false, error: "GitHub Comment requires an Issue #" } }
       if body.len == 0 { return .{ ok: false, error: "GitHub Comment requires a Body" } }
-      w := json.writer(#alloc([]u8, body.len * 6 + 128))
+      w := json.writer(#alloc_many(u8, body.len * 6 + 128))
       json.object_begin(&w)
       json.field(&w, "body", body)
       json.object_end(&w)
@@ -1069,7 +1069,7 @@ pub fn compile_connection_output_request(
       body := cs_render_value(cs_str(cfg, "body"), params, account_email, tz_default, scope, has_scope)
       att := cs_split_csv(cs_render_value(cs_str(cfg, "attendees"), params, account_email, tz_default, scope, has_scope))
       if title.len == 0 { return .{ ok: false, error: "Google Calendar Event requires a Title" } }
-      w := json.writer(#alloc([]u8, (title.len + start_dt.len + end_dt.len + loc.len + body.len) * 6 + att.len * 80 + 384))
+      w := json.writer(#alloc_many(u8, (title.len + start_dt.len + end_dt.len + loc.len + body.len) * 6 + att.len * 80 + 384))
       json.object_begin(&w)
       json.field(&w, "summary", title)
       if loc.len > 0 { json.field(&w, "location", loc) }
@@ -1112,7 +1112,7 @@ pub fn compile_connection_output_request(
       if text.len == 0 && title.len == 0 { return .{ ok: false, error: "Slack Message requires a message body" } }
       fallback := text
       if title.len > 0 && text.len > 0 { fallback = strings.format("*{}*\n{}", title, text) } else if title.len > 0 { fallback = title }
-      w := json.writer(#alloc([]u8, (ch.len + fallback.len) * 6 + 256))
+      w := json.writer(#alloc_many(u8, (ch.len + fallback.len) * 6 + 256))
       json.object_begin(&w)
       json.field(&w, "channel", ch)
       json.field(&w, "text", fallback)
@@ -1459,7 +1459,7 @@ pub fn discover_connection_resources(
   pack_groups_bytes: usize = 0
   for pg in pack_groups { pack_groups_bytes += pg.len + 4 }
   size: usize = 512 + account.len * 6 + timezone.len * 6 + (grp1.len + grp2.len) * 160 + pack_groups_bytes
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "ok", true)
   json.field(&w, "provider", conn.provider)

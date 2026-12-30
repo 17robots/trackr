@@ -3,6 +3,7 @@
 // collections and locked rows can still be mutated by authorized automations).
 
 use json "core/encoding/json"
+use "core/mem"
 use "core/slice"
 use "core/strings"
 use orm "../deps/dyn_orm/orm"
@@ -391,7 +392,7 @@ fn encode_perm_blocks_cache(blocks: []const ContainerBlock) str in region {
   for b in blocks {
     size += 96 + b.kind.len * 2 + b.config_dcf.len * 6
   }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.array_begin(&w)
   for b in blocks {
     json.object_begin(&w)
@@ -418,8 +419,8 @@ fn decode_perm_blocks_cache(raw: []const u8) []ContainerBlock in region {
       id: json.get<i64>(item, "id") catch 0,
       workspace_id: json.get<i64>(item, "ws") catch 0,
       container_id: json.get<i64>(item, "cid") catch 0,
-      kind: #clone(json.get<str>(item, "k") catch ""),
-      config_dcf: #clone(json.get<str>(item, "c") catch ""),
+      kind: mem.clone(json.get<str>(item, "k") catch ""),
+      config_dcf: mem.clone(json.get<str>(item, "c") catch ""),
     })
   }
   return out[..]
@@ -767,12 +768,12 @@ pub fn check_edit_node_collections_with_ctx(
       if already_template && clearing_template {
         cerr := collection_allows_create(&p, resulting_props, role, username, is_admin)
         if cerr.len > 0 {
-          in out { return #clone(cerr) }
+          in out { return mem.clone(cerr) }
         }
       }
       err := collection_allows_edit(&p, props, patch_props, delete_keys, role, username, is_admin)
       if err.len > 0 {
-        in out { return #clone(err) }
+        in out { return mem.clone(err) }
       }
     }
   }
@@ -987,7 +988,7 @@ pub fn check_subtree_trash_perms(
   #reserve(&seeds, node_ids.len)
   for nid in node_ids {
     if nid <= 0 || (nid in seed_seen) { continue }
-    seed_seen[nid] = true
+    #set(&seed_seen, nid, true)
     #push(&seeds, nid)
   }
   if seeds.len == 0 { return "" }
@@ -1017,7 +1018,7 @@ pub fn check_subtree_trash_perms(
       in out {
         for r in rows {
           if r.id > 0 && !(r.id in sub_seen) {
-            sub_seen[r.id] = true
+            #set(&sub_seen, r.id, true)
             #push(&sub_nodes, r)
             #push(&sub_ids, r.id)
           }
@@ -1050,7 +1051,7 @@ pub fn check_subtree_trash_perms(
   // 3. Verify collection row-edit / owner / lock rules across subtree (precomputing
   //    effective collection perms once and batch-loading node_props per chunk).
   if ctx.collection_blocks.len > 0 {
-    eff_perms := #alloc([]CollectionPerms, ctx.collection_blocks.len)
+    eff_perms := #alloc_many(CollectionPerms, ctx.collection_blocks.len)
     for ci in 0..ctx.collection_blocks.len {
       eff_perms[ci] = effective_collection_perms_known(eng, ws_id, &ctx.collection_blocks[ci], ctx.has_policies)
     }
@@ -1090,7 +1091,7 @@ pub fn check_subtree_trash_perms(
             if !block_matches_target(&ctx.collection_blocks[ci], tag, nr.parent_id) { continue }
             err := collection_allows_edit(&eff_perms[ci], props, [], [], role, username, is_admin)
             if err.len > 0 {
-              in out { return #clone(err) }
+              in out { return mem.clone(err) }
             }
           }
         }

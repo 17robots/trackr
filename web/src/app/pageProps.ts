@@ -3,6 +3,7 @@
 
 import { createMemo, type Accessor, type Setter } from "solid-js";
 import {
+  encodeFlatDcf,
   isTemplateNode,
   parseFlatDcf,
   type Attachment,
@@ -24,7 +25,7 @@ import type { PageSettingsTab, PageSettingsViewProps } from "../PageSettingsView
 import type { BlockHandlers } from "../canvas/blockSurface";
 import type { NodePageViewProps } from "../NodePageView";
 import type { PeekEditKey } from "../PagePeek";
-import type { PageView } from "../pageView";
+import { isCollectionPage, type PageView } from "../pageView";
 import type { ReportDef, ImportedEntry } from "../reports";
 import type {
   NewPageModalState,
@@ -427,7 +428,21 @@ export function createPageProps(deps: PagePropsDeps) {
       onRenamePage: async (nextTitle: string) => {
         await handleQuickRename(page(), nextTitle);
       },
-      onToggleFullWidth: (fw: boolean) => void handleQuickPropChange(page(), "full_width", fw),
+      onToggleFullWidth: (fw: boolean) => {
+        const cur = page();
+        if (isCollectionPage(cur)) {
+          void handleQuickPropChange(cur, "full_width", fw ? true : "");
+          const db = canvasBlocksForNode(cur.id).find((b) => b.kind === "collection");
+          if (db) {
+            const nextCfg = parseFlatDcf(db.config_dcf);
+            nextCfg.item_width = fw ? "full" : "standard";
+            void commitBlock({ ...db, config_dcf: encodeFlatDcf(nextCfg) });
+          }
+          return;
+        }
+        void handleQuickPropChange(cur, "full_width", fw);
+      },
+      onToggleHideTitle: (hide: boolean) => void handleQuickPropChange(page(), "_hide_title", hide ? "true" : ""),
       onMovePage: () => setMoveNodeTarget(page()),
       onSaveAsTemplate: () => handleSavePageAsTemplate(page()),
       onDeleteTemplate: (tpl: TrackrNode) => handleDeletePageNode(tpl),

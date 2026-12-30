@@ -81,7 +81,7 @@ pub fn derive_vault_keys_with_iters(
     if salt_bytes.len < 8 || salt_bytes.len > 256 { fail .InvalidInput }
     master: [32]u8
     defer crypto_core.zeroize(master[..])
-    scratch := #try_alloc([]u8, salt_bytes.len + 4) catch { fail .InvalidInput }
+    scratch := #try_alloc_many(u8, salt_bytes.len + 4) catch { fail .InvalidInput }
     password.pbkdf2_sha256(master[..], passphrase, salt_bytes, iterations, scratch) catch { fail .InvalidInput }
     in out {
       return try expand_subkeys(master[..], salt_bytes, strings.trim(salt_hex))
@@ -149,7 +149,7 @@ pub fn seal_bytes_with_nonce(
   plaintext: []const u8,
 ) []u8!io.IoErr in region {
   if key.len != 32 || nonce_in.len != NonceBytes { fail .InvalidInput }
-  out := #try_alloc([]u8, HeaderBytes + plaintext.len) catch { fail .Capacity }
+  out := #try_alloc_many(u8, HeaderBytes + plaintext.len) catch { fail .Capacity }
   out[0] = E2eeEnvelopeVersion
   nonce := out[1..1 + NonceBytes]
   tag := out[1 + NonceBytes..HeaderBytes]
@@ -172,7 +172,7 @@ pub fn open_bytes(key: []const u8, aad: []const u8, envelope: []const u8) []u8!i
   nonce := envelope[1..1 + NonceBytes]
   tag := envelope[1 + NonceBytes..HeaderBytes]
   ct := envelope[HeaderBytes..]
-  plain := #try_alloc([]u8, ct.len) catch { fail .Capacity }
+  plain := #try_alloc_many(u8, ct.len) catch { fail .Capacity }
   aesgcm.open(plain, ct, tag, aad, key, nonce) catch {
     crypto_core.zeroize(plain)
     fail .PermissionDenied

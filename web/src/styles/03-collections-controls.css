@@ -155,14 +155,14 @@
 }
 
 .table-add-col-th {
-  width: auto;
+  width: 36px;
   min-width: 36px;
   padding: 4px 6px !important;
   text-align: left;
 }
 
 .table-add-col-td {
-  width: auto;
+  width: 36px;
   min-width: 36px;
   padding: 0 !important;
 }
@@ -291,6 +291,90 @@
 
 :is(.expanded-block, .collection-block.fullpage) .board-col {
   min-height: 100%;
+}
+
+/* Edge-to-edge full-width collection pages (when Full width / ↔ Full is active) */
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage {
+  padding: 0;
+}
+
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage .base-header {
+  padding: 5px 14px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage .base-filter-bar {
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage .table-subitem-bar {
+  padding: 4px 14px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage .table-wrap {
+  border-left: none;
+  border-right: none;
+  border-top: none;
+  border-radius: 0;
+}
+
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage table.data-table th:first-child,
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage table.data-table td.table-name-cell,
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage table.data-table tbody td:first-child,
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage table.data-table tfoot td.table-summary-count {
+  padding-left: 14px;
+}
+
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage .base-load-more-bar {
+  padding: 8px 14px 10px;
+}
+
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage .base-body > :is(
+  .tracker-view,
+  .split-view,
+  .atlas-view,
+  .cgraph-view,
+  .chr-root
+) {
+  border-left: none;
+  border-right: none;
+  border-top: none;
+  border-radius: 0;
+}
+
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage .base-body > :is(
+  .split-view,
+  .atlas-view,
+  .cgraph-view,
+  .chr-root
+) {
+  border-bottom: none;
+}
+
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage .base-body > :is(
+  .chart-view,
+  .heatmap-view
+) {
+  border: none;
+  border-radius: 0;
+  padding: 12px 14px;
+}
+
+.node-page-inner.fullpage-db.full-bleed .collection-block.fullpage .base-body > :is(
+  .board-view,
+  .list-view,
+  .cards-view,
+  .calendar-view,
+  .timeline-view,
+  .feed-view,
+  .matrix-view,
+  .tree-view,
+  .lightbox-view
+) {
+  padding: 10px 14px 14px;
 }
 
 /* Typed Property Picker & Column Type Glyphs */

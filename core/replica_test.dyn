@@ -131,7 +131,7 @@ fn test_replica_device_syncs_with_home() {
     testing.expect(fresh.id > DeviceSpan && fresh.id < 2 * DeviceSpan, "device pages get ids in its range")
     testing.expect(delete_for_good(dev, ws.id, gone.id), "delete on device failed")
     edit_body(home, ws.id, doc.id, "a\nb\nc\nd\nE\n")
-    _ = update_node(home, .{ workspace_id: ws.id, id: doc.id, title: orm.some<str>("Plan v2"), actor: "test" }) catch .{}
+    _ = update_node(home, .{ workspace_id: ws.id, id: doc.id, title: orm.some<str>("Plan v2"), actor: "test" }) catch {}
     home_page := create_node(home, .{ workspace_id: ws.id, title: "From home", view_mode: "grid" }) catch .{}
     testing.expect(home_page.id > 0 && home_page.id < DeviceSpan, "home pages stay in home's range")
 

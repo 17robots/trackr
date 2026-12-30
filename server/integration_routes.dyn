@@ -36,7 +36,7 @@ fn integration_pack_size(p: *const core.IntegrationPackInfo) usize {
 }
 
 fn encode_integration_pack(p: *const core.IntegrationPackInfo) str in region {
-  w := json.writer(#alloc([]u8, integration_pack_size(p)))
+  w := json.writer(#alloc_many(u8, integration_pack_size(p)))
   write_integration_pack(&w, p)
   return json.finish(&w) catch "{}"
 }
@@ -44,7 +44,7 @@ fn encode_integration_pack(p: *const core.IntegrationPackInfo) str in region {
 fn encode_integration_packs(list: []const core.IntegrationPackInfo) str in region {
   size: usize = 256 + core.DEFAULT_COMMUNITY_REGISTRY_URL.len * 6
   for p in list { size += integration_pack_size(&p) }
-  w := json.writer(#alloc([]u8, size))
+  w := json.writer(#alloc_many(u8, size))
   json.object_begin(&w)
   json.field(&w, "registry_url", core.DEFAULT_COMMUNITY_REGISTRY_URL)
   json.key(&w, "packs")
@@ -191,7 +191,7 @@ fn handle_install_integration_url(res: *http.Response, req: *const http.Request,
       return
     }
     if preview {
-      w := json.writer(#alloc([]u8, manifest_json.len + url.len * 6 + 128))
+      w := json.writer(#alloc_many(u8, manifest_json.len + url.len * 6 + 128))
       json.object_begin(&w)
       json.field(&w, "ok", true)
       json.field(&w, "source_url", url)
@@ -267,7 +267,7 @@ fn handle_community_integrations_registry(res: *http.Response, req: *const http.
     reply := core.safe_http_request(reg_url, "GET", hdrs[..], "", false) catch {
       fallback_entries := "[]"
       if is_default_reg { fallback_entries = FALLBACK_COMMUNITY_ENTRIES_JSON }
-      w := json.writer(#alloc([]u8, reg_url.len * 6 + fallback_entries.len + 256))
+      w := json.writer(#alloc_many(u8, reg_url.len * 6 + fallback_entries.len + 256))
       json.object_begin(&w)
       json.field(&w, "ok", is_default_reg)
       json.field(&w, "offline", true)
@@ -281,7 +281,7 @@ fn handle_community_integrations_registry(res: *http.Response, req: *const http.
     if reply.status < 200 || reply.status >= 300 {
       fallback_entries := "[]"
       if is_default_reg { fallback_entries = FALLBACK_COMMUNITY_ENTRIES_JSON }
-      w := json.writer(#alloc([]u8, reg_url.len * 6 + fallback_entries.len + 256))
+      w := json.writer(#alloc_many(u8, reg_url.len * 6 + fallback_entries.len + 256))
       json.object_begin(&w)
       json.field(&w, "ok", is_default_reg)
       json.field(&w, "offline", false)
@@ -297,7 +297,7 @@ fn handle_community_integrations_registry(res: *http.Response, req: *const http.
     entries := json.object_get(doc, "entries")
     if !json.is_array(entries) { entries = json.object_get(doc, "packs") }
     if !json.is_array(entries) {
-      w := json.writer(#alloc([]u8, reg_url.len * 6 + 192))
+      w := json.writer(#alloc_many(u8, reg_url.len * 6 + 192))
       json.object_begin(&w)
       json.field(&w, "ok", false)
       json.field(&w, "registry_url", reg_url)
@@ -308,7 +308,7 @@ fn handle_community_integrations_registry(res: *http.Response, req: *const http.
       return
     }
     entries_raw := json.encode(entries)
-    w := json.writer(#alloc([]u8, entries_raw.len + reg_url.len * 6 + 192))
+    w := json.writer(#alloc_many(u8, entries_raw.len + reg_url.len * 6 + 192))
     json.object_begin(&w)
     json.field(&w, "ok", true)
     json.field(&w, "registry_url", reg_url)

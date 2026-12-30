@@ -1,6 +1,7 @@
 // Backup, workspace, model, and blueprint HTTP routes.
 
 use "core/io"
+use "core/mem"
 use "core/parse"
 use json "core/encoding/json"
 use "core/strings"
@@ -108,7 +109,7 @@ fn handle_create_backup(res: *http.Response, req: *const http.Request, app: *Ser
           ok = false
           msg := core.last_error(app.engine)
           if msg.len == 0 { msg = "failed to create backup" }
-          err_msg = #clone(msg)
+          err_msg = mem.clone(msg)
           break
         }
       }
@@ -146,8 +147,8 @@ fn handle_list_workspaces(res: *http.Response, req: *const http.Request, app: *S
 
 fn handle_create_workspace(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region req_reg(label: "server.create_workspace", limit: 16 * 1024 * 1024) {
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     name := json.get<str>(doc, "name") catch ""
@@ -167,7 +168,7 @@ fn handle_create_workspace(res: *http.Response, req: *const http.Request, app: *
           ok = false
           msg := core.last_error(app.engine)
           if msg.len == 0 { msg = "failed to create workspace" }
-          err_msg = #clone(msg)
+          err_msg = mem.clone(msg)
           break
         }
       }
@@ -186,8 +187,8 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     name_val := json.object_get(doc, "name")
@@ -256,7 +257,7 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
             err_status = 404
             msg := core.last_error(app.engine)
             if msg.len == 0 { msg = "workspace not found" }
-            err_msg = #clone(msg)
+            err_msg = mem.clone(msg)
             break
           }
         }
@@ -267,7 +268,7 @@ fn handle_rename_workspace(res: *http.Response, req: *const http.Request, app: *
             err_status = 404
             msg := core.last_error(app.engine)
             if msg.len == 0 { msg = "workspace not found" }
-            err_msg = #clone(msg)
+            err_msg = mem.clone(msg)
             break
           }
         }
@@ -305,7 +306,7 @@ fn handle_delete_workspace(res: *http.Response, req: *const http.Request, app: *
         ok = false
         msg := core.last_error(app.engine)
         if msg.len == 0 { msg = "failed to delete workspace" }
-        err_msg = #clone(msg)
+        err_msg = mem.clone(msg)
       }
     }
     if !ok {
@@ -348,8 +349,8 @@ fn handle_upsert_model(res: *http.Response, req: *const http.Request, app: *Serv
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     name := json.get<str>(doc, "name") catch ""
@@ -381,7 +382,7 @@ fn handle_upsert_model(res: *http.Response, req: *const http.Request, app: *Serv
           ok = false
           msg := core.last_error(app.engine)
           if msg.len == 0 { msg = "failed to upsert model" }
-          err_msg = #clone(msg)
+          err_msg = mem.clone(msg)
           break
         }
       }
@@ -395,7 +396,7 @@ fn handle_upsert_model(res: *http.Response, req: *const http.Request, app: *Serv
 }
 
 fn parse_scope_query(req: *const http.Request) orm.Null<i64> in region {
-  sbuf := #alloc([]u8, 64)
+  sbuf := #alloc_many(u8, 64)
   sstr := http.query_or(req, "scope_node_id", sbuf, "") catch ""
   if sstr.len == 0 { return orm.none<i64>() }
   sid := parse.value<i64>(sstr) catch 0
@@ -412,7 +413,7 @@ fn handle_model_form(res: *http.Response, req: *const http.Request, app: *Server
     raw_name := http.param(req, "name") catch ""
     name := decode_url_segment(raw_name)
     if name.len == 0 {
-      nbuf := #alloc([]u8, 256)
+      nbuf := #alloc_many(u8, 256)
       name = http.query_or(req, "name", nbuf, "") catch ""
     }
     if name.len == 0 {
@@ -431,7 +432,7 @@ fn handle_model_form(res: *http.Response, req: *const http.Request, app: *Server
           ok = false
           msg := core.last_error(rlease.engine)
           if msg.len == 0 { msg = "model not found" }
-          err_msg = #clone(msg)
+          err_msg = mem.clone(msg)
           break
         }
       }
@@ -463,7 +464,7 @@ fn handle_delete_model_by_id(res: *http.Response, req: *const http.Request, app:
         ok = false
         msg := core.last_error(app.engine)
         if msg.len == 0 { msg = "model not found" }
-        err_msg = #clone(msg)
+        err_msg = mem.clone(msg)
       }
     }
     if !ok {
@@ -483,7 +484,7 @@ fn handle_delete_model(res: *http.Response, req: *const http.Request, app: *Serv
     raw_name := http.param(req, "name") catch ""
     name := decode_url_segment(raw_name)
     if name.len == 0 {
-      nbuf := #alloc([]u8, 256)
+      nbuf := #alloc_many(u8, 256)
       name = http.query_or(req, "name", nbuf, "") catch ""
     }
     if name.len == 0 {
@@ -501,14 +502,14 @@ fn handle_delete_model(res: *http.Response, req: *const http.Request, app: *Serv
           ok = false
           msg := core.last_error(app.engine)
           if msg.len == 0 { msg = "model not found" }
-          err_msg = #clone(msg)
+          err_msg = mem.clone(msg)
         }
       } else {
         core.delete_model(app.engine, ws_id, name) catch {
           ok = false
           msg := core.last_error(app.engine)
           if msg.len == 0 { msg = "model not found" }
-          err_msg = #clone(msg)
+          err_msg = mem.clone(msg)
         }
       }
     }
@@ -526,8 +527,8 @@ fn handle_rename_model_field(res: *http.Response, req: *const http.Request, app:
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    doc := json.parse_borrowed_bytes(req.body) catch {
-      try send_json(res, 400, encode_error("invalid JSON body"))
+    doc := json.parse_borrowed_bytes(req.body) catch err {
+      try send_json_parse_err(res, err)
       return
     }
     model_name := json.get<str>(doc, "model") catch ""
@@ -549,7 +550,7 @@ fn handle_rename_model_field(res: *http.Response, req: *const http.Request, app:
           ok = false
           msg := core.last_error(app.engine)
           if msg.len == 0 { msg = "failed to rename model field" }
-          err_msg = #clone(msg)
+          err_msg = mem.clone(msg)
           break
         }
       }
@@ -579,7 +580,7 @@ fn handle_promote_models_global(res: *http.Response, req: *const http.Request, a
           ok = false
           msg := core.last_error(app.engine)
           if msg.len == 0 { msg = "failed to promote scoped models" }
-          err_msg = #clone(msg)
+          err_msg = mem.clone(msg)
           break
         }
       }

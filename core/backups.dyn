@@ -161,7 +161,7 @@ pub fn create_backup_snapshot(src_path: str, bdir: str, kind: BackupKind, max_ke
   }
   snap_db := try sqlitedb.open_with_options(src_path, .{ caller_serialized: true })
   defer orm.close(&snap_db)
-  _ = orm.exec_sql(&snap_db, "PRAGMA busy_timeout = 5000") catch 0
+  _ = orm.exec_sql(&snap_db, "PRAGMA busy_timeout = 5000") catch {}
   _ = try orm.exec_sql(&snap_db, "VACUUM INTO {}", dest)
   info := try fs.metadata(dest)
   prune_backups_in_dir(bdir, kind, max_keep)

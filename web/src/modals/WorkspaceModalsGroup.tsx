@@ -676,7 +676,7 @@ export function WorkspaceModalsGroup() {
                   })()}
                   canToggleWidth={(() => {
                     const t = activePaletteTarget();
-                    return Boolean(t && !isCollectionPage(t.node));
+                    return Boolean(t && !isCanvasPageNode(t.node));
                   })()}
                   canAddProperty={(() => {
                     const t = activePaletteTarget();

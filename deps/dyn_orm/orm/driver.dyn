@@ -2,6 +2,7 @@
 // batched 1-to-many eager loading, and embedded SQL migrations.
 
 use "core/io"
+use "core/strings"
 
 const InChunkSize: usize = 500
 
@@ -64,12 +65,12 @@ pub fn query_compiled(db: *const Db, c: Compiled) ResultSet!io.IoErr in region {
 pub fn find<T>(db: *const Db, q: Q) []T!io.IoErr in region out {
   if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
   out_rows: []T
-  region scratch {
+  region scratch(label: "orm.find") {
     plan := try build_scan_plan<T>()
     compiled := compile_select_mode<T>(db.dialect, q, db_no_backslash_escapes(db))
     rs := try query_compiled(db, compiled)
     in out {
-      out_rows = #alloc([]T, rs.rows.len)
+      out_rows = #alloc_many(T, rs.rows.len)
       for i in 0..rs.rows.len {
         try scan_row_into_with_plan<T>(&out_rows[i], &plan, rs.rows[i])
       }
@@ -85,7 +86,7 @@ pub fn one<T>(db: *const Db, q: Q) T!io.IoErr in region out {
   bounded := q
   if bounded.limit == 0 { bounded.limit = 1 }
   row_val: T
-  region scratch {
+  region scratch(label: "orm.one") {
     plan := try build_scan_plan<T>()
     compiled := compile_select_mode<T>(db.dialect, bounded, db_no_backslash_escapes(db))
     rs := try query_compiled(db, compiled)
@@ -100,7 +101,7 @@ pub fn one<T>(db: *const Db, q: Q) T!io.IoErr in region out {
 // Returns the row count matching Q.
 pub fn count(db: *const Db, q: Q) i64!io.IoErr {
   if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
-  region scratch {
+  region scratch(label: "orm.count") {
     compiled := compile_count_mode(db.dialect, q, db_no_backslash_escapes(db))
     rs := try query_compiled(db, compiled)
     if rs.rows.len == 0 || rs.rows[0].cells.len == 0 { return 0 }
@@ -111,7 +112,14 @@ pub fn count(db: *const Db, q: Q) i64!io.IoErr {
 // Inserts a struct row using #typeof(T). All fields are inserted verbatim.
 pub fn insert<T>(db: *const Db, table: str, row: T) i64!io.IoErr {
   if db == nil || db.ctx == nil || db.exec_fn == nil { fail .InvalidInput }
-  region scratch {
+  if #typeof(T).fields.len <= 32 && table.len <= 128 {
+    sql_buf: [8192]u8
+    region scratch(sql_buf[..], label: "orm.insert") {
+      compiled := compile_insert<T>(db.dialect, table, &row, false)
+      return try exec_compiled(db, compiled)
+    }
+  }
+  region scratch(label: "orm.insert") {
     compiled := compile_insert<T>(db.dialect, table, &row, false)
     return try exec_compiled(db, compiled)
   }
@@ -121,7 +129,14 @@ pub fn insert<T>(db: *const Db, table: str, row: T) i64!io.IoErr {
 // an auto-increment primary key.
 pub fn insert_auto_id<T>(db: *const Db, table: str, row: T) i64!io.IoErr {
   if db == nil || db.ctx == nil || db.exec_fn == nil { fail .InvalidInput }
-  region scratch {
+  if #typeof(T).fields.len <= 32 && table.len <= 128 {
+    sql_buf: [8192]u8
+    region scratch(sql_buf[..], label: "orm.insert") {
+      compiled := compile_insert<T>(db.dialect, table, &row, true)
+      return try exec_compiled(db, compiled)
+    }
+  }
+  region scratch(label: "orm.insert") {
     compiled := compile_insert<T>(db.dialect, table, &row, true)
     return try exec_compiled(db, compiled)
   }
@@ -129,7 +144,14 @@ pub fn insert_auto_id<T>(db: *const Db, table: str, row: T) i64!io.IoErr {
 
 pub fn update(db: *const Db, u: Update) i64!io.IoErr {
   if db == nil || db.ctx == nil || db.exec_fn == nil { fail .InvalidInput }
-  region scratch {
+  if u.set.len <= 16 && u.where.params.len <= 16 && u.where.sql.len <= 1024 && u.table.len <= 128 {
+    sql_buf: [8192]u8
+    region scratch(sql_buf[..], label: "orm.update") {
+      compiled := compile_update_mode(db.dialect, u, db_no_backslash_escapes(db))
+      return try exec_compiled(db, compiled)
+    }
+  }
+  region scratch(label: "orm.update") {
     compiled := compile_update_mode(db.dialect, u, db_no_backslash_escapes(db))
     return try exec_compiled(db, compiled)
   }
@@ -137,7 +159,14 @@ pub fn update(db: *const Db, u: Update) i64!io.IoErr {
 
 pub fn delete(db: *const Db, d: Delete) i64!io.IoErr {
   if db == nil || db.ctx == nil || db.exec_fn == nil { fail .InvalidInput }
-  region scratch {
+  if d.where.params.len <= 16 && d.where.sql.len <= 1024 && d.table.len <= 128 {
+    sql_buf: [8192]u8
+    region scratch(sql_buf[..], label: "orm.delete") {
+      compiled := compile_delete_mode(db.dialect, d, db_no_backslash_escapes(db))
+      return try exec_compiled(db, compiled)
+    }
+  }
+  region scratch(label: "orm.delete") {
     compiled := compile_delete_mode(db.dialect, d, db_no_backslash_escapes(db))
     return try exec_compiled(db, compiled)
   }
@@ -146,12 +175,30 @@ pub fn delete(db: *const Db, d: Delete) i64!io.IoErr {
 // Raw parameterized SQL escape hatch (`{}` rewrites to `?` or `$1, $2`).
 pub fn exec_sql(db: *const Db, template: str, args: ...any) i64!io.IoErr {
   if db == nil || db.ctx == nil || db.exec_fn == nil { fail .InvalidInput }
-  region scratch {
-    params := #alloc([]Value, args.len)
+  if args.len == 0 && !strings.contains(template, "{}") {
+    return try exec_compiled(db, .{ sql: template })
+  }
+  if args.len <= 16 && template.len <= 1024 {
+    params_buf: [16]Value
+    for i in 0..args.len {
+      params_buf[i] = try val(args[i])
+    }
+    sql_buf: [8192]u8
+    region scratch(sql_buf[..], label: "orm.exec_sql") {
+      compiled := compile_raw_mode(
+        db.dialect,
+        .{ sql: template, params: params_buf[..args.len] },
+        db_no_backslash_escapes(db),
+      )
+      return try exec_compiled(db, compiled)
+    }
+  }
+  region scratch(label: "orm.exec_sql") {
+    params := #alloc_many(Value, args.len)
     for i in 0..args.len {
       params[i] = try val(args[i])
     }
-    compiled := compile_raw_mode(db.dialect, Expr{ sql: template, params: params }, db_no_backslash_escapes(db))
+    compiled := compile_raw_mode(db.dialect, .{ sql: template, params: params }, db_no_backslash_escapes(db))
     return try exec_compiled(db, compiled)
   }
 }
@@ -160,16 +207,21 @@ pub fn exec_sql(db: *const Db, template: str, args: ...any) i64!io.IoErr {
 pub fn query_sql<T>(db: *const Db, template: str, args: ...any) []T!io.IoErr in region out {
   if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
   out_rows: []T
-  region scratch {
-    params := #alloc([]Value, args.len)
-    for i in 0..args.len {
-      params[i] = try val(args[i])
+  region scratch(label: "orm.query_sql") {
+    params_buf: [16]Value
+    params: []Value
+    if args.len <= 16 {
+      for i in 0..args.len { params_buf[i] = try val(args[i]) }
+      params = params_buf[..args.len]
+    } else {
+      params = #alloc_many(Value, args.len)
+      for i in 0..args.len { params[i] = try val(args[i]) }
     }
     plan := try build_scan_plan<T>()
-    compiled := compile_raw_mode(db.dialect, Expr{ sql: template, params: params }, db_no_backslash_escapes(db))
+    compiled := compile_raw_mode(db.dialect, .{ sql: template, params: params }, db_no_backslash_escapes(db))
     rs := try query_compiled(db, compiled)
     in out {
-      out_rows = #alloc([]T, rs.rows.len)
+      out_rows = #alloc_many(T, rs.rows.len)
       for i in 0..rs.rows.len {
         try scan_row_into_with_plan<T>(&out_rows[i], &plan, rs.rows[i])
       }
@@ -181,13 +233,18 @@ pub fn query_sql<T>(db: *const Db, template: str, args: ...any) []T!io.IoErr in 
 pub fn one_sql<T>(db: *const Db, template: str, args: ...any) T!io.IoErr in region out {
   if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
   row_val: T
-  region scratch {
-    params := #alloc([]Value, args.len)
-    for i in 0..args.len {
-      params[i] = try val(args[i])
+  region scratch(label: "orm.one_sql") {
+    params_buf: [16]Value
+    params: []Value
+    if args.len <= 16 {
+      for i in 0..args.len { params_buf[i] = try val(args[i]) }
+      params = params_buf[..args.len]
+    } else {
+      params = #alloc_many(Value, args.len)
+      for i in 0..args.len { params[i] = try val(args[i]) }
     }
     plan := try build_scan_plan<T>()
-    compiled := compile_raw_mode(db.dialect, Expr{ sql: template, params: params }, db_no_backslash_escapes(db))
+    compiled := compile_raw_mode(db.dialect, .{ sql: template, params: params }, db_no_backslash_escapes(db))
     rs := try query_compiled(db, compiled)
     if rs.rows.len == 0 { fail .NotFound }
     in out {
@@ -201,12 +258,12 @@ pub fn one_sql<T>(db: *const Db, template: str, args: ...any) T!io.IoErr in regi
 pub fn query_expr<T>(db: *const Db, expr: Expr) []T!io.IoErr in region out {
   if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
   out_rows: []T
-  region scratch {
+  region scratch(label: "orm.query_expr") {
     plan := try build_scan_plan<T>()
     compiled := compile_raw_mode(db.dialect, expr, db_no_backslash_escapes(db))
     rs := try query_compiled(db, compiled)
     in out {
-      out_rows = #alloc([]T, rs.rows.len)
+      out_rows = #alloc_many(T, rs.rows.len)
       for i in 0..rs.rows.len {
         try scan_row_into_with_plan<T>(&out_rows[i], &plan, rs.rows[i])
       }
@@ -218,7 +275,7 @@ pub fn query_expr<T>(db: *const Db, expr: Expr) []T!io.IoErr in region out {
 pub fn one_expr<T>(db: *const Db, expr: Expr) T!io.IoErr in region out {
   if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
   row_val: T
-  region scratch {
+  region scratch(label: "orm.one_expr") {
     plan := try build_scan_plan<T>()
     compiled := compile_raw_mode(db.dialect, expr, db_no_backslash_escapes(db))
     rs := try query_compiled(db, compiled)
@@ -233,9 +290,17 @@ pub fn one_expr<T>(db: *const Db, expr: Expr) T!io.IoErr in region out {
 // Creates a table from struct T and optional column constraints.
 pub fn create_table<T>(db: *const Db, table: Table) !io.IoErr {
   if db == nil || db.ctx == nil || db.exec_fn == nil { fail .InvalidInput }
-  region scratch {
+  if #typeof(T).fields.len <= 32 && table.name.len <= 128 {
+    sql_buf: [8192]u8
+    region scratch(sql_buf[..], label: "orm.create_table") {
+      ddl := try compile_create_table_checked<T>(db.dialect, table)
+      _ = try exec_compiled(db, .{ sql: ddl })
+    }
+    return
+  }
+  region scratch(label: "orm.create_table") {
     ddl := try compile_create_table_checked<T>(db.dialect, table)
-    _ = try exec_compiled(db, Compiled{ sql: ddl })
+    _ = try exec_compiled(db, .{ sql: ddl })
   }
 }
 
@@ -252,7 +317,7 @@ pub fn find_many_with<P, C>(
 ) []WithMany<P, C>!io.IoErr in region out {
   if db == nil || db.ctx == nil || db.query_fn == nil { fail .InvalidInput }
   parents := try find<P>(db, parent_q)
-  result := #alloc([]WithMany<P, C>, parents.len)
+  result := #alloc_many(WithMany<P, C>, parents.len)
   if parents.len == 0 { return result }
 
   parent_plan := try build_i64_field_plan<P>(parent_key.name)
@@ -264,7 +329,7 @@ pub fn find_many_with<P, C>(
     // parent IDs all receive their matching children.
     first_parent: map[i64]usize
     #reserve(&first_parent, parents.len)
-    next_parent := #alloc([]usize, parents.len)
+    next_parent := #alloc_many(usize, parents.len)
     unique_ids: [..]i64
     #reserve(&unique_ids, parents.len)
 
@@ -290,7 +355,7 @@ pub fn find_many_with<P, C>(
     // allocating the exact chunk count once (no dynamic growth/reallocation).
     nchunks := (unique_ids.len + InChunkSize - 1) / InChunkSize
     in out {
-      chunks = #alloc([][]C, nchunks)
+      chunks = #alloc_many([]C, nchunks)
     }
     start: usize = 0
     chunk_idx: usize = 0
@@ -308,7 +373,7 @@ pub fn find_many_with<P, C>(
       start = end
     }
 
-    counts := #alloc([]usize, parents.len)
+    counts := #alloc_many(usize, parents.len)
     for cidx in 0..chunks.len {
       chunk := chunks[cidx]
       for i in 0..chunk.len {
@@ -324,11 +389,11 @@ pub fn find_many_with<P, C>(
 
     in out {
       for i in 0..parents.len {
-        result[i].children = #alloc([]C, counts[i])
+        result[i].children = #alloc_many(C, counts[i])
       }
     }
 
-    cursors := #alloc([]usize, parents.len)
+    cursors := #alloc_many(usize, parents.len)
     for cidx in 0..chunks.len {
       chunk := chunks[cidx]
       for i in 0..chunk.len {
@@ -370,7 +435,7 @@ pub fn commit(tx: *Tx) !io.IoErr {
 pub fn rollback_if_open(tx: *Tx) {
   if tx == nil || !tx.open { return }
   tx.open = false
-  _ = exec_compiled(tx.db, Compiled{ sql: "ROLLBACK" }) catch 0
+  _ = exec_compiled(tx.db, Compiled{ sql: "ROLLBACK" }) catch {}
 }
 
 struct AppliedMigration {
@@ -391,7 +456,7 @@ pub fn migrate(db: *const Db, migrations: []const Migration) usize!io.IoErr {
     seen: map[i64]bool
     #reserve(&seen, applied.len + migrations.len)
     for m in applied {
-      seen[m.version] = true
+      #set(&seen, m.version, true)
     }
     ran: usize = 0
     for m in migrations {
@@ -406,7 +471,7 @@ pub fn migrate(db: *const Db, migrations: []const Migration) usize!io.IoErr {
         })
         try commit(&tx)
       }
-      seen[m.version] = true
+      #set(&seen, m.version, true)
       ran += 1
     }
     return ran
