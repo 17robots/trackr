@@ -179,6 +179,10 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     return focusedNodeId() !== null || selectedIds().length > 0;
   }
 
+  // Views that always keep an active item highlighted while mounted; entering from
+  // above only needs root focus (sending a synthetic ArrowDown would skip item 0 or exit).
+  const PERSISTENT_ACTIVE_VIEWS = new Set(["split", "lightbox", "chronicle", "atlas", "graph"]);
+
   // Movement keys on a page's collection with no row engaged: focus the first row, or focus
   // a specialized view and forward the movement key directly into it.
   function enterRows(triggerKey?: string) {
@@ -189,6 +193,8 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       root.focus({ preventScroll: true });
       if (vType === "calendar") {
         root.dispatchEvent(new CustomEvent("trackr:enter-calendar"));
+      } else if (triggerKey === undefined && PERSISTENT_ACTIVE_VIEWS.has(vType)) {
+        return;
       } else {
         const lowKey = triggerKey?.toLowerCase() ?? "";
         const forwardKey =
@@ -199,7 +205,9 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
               : triggerKey === "ArrowRight" || lowKey === "l"
                 ? "ArrowRight"
                 : "ArrowDown";
-        root.dispatchEvent(new KeyboardEvent("keydown", { key: forwardKey, bubbles: true }));
+        root.dispatchEvent(
+          new KeyboardEvent("keydown", { key: forwardKey, bubbles: true, cancelable: true }),
+        );
       }
       return;
     }
