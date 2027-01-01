@@ -2,9 +2,10 @@
 // the browser/PWA is offline, keeps synchronous metadata in localStorage for
 // instant UI badges, and uploads + rewrites inline markdown URLs on reconnect.
 
-import { HttpError, type Attachment, type TrackrClient, type TrackrNode } from "../api";
+import type { Attachment, TrackrClient, TrackrNode } from "../api";
 import { normUrl } from "./localVaults";
 import {
+  errorStatusOf,
   isPermanentClientRejectError,
   recordRejectedOfflineOp,
   rewriteOfflineEditUrls,
@@ -391,12 +392,7 @@ export async function flushOfflineAttachmentsFor(
       } catch (err) {
         if (!isPermanentClientRejectError(err)) break;
         // Permanent server rejection (e.g. 413 too large, 415/422): record & surface error instead of silently dropping.
-        const status =
-          err instanceof HttpError
-            ? err.status
-            : err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
-              ? (err as { status: number }).status
-              : undefined;
+        const status = errorStatusOf(err);
         const rejected = recordRejectedOfflineOp({
           kind: "attachment",
           url: u,

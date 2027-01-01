@@ -31,9 +31,7 @@ export function ImportVaultModal(props: ImportVaultModalProps) {
   const [rawFiles, setRawFiles] = createSignal<RawImportFile[]>([]);
   const [includeTemplates, setIncludeTemplates] = createSignal(false);
   const [uploadAssets, setUploadAssets] = createSignal(true);
-  const [destMode, setDestMode] = createSignal<"new" | "current">(
-    props.currentPage ? "new" : "new",
-  );
+  const [destMode, setDestMode] = createSignal<"new" | "current">("new");
   const [newPageTitle, setNewPageTitle] = createSignal("");
   const [plan, setPlan] = createSignal<ImportPlan | null>(null);
   const [readingFiles, setReadingFiles] = createSignal(false);

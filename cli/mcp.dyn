@@ -538,15 +538,12 @@ fn mcp_write_file_atomic_with_backup(path: str, content: str) bool in region {
     existing := fs.read_all(path, 4 * 1024 * 1024) catch []
     if existing.len > 0 {
       bak_path := strings.format("{}.bak", path)
-      bak_file := fs.create_private(bak_path) catch {
+      for _ in 0..1 {
         // Best-effort backup; continue to atomic write even if backup fails.
-        bak_path = ""
-        continue_placeholder := false
-        _ = continue_placeholder
-        return false
+        bak_file := fs.create_private(bak_path) catch { break }
+        fs.write(&bak_file, #cast(str, existing)) catch {}
+        fs.close(&bak_file)
       }
-      fs.write(&bak_file, #cast(str, existing)) catch {}
-      fs.close(&bak_file)
     }
   }
   now := time.realtime_now()

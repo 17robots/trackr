@@ -3,14 +3,14 @@ import type { TrackrNode } from "../api";
 import type { Automation } from "../automations/model";
 import { createSetSelector, shallowArrayEqual } from "../reactive";
 import {
+  findFocusedIndex,
   flattenGroupedTableItems,
   VIRTUAL_TABLE_MIN_ROWS,
   virtualSliceWindow,
   type GroupedTableItem,
 } from "./collectionHelpers";
 import { createElementScrollWindow } from "./tableVirtualization";
-import { rowActionNeedsIcon } from "./rowActions";
-import { IconPlay } from "../Icons";
+import { RowActionsStrip } from "./RowActionsStrip";
 
 export interface ListViewProps {
   visibleNodes: TrackrNode[];
@@ -75,13 +75,12 @@ export function ListView(props: ListViewProps) {
       if (rows.length < VIRTUAL_TABLE_MIN_ROWS) {
         return { items: rows, topPad: 0, bottomPad: 0 };
       }
-      const fid = props.focusedNodeId;
-      const focusIdx =
-        fid !== undefined
-          ? fid !== null
-            ? rows.findIndex((r) => r.id === fid)
-            : -1
-          : rows.findIndex((r) => props.isRowFocused(r.id));
+      const focusIdx = findFocusedIndex(
+        rows,
+        props.focusedNodeId,
+        props.isRowFocused,
+        (r) => r.id,
+      );
       return virtualSliceWindow(
         rows,
         listScroll.viewportHeight(),
@@ -105,13 +104,12 @@ export function ListView(props: ListViewProps) {
       if (items.length < VIRTUAL_TABLE_MIN_ROWS) {
         return { items, topPad: 0, bottomPad: 0 };
       }
-      const fid = props.focusedNodeId;
-      const focusIdx =
-        fid !== undefined
-          ? fid !== null
-            ? items.findIndex((it) => it.kind === "row" && it.node.id === fid)
-            : -1
-          : items.findIndex((it) => it.kind === "row" && props.isRowFocused(it.node.id));
+      const focusIdx = findFocusedIndex(
+        items,
+        props.focusedNodeId,
+        props.isRowFocused,
+        (it) => (it.kind === "row" ? it.node.id : null),
+      );
       return virtualSliceWindow(
         items,
         listScroll.viewportHeight(),
@@ -271,28 +269,11 @@ export function ListView(props: ListViewProps) {
               </span>
             )}
           </For>
-          <Show when={rowActions().length > 0}>
-            <div class="row-actions-strip" onClick={(e) => e.stopPropagation()}>
-              <For each={rowActions()}>
-                {(a) => (
-                  <button
-                    type="button"
-                    class="row-action-btn"
-                    title={a.description || `Run “${a.name}” on ${n.title}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      props.onRunRowAction?.(a, n);
-                    }}
-                  >
-                    <Show when={rowActionNeedsIcon(a.name)}>
-                      <span class="row-action-glyph"><IconPlay size={10} /></span>
-                    </Show>
-                    <span>{a.name}</span>
-                  </button>
-                )}
-              </For>
-            </div>
-          </Show>
+          <RowActionsStrip
+            actions={rowActions()}
+            node={n}
+            onRun={props.onRunRowAction}
+          />
         </div>
       </div>
     );

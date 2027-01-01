@@ -1,7 +1,7 @@
 import { isTemplateNode, type TrackrNode } from "./api";
 import { extractNodeTime, formatMinutesLabel } from "./calendarIcal";
 import { detectRecurrenceRule, expandRecurrenceInRange } from "./calendarRecurrence";
-import { todayIso } from "./dates";
+import { shiftIsoDay, todayIso } from "./dates";
 
 export interface AgendaEntry {
   node: TrackrNode;
@@ -39,9 +39,7 @@ export function buildDailyAgendaEntries(
   includeOverdue = dateIso === todayIso(),
 ): AgendaEntry[] {
   const out: AgendaEntry[] = [];
-  const baseDate = new Date(`${dateIso}T00:00:00`);
-  const cutoff = new Date(baseDate.getTime() - 14 * 86400 * 1000);
-  const cutoffIso = `${cutoff.getFullYear()}-${String(cutoff.getMonth() + 1).padStart(2, "0")}-${String(cutoff.getDate()).padStart(2, "0")}`;
+  const cutoffIso = shiftIsoDay(dateIso, -14).iso;
 
   for (const n of allNodes) {
     if (isTemplateNode(n)) continue;

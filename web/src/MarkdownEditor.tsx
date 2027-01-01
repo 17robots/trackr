@@ -26,7 +26,6 @@ import {
   BLOCK_DRAG_TYPE,
   clearNodeDrag,
   clearProseDrag,
-  PROSE_DRAG_TYPE,
   readDraggedNodeIds,
   readDraggedProseLine,
   registerLayoutDropHandler,
@@ -720,11 +719,8 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     return !!props.onDropBlockAtLine && !!e.dataTransfer?.types.includes(BLOCK_DRAG_TYPE);
   }
 
-  function isProseDrag(e: DragEvent): boolean {
-    return (
-      !!props.onDropProseAtLine &&
-      (activeProseDrag() !== null || !!e.dataTransfer?.types.includes(PROSE_DRAG_TYPE))
-    );
+  function isProseDrag(): boolean {
+    return !!props.onDropProseAtLine && activeProseDrag() !== null;
   }
 
   function computeEditorDropTargetAt(
@@ -1143,6 +1139,19 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     return true;
   }
 
+  function clearPendingSave() {
+    dirty = false;
+    if (saveTimer !== undefined) {
+      window.clearTimeout(saveTimer);
+      saveTimer = undefined;
+    }
+  }
+
+  function flushChangeAndClearSave() {
+    flushPendingChange();
+    clearPendingSave();
+  }
+
   function flushSave() {
     if (saveTimer !== undefined) {
       window.clearTimeout(saveTimer);
@@ -1290,11 +1299,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       cancelPendingChange();
       lastEmittedValue = nextDoc;
       props.onChange(nextDoc);
-      dirty = false;
-      if (saveTimer !== undefined) {
-        window.clearTimeout(saveTimer);
-        saveTimer = undefined;
-      }
+      clearPendingSave();
       props.onSave(nextDoc);
     },
   };
@@ -1313,22 +1318,8 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       embeds,
       ac,
       find,
-      cancelPendingSave: () => {
-        flushPendingChange();
-        dirty = false;
-        if (saveTimer !== undefined) {
-          window.clearTimeout(saveTimer);
-          saveTimer = undefined;
-        }
-      },
-      markClean: () => {
-        flushPendingChange();
-        dirty = false;
-        if (saveTimer !== undefined) {
-          window.clearTimeout(saveTimer);
-          saveTimer = undefined;
-        }
-      },
+      cancelPendingSave: flushChangeAndClearSave,
+      markClean: flushChangeAndClearSave,
       flushBeforeNavigate: () => {
         flushSave();
       },
@@ -1481,12 +1472,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
             });
             setActiveVimWriteHandler(() => {
               if (!cmView) return;
-              flushPendingChange();
-              dirty = false;
-              if (saveTimer !== undefined) {
-                window.clearTimeout(saveTimer);
-                saveTimer = undefined;
-              }
+              flushChangeAndClearSave();
               props.onSave(cmView.state.doc.toString());
             });
           },
@@ -1639,7 +1625,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
           },
           dragover: (e, view) => {
             const t = e.target as HTMLElement | null;
-            if ((isBlockDrag(e) || isProseDrag(e)) && !t?.closest(".cm-embed-slot")) {
+            if ((isBlockDrag(e) || isProseDrag()) && !t?.closest(".cm-embed-slot")) {
               e.preventDefault();
               e.dataTransfer!.dropEffect = "move";
               if (hostEl) {
@@ -1698,7 +1684,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
               }
               return true;
             }
-            if (isProseDrag(e) && !t?.closest(".cm-embed-slot")) {
+            if (isProseDrag() && !t?.closest(".cm-embed-slot")) {
               const srcLine = readDraggedProseLine(e);
               clearProseDrag();
               if (srcLine !== null && props.onDropProseAtLine) {
@@ -2329,7 +2315,9 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
   window.addEventListener(SPELLCHECK_CHANGE_EVENT, onSpellcheckChange);
   window.addEventListener(TYPEWRITER_CHANGE_EVENT, onTypewriterChange);
   window.addEventListener(FOCUS_MODE_CHANGE_EVENT, onFocusModeChange);
+  let disposed = false;
   onCleanup(() => {
+    disposed = true;
     cleanupCollabListeners?.();
     cleanupCollabListeners = undefined;
     window.removeEventListener("trackr:flush-text", onFlushText);
@@ -2394,6 +2382,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
               : [];
         if (!cmView) {
           queueMicrotask(() => {
+            if (disposed || props.mode !== mode) return;
             mountCodeMirror();
             cmView?.dispatch({
               effects: [
@@ -2436,11 +2425,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
         // Switching to a different page: cancel any stale timers for the previous node
         // (live changes were already flushed on blur/pointerdown/shortcut) before syncing.
         cancelPendingChange();
-        if (saveTimer !== undefined) {
-          window.clearTimeout(saveTimer);
-          saveTimer = undefined;
-        }
-        dirty = false;
+        clearPendingSave();
       } else if (nextVal === lastEmittedValue) {
         return;
       }
@@ -2529,11 +2514,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       }
       lastVimNodeId = nextId;
       cancelPendingChange();
-      if (saveTimer !== undefined) {
-        window.clearTimeout(saveTimer);
-        saveTimer = undefined;
-      }
-      dirty = false;
+      clearPendingSave();
       if (!cmView) return;
       if (!isSameLogicalNode(persistedFoldNodeId, nextId)) {
         persistedFoldNodeId = nextId;
@@ -3088,7 +3069,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
               focusAtBottomOfEditor();
             }}
             onDragOver={(e) => {
-              if (isBlockDrag(e) || isProseDrag(e)) {
+              if (isBlockDrag(e) || isProseDrag()) {
                 e.preventDefault();
                 e.stopPropagation();
                 if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
@@ -3117,7 +3098,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
                 props.onDropBlockAtLine!(blockId, lineCount);
                 return;
               }
-              if (isProseDrag(e)) {
+              if (isProseDrag()) {
                 const srcLine = readDraggedProseLine(e);
                 clearProseDrag();
                 if (srcLine !== null && props.onDropProseAtLine) {

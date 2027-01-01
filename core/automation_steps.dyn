@@ -734,13 +734,7 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
     return
   }
   resp := safe_http_request(url, method, headers, body, allow_local) catch err {
-    if err == .PermissionDenied {
-      log_step(r, "send_webhook", false, strings.format("Blocked private or disallowed URL host {}", host_of(url)))
-    } else if err == .InvalidInput {
-      log_step(r, "send_webhook", false, "Invalid webhook URL")
-    } else {
-      log_step(r, "send_webhook", false, strings.format("Could not reach {}", host_of(url)))
-    }
+    log_http_step_error(r, "send_webhook", url, "Invalid webhook URL", err)
     return
   }
   resp_body := #cast(str, resp.body)
@@ -758,6 +752,16 @@ fn step_send_webhook(r: *Runner, step: *const json.Value) in region {
     return
   }
   log_step(r, "send_webhook", true, strings.format("{} {} ({})", method, host_of(url), resp.status))
+}
+
+fn log_http_step_error(r: *Runner, kind: str, url: str, invalid_msg: str, err: io.IoErr) in region {
+  if err == .PermissionDenied {
+    log_step(r, kind, false, strings.format("Blocked private or disallowed URL host {}", host_of(url)))
+  } else if err == .InvalidInput {
+    log_step(r, kind, false, invalid_msg)
+  } else {
+    log_step(r, kind, false, strings.format("Could not reach {}", host_of(url)))
+  }
 }
 
 fn step_ai_prompt(r: *Runner, step: *const json.Value) in region {
@@ -899,13 +903,7 @@ fn step_connection_output(r: *Runner, step: *const json.Value) in region {
   }
 
   resp := safe_http_request(compiled.url, compiled.method, hdrs[..], compiled.body, compiled.allow_local) catch err {
-    if err == .PermissionDenied {
-      log_step(r, "connection_output", false, strings.format("Blocked private or disallowed host {}", host_of(compiled.url)))
-    } else if err == .InvalidInput {
-      log_step(r, "connection_output", false, "Invalid output URL")
-    } else {
-      log_step(r, "connection_output", false, strings.format("Could not reach {}", host_of(compiled.url)))
-    }
+    log_http_step_error(r, "connection_output", compiled.url, "Invalid output URL", err)
     return
   }
 
@@ -997,13 +995,7 @@ fn step_import_url(r: *Runner, step: *const json.Value) in region {
     return
   }
   resp := safe_http_request(url, "GET", headers, "", allow_local) catch err {
-    if err == .PermissionDenied {
-      log_step(r, "import_url", false, strings.format("Blocked private or disallowed URL host {}", host_of(url)))
-    } else if err == .InvalidInput {
-      log_step(r, "import_url", false, "Invalid import URL")
-    } else {
-      log_step(r, "import_url", false, strings.format("Could not reach {}", host_of(url)))
-    }
+    log_http_step_error(r, "import_url", url, "Invalid import URL", err)
     return
   }
   if resp.status < 200 || resp.status >= 300 {

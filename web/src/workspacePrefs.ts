@@ -148,15 +148,19 @@ export function loadDailyNotesEnabled(): boolean {
   }
 }
 
-export function saveDailyNotesEnabled(enabled: boolean) {
+function saveBoolPref(storageKey: string, eventName: string, enabled: boolean): void {
   try {
-    localStorage.setItem(DAILY_NOTES_STORAGE_KEY, enabled ? "1" : "0");
+    localStorage.setItem(storageKey, enabled ? "1" : "0");
   } catch {
-    // ignore
+    // ignore storage errors
   }
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent(DAILY_NOTES_CHANGE_EVENT, { detail: enabled }));
+    window.dispatchEvent(new CustomEvent<boolean>(eventName, { detail: enabled }));
   }
+}
+
+export function saveDailyNotesEnabled(enabled: boolean) {
+  saveBoolPref(DAILY_NOTES_STORAGE_KEY, DAILY_NOTES_CHANGE_EVENT, enabled);
 }
 
 /**
@@ -576,14 +580,7 @@ export function loadSpellcheckEnabled(): boolean {
 }
 
 export function saveSpellcheckEnabled(enabled: boolean): void {
-  try {
-    localStorage.setItem(SPELLCHECK_STORAGE_KEY, enabled ? "1" : "0");
-  } catch {
-    // ignore storage errors
-  }
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent<boolean>(SPELLCHECK_CHANGE_EVENT, { detail: enabled }));
-  }
+  saveBoolPref(SPELLCHECK_STORAGE_KEY, SPELLCHECK_CHANGE_EVENT, enabled);
 }
 
 const TYPEWRITER_STORAGE_KEY = "trackr:editor-typewriter";
@@ -600,14 +597,7 @@ export function loadTypewriterScrollEnabled(): boolean {
 }
 
 export function saveTypewriterScrollEnabled(enabled: boolean): void {
-  try {
-    localStorage.setItem(TYPEWRITER_STORAGE_KEY, enabled ? "1" : "0");
-  } catch {
-    // ignore storage errors
-  }
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent<boolean>(TYPEWRITER_CHANGE_EVENT, { detail: enabled }));
-  }
+  saveBoolPref(TYPEWRITER_STORAGE_KEY, TYPEWRITER_CHANGE_EVENT, enabled);
 }
 
 const FOCUS_MODE_STORAGE_KEY = "trackr:editor-focus-mode";
@@ -658,14 +648,7 @@ export function loadFocusModeEnabled(): boolean {
 }
 
 export function saveFocusModeEnabled(enabled: boolean): void {
-  try {
-    localStorage.setItem(FOCUS_MODE_STORAGE_KEY, enabled ? "1" : "0");
-  } catch {
-    // ignore storage errors
-  }
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent<boolean>(FOCUS_MODE_CHANGE_EVENT, { detail: enabled }));
-  }
+  saveBoolPref(FOCUS_MODE_STORAGE_KEY, FOCUS_MODE_CHANGE_EVENT, enabled);
 }
 
 const PAGE_FOOTER_LINKS_STORAGE_KEY = "trackr:page-footer-links";
@@ -685,14 +668,7 @@ export function loadShowPageFooterLinks(): boolean {
 }
 
 export function saveShowPageFooterLinks(enabled: boolean): void {
-  try {
-    localStorage.setItem(PAGE_FOOTER_LINKS_STORAGE_KEY, enabled ? "1" : "0");
-  } catch {
-    // ignore storage errors
-  }
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent<boolean>(PAGE_FOOTER_LINKS_CHANGE_EVENT, { detail: enabled }));
-  }
+  saveBoolPref(PAGE_FOOTER_LINKS_STORAGE_KEY, PAGE_FOOTER_LINKS_CHANGE_EVENT, enabled);
 }
 
 export type HoverPreviewMode = "always" | "mod" | "off";

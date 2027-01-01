@@ -1,13 +1,10 @@
-import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
-import * as Sharing from "expo-sharing";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -15,8 +12,8 @@ import {
 } from "react-native";
 import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
-import { cleanupTempExportFile, writeTempExportFile } from "./cache";
 import { IconFileText, IconPlay } from "./Icons";
+import { shareTempExportFile } from "./shareTempExport";
 import { useTheme } from "./theme";
 import {
   isBackingList,
@@ -292,7 +289,6 @@ export function RunReportModal({
     if (!server || !workspaceId || !reportBlock || running) return;
     setRunning(true);
     setStatusNote("");
-    let out: File | null = null;
     try {
       const now = new Date();
       const cleanParams = buildRenderParamsPayload(meta.params, paramVals, now);
@@ -301,11 +297,6 @@ export function RunReportModal({
         params: cleanParams,
         filename: expandedFilename || undefined,
       });
-      out = await writeTempExportFile(
-        "report",
-        res.filename || `${meta.name}.${meta.kind || "pdf"}`,
-        res.bytes,
-      );
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       const note = res.note
         ? res.note
@@ -314,25 +305,20 @@ export function RunReportModal({
           : `Rendered ${res.filename}`;
       setStatusNote(note);
       onNotify?.(note);
-      const mimeType = mimeTypeForReport(res.filename || "", meta.kind);
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(out.uri, {
-          mimeType,
-          dialogTitle: res.filename || `Share ${meta.name}`,
-        });
-      } else {
-        await Share.share({
-          url: out.uri,
-          title: res.filename,
-        });
-      }
+      await shareTempExportFile({
+        prefix: "report",
+        filename: res.filename || `${meta.name}.${meta.kind || "pdf"}`,
+        bytes: res.bytes,
+        mimeType: mimeTypeForReport(res.filename || "", meta.kind),
+        dialogTitle: res.filename || `Share ${meta.name}`,
+        shareTitle: res.filename,
+      });
     } catch (err) {
       Alert.alert(
         "Render failed",
         err instanceof Error ? err.message : "Could not render report on server.",
       );
     } finally {
-      cleanupTempExportFile(out);
       setRunning(false);
     }
   };

@@ -20,7 +20,6 @@ import {
   computeCanvasBounds,
   parseCanvasDocument,
   canvasFileDisplayTitle,
-  resolveCanvasColor,
   type CanvasDocument,
 } from "./canvasDiagram";
 import { collectColumns, fieldValueOf, matchesFilters } from "./collectionEngine";
@@ -179,5 +178,3 @@ export function peekCanvasSummary(body: string, limit = 6): PeekCanvasSummary {
     viewBox,
   };
 }
-
-export { resolveCanvasColor };

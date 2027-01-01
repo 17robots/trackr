@@ -259,7 +259,7 @@ fn test_report_step_fails_clearly_without_bun() {
 // The real renderer, when bun is installed: a Markdown report with a date param.
 fn test_report_step_renders_with_bun() {
   region {
-    if find_bun().path.len == 0 { return }
+    if find_js_runtime(false).path.len == 0 { return }
     spec := "{\"version\":2,\"params\":[{\"id\":\"p1\",\"key\":\"start\",\"label\":\"Start\",\"type\":\"date\",\"defaultValue\":\"2026-01-01\"}],\"sources\":[{\"id\":\"s1\",\"name\":\"work\",\"collectionTag\":\"work\",\"dateField\":\"day\",\"startDateParam\":\"start\"}],\"style\":{\"pageSize\":\"letter\",\"orientation\":\"portrait\",\"margins\":\"normal\",\"theme\":\"clean\",\"fontFamily\":\"sans\",\"fontSize\":11,\"accentColor\":\"#000\",\"currencySymbol\":\"$\",\"showPageNumbers\":false},\"blocks\":[{\"id\":\"b1\",\"kind\":\"text\",\"markdown\":\"Hours since {{start}}\"},{\"id\":\"b2\",\"kind\":\"items\",\"sourceId\":\"s1\",\"fields\":\"\",\"showBody\":false,\"layout\":\"sections\"}]}"
     fx := report_fixture(strings.format("{{\"name\": \"Hours\", \"kind\": \"markdown\", \"docSpec\": {}}}", spec)) catch {
       testing.expect(false, "fixture failed")

@@ -28,10 +28,6 @@ import { parseWikiImageEmbed, resolveRichTransclusionData } from "./transclusion
 import { exportCanvasToSvg, isCanvasPageNode, parseCanvasDocument } from "../canvasDiagram";
 import { IconMusic } from "../Icons";
 
-/* ============================================================================
- * Pure Reading Mode Renderer (used when user switches to Reading mode)
- * ============================================================================ */
-
 function WebBookmarkCard(props: { embed: ExternalEmbedInfo; apiBaseUrl?: string }) {
   const [meta, setMeta] = createSignal<BookmarkUnfurl | null>(
     getCachedBookmarkUnfurl(props.embed.sourceUrl) ?? null,

@@ -847,16 +847,10 @@ fn mcp_call_local(cfg: *const McpNativeConfig, name: str, args: *const json.Valu
       }
       return mcp_tool_result(srv.encode_node(eng, all[#cast(usize, found_idx)]), false)
     }
-    line := append_text
-    if !strings.starts_with(line, "- ") && !strings.starts_with(line, "* ") && !strings.starts_with(line, "#") {
-      line = strings.format("- {}", line)
-    }
+    line := format_daily_bullet(append_text)
     if found_idx >= 0 {
       ex := all[#cast(usize, found_idx)]
-      next_body := line
-      if ex.body_md.len > 0 {
-        next_body = strings.format("{}\n{}", core.trim_trailing_newlines(ex.body_md), line)
-      }
+      next_body := append_daily_body(ex.body_md, line)
       upd := core.update_node(eng, .{
         workspace_id: ws.id,
         id: ex.id,
@@ -1354,6 +1348,61 @@ fn mcp_http_resolve_ws_id(cfg: *const McpNativeConfig, vbase: str, args: *const 
   return 1
 }
 
+fn mcp_build_quick_capture_body(cfg: *const McpNativeConfig, args: *const json.Value) str in region {
+  title := strings.trim(mcp_json_str(args, "title"))
+  body := mcp_json_str(args, "body_md")
+  url_f := strings.trim(mcp_json_str(args, "url"))
+  if url_f.len > 0 {
+    if body.len > 0 {
+      body = strings.format("Source: {}\n\n{}", url_f, body)
+    } else {
+      body = strings.format("Source: {}", url_f)
+    }
+  }
+  sb := strings.make_builder(256)
+  strings.push_format(&sb, `{{"title":{},"body_md":{},"actor":{}`, json.write_string(title), json.write_string(body), json.write_string(cfg.actor))
+  pid := mcp_json_i64(args, "parent_id", 0)
+  if pid > 0 { strings.push_format(&sb, `,"parent_id":{}`, pid) }
+  cbid := mcp_json_i64(args, "collection_block_id", mcp_json_i64(args, "collection_block", 0))
+  if cbid > 0 { strings.push_format(&sb, `,"collection_block":{}`, cbid) }
+  tpl_id := mcp_json_i64(args, "template_id", mcp_json_i64(args, "template", 0))
+  if tpl_id > 0 { strings.push_format(&sb, `,"template":{}`, tpl_id) }
+  mf := strings.trim(mcp_json_str(args, "model"))
+  if mf.len > 0 { strings.push_format(&sb, `,"models":[{}]`, json.write_string(mf)) }
+  tags := srv.parse_str_array(args, "tags")
+  extra_props := json.object_get(args, "props")
+  has_extra := extra_props != nil && extra_props.kind == .Object && extra_props.first != nil
+  if tags.len > 0 || url_f.len > 0 || has_extra {
+    strings.push(&sb, `,"props":{`)
+    pfirst := true
+    if has_extra {
+      pcur := extra_props.first
+      for pcur != nil {
+        if (tags.len > 0 && pcur.key == "tags") || (url_f.len > 0 && pcur.key == "url") {
+          pcur = pcur.next
+          continue
+        }
+        if !pfirst { strings.push_byte(&sb, ',') }
+        pfirst = false
+        strings.push_format(&sb, `{}:{}`, json.write_string(pcur.key), json.encode(pcur))
+        pcur = pcur.next
+      }
+    }
+    if tags.len > 0 {
+      if !pfirst { strings.push_byte(&sb, ',') }
+      pfirst = false
+      strings.push_format(&sb, `"tags":{}`, json.write_string(strings.join(tags, ", ")))
+    }
+    if url_f.len > 0 {
+      if !pfirst { strings.push_byte(&sb, ',') }
+      strings.push_format(&sb, `"url":{}`, json.write_string(url_f))
+    }
+    strings.push_byte(&sb, '}')
+  }
+  strings.push_byte(&sb, '}')
+  return strings.text(&sb)
+}
+
 fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value) str in region {
   root := core.trim_trailing_path_slashes(cfg.base_url)
 
@@ -1613,37 +1662,8 @@ fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value
   if name == "trackr_quick_capture" {
     title := strings.trim(mcp_json_str(args, "title"))
     if title.len == 0 { return mcp_tool_result("title is required", true) }
-    body := mcp_json_str(args, "body_md")
-    url_f := strings.trim(mcp_json_str(args, "url"))
-    if url_f.len > 0 {
-      if body.len > 0 {
-        body = strings.format("Source: {}\n\n{}", url_f, body)
-      } else {
-        body = strings.format("Source: {}", url_f)
-      }
-    }
-    sb := strings.make_builder(256)
-    strings.push_format(&sb, `{{"title":{},"body_md":{},"actor":{}`, json.write_string(title), json.write_string(body), json.write_string(cfg.actor))
-    pid := mcp_json_i64(args, "parent_id", 0)
-    if pid > 0 { strings.push_format(&sb, `,"parent_id":{}`, pid) }
-    mf := strings.trim(mcp_json_str(args, "model"))
-    if mf.len > 0 { strings.push_format(&sb, `,"models":[{}]`, json.write_string(mf)) }
-    tags := srv.parse_str_array(args, "tags")
-    if tags.len > 0 || url_f.len > 0 {
-      strings.push(&sb, `,"props":{`)
-      pcount: usize = 0
-      if tags.len > 0 {
-        strings.push_format(&sb, `"tags":{}`, json.write_string(strings.join(tags, ", ")))
-        pcount += 1
-      }
-      if url_f.len > 0 {
-        if pcount > 0 { strings.push_byte(&sb, ',') }
-        strings.push_format(&sb, `"url":{}`, json.write_string(url_f))
-      }
-      strings.push_byte(&sb, '}')
-    }
-    strings.push_byte(&sb, '}')
-    r := mcp_http_req(cfg, "POST", strings.format("{}/api/v1/workspaces/{}/nodes", vbase, ws_id), strings.text(&sb))
+    payload := mcp_build_quick_capture_body(cfg, args)
+    r := mcp_http_req(cfg, "POST", strings.format("{}/api/v1/workspaces/{}/nodes", vbase, ws_id), payload)
     return mcp_tool_result(r.body, !r.ok)
   }
 
@@ -2023,10 +2043,7 @@ fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value
       r := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, found_id), "")
       return mcp_tool_result(r.body, !r.ok)
     }
-    line := append_text
-    if !strings.starts_with(line, "- ") && !strings.starts_with(line, "* ") && !strings.starts_with(line, "#") {
-      line = strings.format("- {}", line)
-    }
+    line := format_daily_bullet(append_text)
     if found_id > 0 {
       gr := mcp_http_req(cfg, "GET", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, found_id), "")
       if !gr.ok { return mcp_tool_result(gr.body, true) }
@@ -2034,8 +2051,7 @@ fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value
       node_obj := json.object_get(gdoc, "node")
       if node_obj == nil || node_obj.kind != .Object { node_obj = gdoc }
       cur_body := mcp_json_str(node_obj, "body_md")
-      next_body := line
-      if cur_body.len > 0 { next_body = strings.format("{}\n{}", core.trim_trailing_newlines(cur_body), line) }
+      next_body := append_daily_body(cur_body, line)
       r := mcp_http_req(cfg, "PATCH", strings.format("{}/api/v1/workspaces/{}/nodes/{}", vbase, ws_id, found_id), strings.format(`{{"body_md":{}}}`, json.write_string(next_body)))
       return mcp_tool_result(r.body, !r.ok)
     }
@@ -2045,59 +2061,6 @@ fn mcp_call_http(cfg: *const McpNativeConfig, name: str, args: *const json.Value
       strings.format("{}/api/v1/workspaces/{}/nodes", vbase, ws_id),
       strings.format(`{{"title":{},"body_md":{}}}`, json.write_string(date_str), json.write_string(strings.format("# {}\n\n{}", date_str, line))),
     )
-    return mcp_tool_result(r.body, !r.ok)
-  }
-
-  if name == "trackr_quick_capture" {
-    title := strings.trim(mcp_json_str(args, "title"))
-    if title.len == 0 { return mcp_tool_result("title is required", true) }
-    body := mcp_json_str(args, "body_md")
-    url_f := strings.trim(mcp_json_str(args, "url"))
-    if url_f.len > 0 {
-      if body.len > 0 {
-        body = strings.format("Source: {}\n\n{}", url_f, body)
-      } else {
-        body = strings.format("Source: {}", url_f)
-      }
-    }
-    sb := strings.make_builder(256)
-    strings.push_format(&sb, `{{"title":{},"body_md":{}`, json.write_string(title), json.write_string(body))
-    pid := mcp_json_i64(args, "parent_id", 0)
-    if pid > 0 { strings.push_format(&sb, `,"parent_id":{}`, pid) }
-    cbid := mcp_json_i64(args, "collection_block_id", mcp_json_i64(args, "collection_block", 0))
-    if cbid > 0 { strings.push_format(&sb, `,"collection_block":{}`, cbid) }
-    tpl_id := mcp_json_i64(args, "template_id", mcp_json_i64(args, "template", 0))
-    if tpl_id > 0 { strings.push_format(&sb, `,"template":{}`, tpl_id) }
-    mf := strings.trim(mcp_json_str(args, "model"))
-    if mf.len > 0 { strings.push_format(&sb, `,"models":[{}]`, json.write_string(mf)) }
-    tags := srv.parse_str_array(args, "tags")
-    extra_props := json.object_get(args, "props")
-    has_extra := extra_props != nil && extra_props.kind == .Object && extra_props.first != nil
-    if tags.len > 0 || url_f.len > 0 || has_extra {
-      strings.push(&sb, `,"props":{`)
-      pfirst := true
-      if has_extra {
-        pcur := extra_props.first
-        for pcur != nil {
-          if !pfirst { strings.push_byte(&sb, ',') }
-          pfirst = false
-          strings.push_format(&sb, `{}:{}`, json.write_string(pcur.key), json.encode(pcur))
-          pcur = pcur.next
-        }
-      }
-      if tags.len > 0 {
-        if !pfirst { strings.push_byte(&sb, ',') }
-        pfirst = false
-        strings.push_format(&sb, `"tags":{}`, json.write_string(strings.join(tags, ", ")))
-      }
-      if url_f.len > 0 {
-        if !pfirst { strings.push_byte(&sb, ',') }
-        strings.push_format(&sb, `"url":{}`, json.write_string(url_f))
-      }
-      strings.push_byte(&sb, '}')
-    }
-    strings.push_byte(&sb, '}')
-    r := mcp_http_req(cfg, "POST", strings.format("{}/api/v1/workspaces/{}/nodes", vbase, ws_id), strings.text(&sb))
     return mcp_tool_result(r.body, !r.ok)
   }
 

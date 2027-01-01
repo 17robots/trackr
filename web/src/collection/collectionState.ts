@@ -1054,7 +1054,7 @@ export function createCollectionState(props: CollectionProps) {
     const rows = displayedNodes();
     const needsPool = rules.some((r) => Boolean(r.field && fieldNeedsPool(r.field)));
     const all = needsPool ? poolNodes() : rows;
-    const form = props.modelForm;
+    const form = effectiveModelForm();
     const forms = props.formsByModel;
     const out = new Map<number, string>();
     for (const n of rows) {
@@ -1228,14 +1228,6 @@ export function createCollectionState(props: CollectionProps) {
         collectionNameByNodeId: props.collectionNameByNodeId,
         currentUsername: currentUser()?.username ?? "",
       });
-    },
-    /** Rows evaluated for collection status labels (currently viewed period on Calendar, else active rows). */
-    labelEvalRows: () => {
-      if (activeView().type === "calendar") {
-        const period = calendarPeriodNodes();
-        if (period !== null) return period;
-      }
-      return activeVisibleRows();
     },
     activeLabels: createMemo(() => {
       const specs = props.collectionLabels ?? [];

@@ -5,7 +5,6 @@
 import type { Accessor, Setter } from "solid-js";
 import { parseFlatDcf, type PageBlock, type TrackrClient, type TrackrNode, type Workspace } from "../api";
 import type { HistoryEntry } from "./modalState";
-import type { NodesUpdate } from "./workspaceHelpers";
 import { pageTileTargetId } from "../pageTile";
 
 export interface BlockCommitDeps {
@@ -18,7 +17,6 @@ export interface BlockCommitDeps {
   setGlobalError: Setter<string>;
   refreshPageBlocks: (wsId: number, containerId: number) => Promise<void>;
   nodes: Accessor<TrackrNode[]>;
-  setNodes: (next: NodesUpdate) => void;
   /** A page's text through its save queue (pageBodies.ts). */
   saveBody: (wsId: number, nodeId: number, body: string) => Promise<unknown>;
 }

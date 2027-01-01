@@ -163,26 +163,19 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
-  async function handleAddDocMetric(
+  async function addConfiguredDocBlock(
     hostNode: TrackrNode,
+    kind: PageBlock["kind"],
+    defaults: Record<string, string>,
+    toastLabel: string,
     opts?: Record<string, string>,
     place?: BlockPlace,
   ): Promise<PageBlock | null> {
     if (!workspace()) return null;
     try {
-      const created = await addBlock(
-        hostNode,
-        "metric",
-        {
-          title: "Total Pages",
-          metric: "count",
-          accent: "accent",
-          ...(opts ?? {}),
-        },
-        place,
-      );
+      const created = await addBlock(hostNode, kind, { ...defaults, ...(opts ?? {}) }, place);
       if (!opts) setEditBlockModal(created);
-      showToast("Added KPI metric card");
+      showToast(toastLabel);
       return created;
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
@@ -190,90 +183,61 @@ export function createDocBlockActions(deps: DocBlockDeps) {
     }
   }
 
-  async function handleAddDocQuery(
+  const handleAddDocMetric = (
     hostNode: TrackrNode,
     opts?: Record<string, string>,
     place?: BlockPlace,
-  ): Promise<PageBlock | null> {
-    if (!workspace()) return null;
-    try {
-      const created = await addBlock(
-        hostNode,
-        "query",
-        {
-          title: "Saved Search",
-          query: "",
-          sort: "updated_desc",
-          limit: "8",
-          ...(opts ?? {}),
-        },
-        place,
-      );
-      if (!opts) setEditBlockModal(created);
-      showToast("Added saved search widget");
-      return created;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
+  ) =>
+    addConfiguredDocBlock(
+      hostNode,
+      "metric",
+      { title: "Total Pages", metric: "count", accent: "accent" },
+      "Added KPI metric card",
+      opts,
+      place,
+    );
 
-  async function handleAddDocTasks(
+  const handleAddDocQuery = (
     hostNode: TrackrNode,
     opts?: Record<string, string>,
     place?: BlockPlace,
-  ): Promise<PageBlock | null> {
-    if (!workspace()) return null;
-    try {
-      const created = await addBlock(
-        hostNode,
-        "tasks",
-        {
-          title: "Tasks",
-          scope: "subtree",
-          include_self: "true",
-          group_by: "page",
-          show_completed: "false",
-          ...(opts ?? {}),
-        },
-        place,
-      );
-      if (!opts) setEditBlockModal(created);
-      showToast("Added task rollup block");
-      return created;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
+  ) =>
+    addConfiguredDocBlock(
+      hostNode,
+      "query",
+      { title: "Saved Search", query: "", sort: "updated_desc", limit: "8" },
+      "Added saved search widget",
+      opts,
+      place,
+    );
 
-  async function handleAddDocForm(
+  const handleAddDocTasks = (
     hostNode: TrackrNode,
     opts?: Record<string, string>,
     place?: BlockPlace,
-  ): Promise<PageBlock | null> {
-    if (!workspace()) return null;
-    try {
-      const created = await addBlock(
-        hostNode,
-        "form",
-        {
-          title: "Form",
-          target_kind: "collection",
-          submit_label: "Add",
-          reset_after: "true",
-          ...(opts ?? {}),
-        },
-        place,
-      );
-      if (!opts) setEditBlockModal(created);
-      showToast("Added inline form block");
-      return created;
-    } catch (e) {
-      setGlobalError(e instanceof Error ? e.message : String(e));
-      return null;
-    }
-  }
+  ) =>
+    addConfiguredDocBlock(
+      hostNode,
+      "tasks",
+      { title: "Tasks", scope: "subtree", include_self: "true", group_by: "page", show_completed: "false" },
+      "Added task rollup block",
+      opts,
+      place,
+    );
+
+  const handleAddDocForm = (
+    hostNode: TrackrNode,
+    opts?: Record<string, string>,
+    place?: BlockPlace,
+  ) =>
+    addConfiguredDocBlock(
+      hostNode,
+      "form",
+      { title: "Form", target_kind: "collection", submit_label: "Add", reset_after: "true" },
+      "Added inline form block",
+      opts,
+      place,
+    );
 
   function handleRunButtonBlock(blk: PageBlock) {
     const cfg = parseFlatDcf(blk.config_dcf);

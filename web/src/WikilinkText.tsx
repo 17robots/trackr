@@ -11,7 +11,6 @@ import {
 import { parseHttpUrl } from "./collectionEngine";
 import { isPlainPillLabel } from "./markdownLeaf";
 import { isRow, pageIcon, pageViewOf, VIEW_LABELS } from "./pageView";
-export { isPlainPillLabel };
 import { createPointerHoverGuard } from "./pointerHoverGuard";
 
 type WikilinkSegment =

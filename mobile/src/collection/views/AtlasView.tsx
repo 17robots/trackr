@@ -12,31 +12,31 @@ import { type ExtraViewProps, styles } from "./shared";
 /* ============================================================================
  * 4. ATLAS VIEW (Interactive pin map canvas + coordinate list)
  * ============================================================================ */
-function parseMobileAtlasLod(raw: unknown): { tier: 1 | 2 | 3; minZoom: number; label: string } {
+function parseMobileAtlasLod(raw: unknown): { tier: 1 | 2 | 3; minZoom: number } {
   const s = String(raw ?? "").trim().toLowerCase();
-  if (!s) return { tier: 1, minZoom: 0.5, label: "Major" };
+  if (!s) return { tier: 1, minZoom: 0.5 };
   const pct = s.match(/^(\d+(?:\.\d+)?)%$/);
   if (pct) {
     const z = Math.max(0.5, Math.min(6, Number(pct[1]) / 100));
-    return { tier: z <= 1.05 ? 1 : z < 2.0 ? 2 : 3, minZoom: z, label: `${Math.round(z * 100)}%+` };
+    return { tier: z <= 1.05 ? 1 : z < 2.0 ? 2 : 3, minZoom: z };
   }
   const xm = s.match(/^(\d+(?:\.\d+)?)x$/);
   if (xm) {
     const z = Math.max(0.5, Math.min(6, Number(xm[1])));
-    return { tier: z <= 1.05 ? 1 : z < 2.0 ? 2 : 3, minZoom: z, label: `${z}x+` };
+    return { tier: z <= 1.05 ? 1 : z < 2.0 ? 2 : 3, minZoom: z };
   }
   if (["2", "mid", "medium", "regional", "city", "town", "landmark", "standard", "secondary", "p2", "area"].includes(s)) {
-    return { tier: 2, minZoom: 1.35, label: "Mid" };
+    return { tier: 2, minZoom: 1.35 };
   }
   if (["3", "detail", "local", "minor", "low", "village", "poi", "room", "street", "note", "p3", "secret"].includes(s)) {
-    return { tier: 3, minZoom: 2.1, label: "Detail" };
+    return { tier: 3, minZoom: 2.1 };
   }
   const num = Number(s);
   if (Number.isFinite(num) && num > 1.05) {
     const z = Math.min(6, num >= 4 ? 3.0 : num);
-    return { tier: z < 2.0 ? 2 : 3, minZoom: z, label: `${Math.round(z * 100)}%+` };
+    return { tier: z < 2.0 ? 2 : 3, minZoom: z };
   }
-  return { tier: 1, minZoom: 0.5, label: "Major" };
+  return { tier: 1, minZoom: 0.5 };
 }
 
 export function AtlasCollectionView({
@@ -95,7 +95,7 @@ export function AtlasCollectionView({
   const [selectedPinId, setSelectedPinId] = useState<number | null>(null);
 
   const { pinned, unpinned } = useMemo(() => {
-    const p: Array<{ node: TrackrNode; x: number; y: number; color: string; tier: 1 | 2 | 3; minZoom: number; lodLabel: string }> = [];
+    const p: Array<{ node: TrackrNode; x: number; y: number; color: string; tier: 1 | 2 | 3; minZoom: number }> = [];
     const u: TrackrNode[] = [];
     for (const r of rows) {
       const rx = Number(r.props?.[xField]);
@@ -119,7 +119,6 @@ export function AtlasCollectionView({
           color,
           tier: lod.tier,
           minZoom: lod.minZoom,
-          lodLabel: lod.label,
         });
       } else {
         u.push(r);

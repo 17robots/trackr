@@ -4,6 +4,7 @@ use "std/net/http"
 use "std/testing"
 use "core/strings"
 use core "../core"
+use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
 
 fn make_test_req(raw: str) http.Request {
@@ -227,5 +228,103 @@ fn test_server_publish_render_indexed_graph_and_nav() {
     testing.expect(strings.contains(html, "data-slug=\"deep-note\""), "nav tree renders nested descendant")
     testing.expect(strings.contains(html, "edges:[[0,1],[0,2],[1,0],[1,2],[2,1]]"), "link graph deduplicates repeated wikilink edges")
     testing.expect(strings.contains(html, "<h3>Backlinks</h3>"), "backlinks section rendered for target page")
+  }
+}
+
+fn test_server_acl_blocks_and_attachments_filtering() {
+  region {
+    eng := core.open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer core.close_engine(eng)
+    defer reset_vault_caller()
+
+    ws := core.ensure_workspace(eng, "acl_srv", "ACL Server") catch .{}
+    pub_page := core.create_page(eng, .{
+      workspace_id: ws.id,
+      title: "Public Page",
+      body_md: "open",
+      actor: "owner",
+    }) catch {
+      testing.expect(false, "create public page failed")
+      return
+    }
+    secret_page := core.create_page(eng, .{
+      workspace_id: ws.id,
+      title: "Secret HR",
+      body_md: "restricted",
+      actor: "owner",
+    }) catch {
+      testing.expect(false, "create secret page failed")
+      return
+    }
+
+    // Restrict secret_page to alice only (deny everyone else via * -> none).
+    _ = core.set_page_acl(eng, ws.id, secret_page.node.id, "*", "none") catch {
+      testing.expect(false, "set wildcard acl failed")
+      return
+    }
+    _ = core.set_page_acl(eng, ws.id, secret_page.node.id, "alice", "view") catch {
+      testing.expect(false, "set alice acl failed")
+      return
+    }
+
+    pub_blk := core.upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: pub_page.node.id,
+      kind: "collection",
+      config_dcf: "view = \"list\"\n",
+    }, "owner") catch {
+      testing.expect(false, "create pub block failed")
+      return
+    }
+    sec_blk := core.upsert_block(eng, .{
+      workspace_id: ws.id,
+      container_id: secret_page.node.id,
+      kind: "collection",
+      config_dcf: "view = \"table\"\n",
+    }, "owner") catch {
+      testing.expect(false, "create secret block failed")
+      return
+    }
+    _ = pub_blk
+    _ = sec_blk
+
+    all_blocks := core.list_all_blocks(eng, ws.id) catch []
+    testing.expect(all_blocks.len == 2, "two container blocks created")
+
+    atts: [3]core.Attachment = [
+      .{ id: 1, workspace_id: ws.id, node_id: orm.some<i64>(pub_page.node.id), hash: "a", filename: "pub.pdf" },
+      .{ id: 2, workspace_id: ws.id, node_id: orm.some<i64>(secret_page.node.id), hash: "b", filename: "secret.pdf" },
+      .{ id: 3, workspace_id: ws.id, node_id: orm.none<i64>(), hash: "c", filename: "workspace.png" },
+    ]
+
+    // Non-admin user bob is denied access to secret_page.
+    reset_vault_caller()
+    vault_access = "editor"
+    vault_is_admin = false
+    set_vault_username("bob")
+
+    testing.expect(!caller_has_unrestricted_read(), "bob is subject to page ACL checks")
+    testing.expect(core.can_user_read_node(eng, ws.id, pub_page.node.id, current_vault_username(), false), "bob can read public page")
+    testing.expect(!core.can_user_read_node(eng, ws.id, secret_page.node.id, current_vault_username(), false), "bob denied secret page blocks/attachments")
+
+    bob_blocks := filter_blocks_by_acl(eng, ws.id, all_blocks)
+    testing.expect(bob_blocks.len == 1 && bob_blocks[0].container_id == pub_page.node.id, "filter_blocks_by_acl hides restricted page blocks from bob")
+
+    bob_atts := filter_attachments_by_acl(eng, ws.id, atts[..])
+    testing.expect(bob_atts.len == 2, "filter_attachments_by_acl hides secret attachment while keeping public + workspace attachments")
+    for a in bob_atts {
+      testing.expect(a.filename != "secret.pdf", "secret attachment not leaked to bob")
+    }
+
+    // Explicitly granted user alice sees both blocks and all 3 attachments.
+    set_vault_username("alice")
+    testing.expect(core.can_user_read_node(eng, ws.id, secret_page.node.id, current_vault_username(), false), "alice can read secret page")
+    alice_blocks := filter_blocks_by_acl(eng, ws.id, all_blocks)
+    testing.expect(alice_blocks.len == 2, "alice sees both blocks")
+    alice_atts := filter_attachments_by_acl(eng, ws.id, atts[..])
+    testing.expect(alice_atts.len == 3, "alice sees all attachments")
   }
 }

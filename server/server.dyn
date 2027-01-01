@@ -27,7 +27,7 @@ use core "../core"
 use dcf "../deps/dcf"
 use sq "vendor/sqlite"
 
-pub const Version: str = "0.33.0"
+pub const Version: str = "0.33.1"
 
 const MaxPresence: usize = 64
 const InitialReadEngines: usize = 2
@@ -661,8 +661,8 @@ fn make_server_routes() []http.Route<ServerApp> in region {
     http.get("/api/v1/workspaces/:ws/nodes/:id/acl", handle_list_page_acl),
     http.put("/api/v1/workspaces/:ws/nodes/:id/acl", handle_upsert_page_acl),
     http.delete("/api/v1/workspaces/:ws/nodes/:id/acl/:username", handle_delete_page_acl),
-    http.post("/api/v1/workspaces/:ws/nodes/:id/share", handle_create_page_share),
-    http.put("/api/v1/workspaces/:ws/nodes/:id/share", handle_upsert_page_share),
+    http.post("/api/v1/workspaces/:ws/nodes/:id/share", handle_create_or_upsert_page_share),
+    http.put("/api/v1/workspaces/:ws/nodes/:id/share", handle_create_or_upsert_page_share),
     http.delete("/api/v1/workspaces/:ws/nodes/:id/share", handle_revoke_page_share),
     http.post("/api/v1/workspaces/:ws/nodes/:id/publish/push", handle_publish_push),
     http.get("/api/v1/workspaces/:ws/nodes/:id/publish/export", handle_publish_export),

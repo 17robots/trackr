@@ -92,15 +92,37 @@ interface CodeAwareSegment {
   isCode: boolean;
 }
 
+function createFenceTracker() {
+  let char = "";
+  let len = 0;
+  return {
+    step(trimmedLine: string): "open" | "close" | "inside" | "outside" {
+      if (len === 0) {
+        const m = trimmedLine.match(/^(`{3,}|~{3,})/);
+        if (m) {
+          char = m[1][0];
+          len = m[1].length;
+          return "open";
+        }
+        return "outside";
+      }
+      if (new RegExp(`^${char}{${len},}\\s*$`).test(trimmedLine)) {
+        char = "";
+        len = 0;
+        return "close";
+      }
+      return "inside";
+    },
+  };
+}
+
 function splitCodeAwareSegments(markdown: string): CodeAwareSegment[] {
   const out: CodeAwareSegment[] = [];
   if (!markdown) return out;
 
   // Step 1: split line-by-line to isolate fenced code blocks.
   const lines = markdown.split("\n");
-  let inFence = false;
-  let fenceChar = "";
-  let fenceLen = 0;
+  const fence = createFenceTracker();
   let proseBuf: string[] = [];
   let codeBuf: string[] = [];
 
@@ -163,33 +185,23 @@ function splitCodeAwareSegments(markdown: string): CodeAwareSegment[] {
 
   for (let idx = 0; idx < lines.length; idx += 1) {
     const line = lines[idx];
-    const trimmed = line.trim();
-    if (!inFence) {
-      const openMatch = trimmed.match(/^(`{3,}|~{3,})/);
-      if (openMatch) {
-        if (proseBuf.length > 0) {
-          // Keep newline separator before fence
-          proseBuf.push("");
-          flushProse();
-        }
-        inFence = true;
-        fenceChar = openMatch[1][0];
-        fenceLen = openMatch[1].length;
-        codeBuf.push(line);
-        continue;
+    const state = fence.step(line.trim());
+    if (state === "open") {
+      if (proseBuf.length > 0) {
+        // Keep newline separator before fence
+        proseBuf.push("");
+        flushProse();
       }
+      codeBuf.push(line);
+    } else if (state === "outside") {
       proseBuf.push(line);
     } else {
       codeBuf.push(line);
-      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
-      if (closeRe.test(trimmed)) {
+      if (state === "close") {
         if (idx < lines.length - 1) {
           codeBuf.push("");
         }
         flushCode();
-        inFence = false;
-        fenceChar = "";
-        fenceLen = 0;
       }
     }
   }
@@ -336,28 +348,10 @@ export function parseWikilinkTarget(raw: string): ParsedWikilinkTarget {
 export function extractNoteHeadings(body: string): NoteHeadingItem[] {
   const lines = (body || "").split(/\r?\n/);
   const out: NoteHeadingItem[] = [];
-  let inFence = false;
-  let fenceChar = "";
-  let fenceLen = 0;
+  const fence = createFenceTracker();
 
   for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (!inFence) {
-      const fm = trimmed.match(/^(`{3,}|~{3,})/);
-      if (fm) {
-        inFence = true;
-        fenceChar = fm[1][0];
-        fenceLen = fm[1].length;
-        continue;
-      }
-    } else {
-      if (new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`).test(trimmed)) {
-        inFence = false;
-        fenceChar = "";
-        fenceLen = 0;
-      }
-      continue;
-    }
+    if (fence.step(lines[i].trim()) !== "outside") continue;
 
     const hm = lines[i].match(/^(#{1,6})\s+(.+?)\s*#*$/);
     if (hm) {
@@ -379,28 +373,10 @@ export function extractNoteHeadings(body: string): NoteHeadingItem[] {
 export function extractNoteBlocks(body: string): NoteBlockItem[] {
   const lines = (body || "").split(/\r?\n/);
   const out: NoteBlockItem[] = [];
-  let inFence = false;
-  let fenceChar = "";
-  let fenceLen = 0;
+  const fence = createFenceTracker();
 
   for (let i = 0; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (!inFence) {
-      const fm = trimmed.match(/^(`{3,}|~{3,})/);
-      if (fm) {
-        inFence = true;
-        fenceChar = fm[1][0];
-        fenceLen = fm[1].length;
-        continue;
-      }
-    } else {
-      if (new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`).test(trimmed)) {
-        inFence = false;
-        fenceChar = "";
-        fenceLen = 0;
-      }
-      continue;
-    }
+    if (fence.step(lines[i].trim()) !== "outside") continue;
 
     const bm = lines[i].match(/^(.*?)\s+\^([a-zA-Z0-9_-]+)\s*$/);
     if (bm) {
@@ -1043,29 +1019,14 @@ export function extractHeadingSectionToNote(
   if (!title) return null;
 
   let endLine = lines.length;
-  let inFence = false;
-  let fenceChar = "";
-  let fenceLen = 0;
+  const fence = createFenceTracker();
 
   for (let i = headingLineIndex + 1; i < lines.length; i += 1) {
-    const trimmed = lines[i].trim();
-    if (!inFence) {
-      const fm = trimmed.match(/^(`{3,}|~{3,})/);
-      if (fm) {
-        inFence = true;
-        fenceChar = fm[1][0];
-        fenceLen = fm[1].length;
-        continue;
-      }
-      const nextH = lines[i].match(/^(#{1,6})\s+/);
-      if (nextH && nextH[1].length <= level) {
-        endLine = i;
-        break;
-      }
-    } else if (new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`).test(trimmed)) {
-      inFence = false;
-      fenceChar = "";
-      fenceLen = 0;
+    if (fence.step(lines[i].trim()) !== "outside") continue;
+    const nextH = lines[i].match(/^(#{1,6})\s+/);
+    if (nextH && nextH[1].length <= level) {
+      endLine = i;
+      break;
     }
   }
 

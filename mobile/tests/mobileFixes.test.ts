@@ -22,11 +22,11 @@ import {
   matchesSavedFilters,
 } from "../src/filterEval";
 import {
-  computeColumnSummary,
   evaluateComputedField,
   evaluateHighlightRules,
   resolveFieldValueForFilter,
 } from "../src/formulas";
+import { computeMobileColSummary } from "../src/databaseDepth";
 import { activeCollectionLabels, parseSummaryNumber } from "../src/collectionLabels";
 import type { FormField, ModelForm, PageBlock, TrackrNode } from "../src/types";
 import { setupMobileTestMocks } from "./setupMocks";
@@ -209,13 +209,13 @@ describe("Mobile fixes: formulas chained evaluation & column summaries", () => {
       props: { price: 20, qty: 2, effort: "2h 30m" },
     });
     const order1WithEffort = { ...order, props: { ...order.props, effort: "90m" } };
-    const sumTotal = computeColumnSummary([order1WithEffort, order2], "total", "sum", {
-      allNodes: [order1WithEffort, order2],
-      formsByModel,
-    });
+    const rows = [order1WithEffort, order2];
+    const sumTotal = computeMobileColSummary(rows, "total", "sum", (n, col) =>
+      col === "total" ? evaluateComputedField(n, totalField, rows, formsByModel)?.numeric : n.props?.[col],
+    );
     expect(sumTotal).toBe("Sum 99");
 
-    const sumEffort = computeColumnSummary([order1WithEffort, order2], "effort", "sum");
+    const sumEffort = computeMobileColSummary(rows, "effort", "sum");
     expect(sumEffort).toBe("Sum 4");
   });
 });
@@ -537,24 +537,6 @@ describe("Second-pass audit fixes: Markdown, Checklist, Search, Admin & Automati
 });
 
 describe("Mobile Quick Peek: inline & linked collections and embed preservation", () => {
-  const makeNode = (overrides: Partial<TrackrNode> & { id: number; title: string }): TrackrNode => ({
-    workspace_id: 1,
-    parent_id: null,
-    kind: "page",
-    body_md: "",
-    view_mode: "text",
-    updated_at: "2026-12-26T00:00:00Z",
-    models: [],
-    props: {},
-    ...overrides,
-  });
-
-  const makeBlock = (overrides: Partial<PageBlock> & { id: number; container_id: number; kind: string }): PageBlock => ({
-    workspace_id: 1,
-    config_dcf: "",
-    ...overrides,
-  });
-
   test("resolves inline collections, unembedded collections, and linked collection tiles while guarding self-recursion", () => {
     const calendarPage = makeNode({ id: 10, title: "Calendar", view_mode: "collection" });
     const eventPage = makeNode({

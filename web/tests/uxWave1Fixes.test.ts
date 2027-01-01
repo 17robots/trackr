@@ -256,7 +256,6 @@ describe("Wave 1 UX fixes", () => {
       makeNode(2, "Task B", { priority: "Low" }),
       makeNode(3, "Task C", {}),
     ];
-    const updates: Array<{ id: number; props: Record<string, unknown> }> = [];
     const history: HistoryEntry[] = [];
     const toasts: Array<{ msg: string; canUndo?: boolean }> = [];
     const confirmCalls: Array<{ title: string; message: string; confirmLabel?: string }> = [];
@@ -274,10 +273,7 @@ describe("Wave 1 UX fixes", () => {
       },
       client: () =>
         ({
-          updateNode: async (_wsId: number, id: number, patch: { props?: Record<string, unknown> }) => {
-            updates.push({ id, props: patch.props ?? {} });
-            return nodeList.find((n) => n.id === id)!;
-          },
+          updateNode: async (_wsId: number, id: number) => nodeList.find((n) => n.id === id)!,
         }) as unknown as TrackrClient,
       showToast: (msg, canUndo) => toasts.push({ msg, canUndo }),
       askConfirm: async (opts) => {

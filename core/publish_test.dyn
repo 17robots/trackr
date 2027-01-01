@@ -270,5 +270,46 @@ pub fn test_publish_host_store_sync_and_plans() {
       return
     }
     testing.expect(ph_has_custom_domain(self_hosted, "docs.myhomelab.org"), "self-hosted custom domain works freely")
+
+    // 3. Passwordless self-hosted owner@local (empty pw_hash) MUST NOT log in via password auth.
+    owner_empty_ok := true
+    for _ in 0..1 {
+      _ = ph_login_account(self_hosted, "owner@local", "") catch {
+        owner_empty_ok = false
+        break
+      }
+    }
+    testing.expect(!owner_empty_ok, "owner@local with empty pw_hash rejected on empty password")
+
+    owner_any_ok := true
+    for _ in 0..1 {
+      _ = ph_login_account(self_hosted, "owner@local", "any-password") catch {
+        owner_any_ok = false
+        break
+      }
+    }
+    testing.expect(!owner_any_ok, "owner@local with empty pw_hash rejected on non-empty password")
+
+    // Normal password-protected account still logs in with the right password and rejects wrong password.
+    login_ok := true
+    for _ in 0..1 {
+      _ = ph_login_account(hosted, "alice@example.com", "supersecret99") catch {
+        login_ok = false
+        break
+      }
+    }
+    testing.expect(login_ok, "account with real password hash logs in with valid password")
+
+    bad_login_ok := true
+    for _ in 0..1 {
+      _ = ph_login_account(hosted, "alice@example.com", "wrong-pass-123") catch {
+        bad_login_ok = false
+        break
+      }
+    }
+    testing.expect(!bad_login_ok, "account with real password hash rejects wrong password")
+
+    // Public unpassworded shares still verify empty password_hash as open.
+    testing.expect(verify_share_password("", ""), "unpassworded share allows empty password_hash")
   }
 }

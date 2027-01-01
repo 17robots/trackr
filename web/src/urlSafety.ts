@@ -42,16 +42,22 @@ function isSafeBlobPathname(pathname: string, search: string, rawPathPart: strin
   return false;
 }
 
+function parseCandidateUrl(raw: string): { url: string; probe: string; scheme: string | null } | null {
+  const url = (raw || "").trim();
+  if (!url) return null;
+  const probe = normalizeProbe(url);
+  if (!probe || PROTOCOL_RELATIVE_RE.test(probe)) return null;
+  return { url, probe, scheme: extractScheme(probe) };
+}
+
 /**
  * Returns true if `raw` points to a Trackr-hosted blob/proxy endpoint (relative or http(s))
  * or an in-memory `blob:` URL, without any `..` or `%2e` path traversal segments.
  */
 export function isTrackrBlobUrl(raw: string): boolean {
-  const url = (raw || "").trim();
-  if (!url) return false;
-  const probe = normalizeProbe(url);
-  if (!probe || PROTOCOL_RELATIVE_RE.test(probe)) return false;
-  const scheme = extractScheme(probe);
+  const parsedUrl = parseCandidateUrl(raw);
+  if (!parsedUrl) return false;
+  const { url, probe, scheme } = parsedUrl;
   if (scheme === "blob") return true;
   if (!scheme) {
     const rawPathPart = url.split(/[?#]/)[0] ?? "";
@@ -80,11 +86,9 @@ export function isTrackrBlobUrl(raw: string): boolean {
  * `//` (and `/\`, `\`), and control-character obfuscated schemes.
  */
 export function safeUrl(raw: string, image = false): string | null {
-  const url = (raw || "").trim();
-  if (!url) return null;
-  const probe = normalizeProbe(url);
-  if (!probe || PROTOCOL_RELATIVE_RE.test(probe)) return null;
-  const scheme = extractScheme(probe);
+  const parsedUrl = parseCandidateUrl(raw);
+  if (!parsedUrl) return null;
+  const { url, probe, scheme } = parsedUrl;
   if (!scheme) return url;
   if (scheme === "http" || scheme === "https") return url;
   if (!image && scheme === "mailto") return url;
@@ -100,11 +104,9 @@ export type SafeMediaKind = "image" | "audio" | "video" | "pdf";
  * and `data:image/*` (for images only).
  */
 export function safeMediaUrl(raw: string, kind: SafeMediaKind = "image"): string | null {
-  const url = (raw || "").trim();
-  if (!url) return null;
-  const probe = normalizeProbe(url);
-  if (!probe || PROTOCOL_RELATIVE_RE.test(probe)) return null;
-  const scheme = extractScheme(probe);
+  const parsedUrl = parseCandidateUrl(raw);
+  if (!parsedUrl) return null;
+  const { url, probe, scheme } = parsedUrl;
   if (!scheme) return url;
   if (scheme === "http" || scheme === "https" || scheme === "blob") return url;
   if (kind === "image" && SAFE_DATA_IMAGE_RE.test(probe)) return url;
@@ -119,11 +121,9 @@ export function safeMediaUrl(raw: string, kind: SafeMediaKind = "image"): string
  * or loopback `http:` URLs matching the same rules.
  */
 export function isSafeEmbedPdfUrl(raw: string): boolean {
-  const url = (raw || "").trim();
-  if (!url) return false;
-  const probe = normalizeProbe(url);
-  if (!probe || PROTOCOL_RELATIVE_RE.test(probe)) return false;
-  const scheme = extractScheme(probe);
+  const parsedUrl = parseCandidateUrl(raw);
+  if (!parsedUrl) return false;
+  const { url, probe, scheme } = parsedUrl;
   if (!scheme) {
     const rawPathPart = url.split(/[?#]/)[0] ?? "";
     try {

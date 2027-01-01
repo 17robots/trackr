@@ -41,6 +41,7 @@ export async function runTrashAndUndoSuite(ctx: E2eFullCtx) {
     pressDelete,
     pressUndo,
     confirmShown,
+    dragAndDrop,
   } = ctx;
 
   // Opens Trash from the palette (Ctrl+O, "trash").
@@ -1068,27 +1069,12 @@ export async function runTrashAndUndoSuite(ctx: E2eFullCtx) {
   });
 
   // Drags a collection's row (page `nodeId`) onto `target`, a CSS selector, as the app's own drag does.
-  const dragRowOnto = (fromBlock: number, nodeId: number, target: string) => cdp.eval(`(async () => {
-    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-    let row = null;
-    for (let i = 0; i < 40 && !row; i++) {
-      row = document.querySelector('.page-editor-wrap [data-block-id="${fromBlock}"] tr[data-item-id="${nodeId}"]');
-      if (!row) await sleep(100);
-    }
-    const to = document.querySelector(${JSON.stringify(target)});
-    if (!row || !to) return 'missing ' + (row ? 'target' : 'row');
-    const dt = new DataTransfer();
-    row.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
-    await sleep(80);
-    const r = to.getBoundingClientRect();
-    const at = { clientX: r.left + r.width / 2, clientY: r.top + Math.min(20, r.height / 2) };
-    to.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
-    to.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
-    await sleep(80);
-    to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
-    row.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
-    return 'ok';
-  })()`);
+  const dragRowOnto = (fromBlock: number, nodeId: number, target: string) =>
+    dragAndDrop(
+      `.page-editor-wrap [data-block-id="${fromBlock}"] tr[data-item-id="${nodeId}"]`,
+      target,
+      { waitForFrom: true, delayMs: 80, xFrac: 0.5, yFrac: 0.5, maxYOffset: 20, includeEnter: true },
+    );
   // A host: intro, a row of collection A (listing page P) and `other`, a row of a page tile with its own look and a button, tail.
   const dropPage = async (title: string, other: (host: number) => Promise<number>) => {
     const host = (await post(`${wsPath}/nodes`, { title, body_md: "" })) as { id: number };

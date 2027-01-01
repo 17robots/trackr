@@ -113,15 +113,25 @@ fn handle_list_attachments(res: *http.Response, req: *const http.Request, app: *
     }
     list: []core.Attachment
     ok := true
+    denied := false
     {
       rlease := acquire_reader(app)
       defer release_reader(rlease)
-      for _ in 0..1 {
-        list = core.list_attachments(rlease.engine, ws_id, node_opt) catch {
-          ok = false
-          break
+      if node_opt.valid && !caller_has_unrestricted_read() && !core.can_user_read_node(rlease.engine, ws_id, node_opt.value, current_vault_username(), false) {
+        denied = true
+      } else {
+        for _ in 0..1 {
+          raw_list := core.list_attachments(rlease.engine, ws_id, node_opt) catch {
+            ok = false
+            break
+          }
+          list = filter_attachments_by_acl(rlease.engine, ws_id, raw_list)
         }
       }
+    }
+    if denied {
+      try send_json(res, 403, encode_error("access denied to this page"))
+      return
     }
     if !ok {
       try send_json(res, 500, encode_error("failed to list attachments"))

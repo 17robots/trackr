@@ -291,7 +291,7 @@ export function encodeQrMatrix(text: string): QrMatrix | null {
     cand[7 * n + 8] = (fb >>> 6) & 1;
     for (let i = 0; i <= 5; i++) cand[(5 - i) * n + 8] = (fb >>> (5 - i)) & 1;
     for (let i = 0; i < 8; i++) cand[8 * n + (n - 1 - i)] = (fb >>> i) & 1;
-    for (let i = 0; i < 7; i++) cand[(n - 7 + i) * n + 8] = (fb >>> (14 - i)) & 1;
+    for (let i = 0; i < 7; i++) cand[(n - 1 - i) * n + 8] = (fb >>> (14 - i)) & 1;
 
     // Simple N1 + N4 balance penalty
     let penalty = 0;

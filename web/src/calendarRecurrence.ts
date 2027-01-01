@@ -1,7 +1,7 @@
 // Pure recurring event date projection & completion rollover for Trackr.
 
 import type { PropValue, TrackrNode } from "./api";
-import { isoDate, parseIsoDay } from "./dates";
+import { addDays, diffDays, isoDate, parseIsoDay } from "./dates";
 
 export type RecurrenceRule =
   | "daily"
@@ -165,12 +165,13 @@ export function expandRecurrenceInRange(
   const startTime = start.getTime();
   const rStartTime = rStart.getTime();
   const rEndTime = rEnd.getTime();
-  const dayMs = 86_400_000;
 
   if (rule === "daily" || rule === "weekdays") {
-    const first = new Date(Math.max(startTime + dayMs, rStartTime));
-    for (let t = first.getTime(); t <= rEndTime && out.length < 45; t += dayMs) {
-      const d = new Date(t);
+    const nextAfterStart = addDays(start, 1);
+    const first = nextAfterStart.getTime() >= rStartTime ? nextAfterStart : rStart;
+    for (let offset = 0; out.length < 45; offset += 1) {
+      const d = addDays(first, offset);
+      if (d.getTime() > rEndTime) break;
       if (rule === "weekdays") {
         const dow = d.getDay();
         if (dow === 0 || dow === 6) continue;
@@ -182,11 +183,10 @@ export function expandRecurrenceInRange(
 
   if (rule === "weekly" || rule === "biweekly") {
     const stepDays = rule === "biweekly" ? 14 : 7;
-    const stepMs = stepDays * dayMs;
-    const diffMs = Math.max(0, rStartTime - startTime);
-    const kStart = Math.max(1, Math.floor(diffMs / stepMs));
+    const elapsedDays = Math.max(0, diffDays(rStart, start));
+    const kStart = Math.max(1, Math.floor(elapsedDays / stepDays));
     for (let k = kStart; out.length < 12; k += 1) {
-      const d = new Date(start.getFullYear(), start.getMonth(), start.getDate() + k * stepDays);
+      const d = addDays(start, k * stepDays);
       const dt = d.getTime();
       if (dt > rEndTime) break;
       if (dt >= rStartTime && dt > startTime) {

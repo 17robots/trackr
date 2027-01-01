@@ -770,7 +770,7 @@ fn handle_setup_inner(res: *http.Response, req: *const http.Request) !io.IoErr i
   code_ok := true
   if is_exposed() {
     sc := sync.acquire(&setup_code_state)
-    code_ok = sc.len > 0 && core.constant_time_equal(code, #cast(str, sc.buf[..sc.len]))
+    code_ok = sc.len > 0 && crypto_core.equal_constant_time(code, #cast(str, sc.buf[..sc.len]))
     sync.release(&setup_code_state)
   }
   if is_exposed() && !code_ok {

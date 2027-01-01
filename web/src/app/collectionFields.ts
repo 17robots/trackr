@@ -649,20 +649,25 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
         id: n.id,
         value: n.props[fieldName],
       }));
-      if (savedValues.length > 0) {
-        const affectedIds = new Set(savedValues.map((s) => s.id));
-        setNodes(
-          (prev) => prev.map((n) => {
-            if (!affectedIds.has(n.id)) return n;
+      const applyFieldValues = async (wsId: number, restore: boolean) => {
+        if (savedValues.length === 0) return;
+        const valueById = new Map(savedValues.map((s) => [s.id, s.value]));
+        setNodes((prev) =>
+          prev.map((n) => {
+            if (!valueById.has(n.id)) return n;
             const nextProps = { ...n.props };
-            delete nextProps[fieldName];
+            if (restore) nextProps[fieldName] = valueById.get(n.id) as PropValue;
+            else delete nextProps[fieldName];
             return { ...n, props: nextProps };
           }),
         );
         await Promise.all(
-          savedValues.map((s) => client().updateNode(ws.id, s.id, { props: { [fieldName]: "" } })),
+          savedValues.map((s) =>
+            client().updateNode(wsId, s.id, { props: { [fieldName]: restore ? s.value : "" } }),
+          ),
         );
-      }
+      };
+      await applyFieldValues(ws.id, false);
 
       if (pushHistory && (blockChanged || reciprocalChange !== null || savedValues.length > 0)) {
         const wsId = ws.id;
@@ -675,21 +680,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
             if (reciprocalChange) {
               await commitBlock(reciprocalChange.prev, false);
             }
-            if (savedValues.length > 0) {
-              const valueById = new Map(savedValues.map((s) => [s.id, s.value]));
-              setNodes(
-                (prev) => prev.map((n) => {
-                  const val = valueById.get(n.id);
-                  if (val === undefined) return n;
-                  return { ...n, props: { ...n.props, [fieldName]: val } };
-                }),
-              );
-              await Promise.all(
-                savedValues.map((s) =>
-                  client().updateNode(wsId, s.id, { props: { [fieldName]: s.value } }),
-                ),
-              );
-            }
+            await applyFieldValues(wsId, true);
           },
           redo: async () => {
             if (blockChanged) {
@@ -698,22 +689,7 @@ export function createCollectionFieldActions(deps: CollectionFieldDeps) {
             if (reciprocalChange) {
               await commitBlock(reciprocalChange.next, false);
             }
-            if (savedValues.length > 0) {
-              const affectedIds = new Set(savedValues.map((s) => s.id));
-              setNodes(
-                (prev) => prev.map((n) => {
-                  if (!affectedIds.has(n.id)) return n;
-                  const nextProps = { ...n.props };
-                  delete nextProps[fieldName];
-                  return { ...n, props: nextProps };
-                }),
-              );
-              await Promise.all(
-                savedValues.map((s) =>
-                  client().updateNode(wsId, s.id, { props: { [fieldName]: "" } }),
-                ),
-              );
-            }
+            await applyFieldValues(wsId, false);
           },
         });
       }

@@ -10,32 +10,9 @@ import {
   saveCustomHotkeys,
 } from "../src/hotkeys";
 import { createAppKeyHandler, type AppKeyDeps } from "../src/app/keyboard";
+import { makeMemoryStorage } from "./memoryStorage";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
-
-function makeMemoryStorage(): Storage {
-  const store = new Map<string, string>();
-  return {
-    get length() {
-      return store.size;
-    },
-    clear() {
-      store.clear();
-    },
-    getItem(k: string) {
-      return store.get(k) ?? null;
-    },
-    key(i: number) {
-      return Array.from(store.keys())[i] ?? null;
-    },
-    removeItem(k: string) {
-      store.delete(k);
-    },
-    setItem(k: string, v: string) {
-      store.set(k, String(v));
-    },
-  };
-}
 
 function makeFakeElement(closestMatch: (sel: string) => boolean): HTMLElement {
   // Minimal HTMLElement-compatible stub for keyboard.ts capture handler tests in Bun.

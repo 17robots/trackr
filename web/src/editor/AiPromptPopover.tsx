@@ -40,11 +40,12 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
   let abortCtrl: AbortController | null = null;
   let loadSeq = 0;
 
-  const stopRun = () => {
+  const stopRun = (showCancelled = false) => {
     if (!abortCtrl) return;
     abortCtrl.abort();
     abortCtrl = null;
     setBusy(false);
+    if (showCancelled) setError("Generation cancelled");
   };
 
   onCleanup(() => {
@@ -119,7 +120,7 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
         context: ctx,
         signal: ctrl.signal,
       });
-      if (ctrl.signal.aborted) return;
+      if (abortCtrl !== ctrl || ctrl.signal.aborted) return;
       if (!res.ok) {
         setError(res.error || "AI request failed");
       } else {
@@ -127,6 +128,7 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
         setResultModel(res.model || "");
       }
     } catch (err) {
+      if (abortCtrl !== ctrl) return;
       const aborted =
         ctrl.signal.aborted ||
         (typeof DOMException !== "undefined" && err instanceof DOMException && err.name === "AbortError") ||
@@ -255,7 +257,7 @@ export function AiPromptPopover(props: AiPromptPopoverProps) {
                 </button>
               }
             >
-              <button type="button" class="btn-ghost xs" onClick={stopRun} title="Cancel AI generation">
+              <button type="button" class="btn-ghost xs" onClick={() => stopRun(true)} title="Cancel AI generation">
                 Stop
               </button>
             </Show>

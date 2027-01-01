@@ -16,15 +16,6 @@ import {
   type AskMarkdownBlock,
 } from "./askVaultHelpers";
 
-export {
-  buildAskVaultHistory,
-  parseAskVaultInline,
-  parseAskVaultMarkdown,
-  resolveSelectedAiConnection,
-  type AskInlineToken,
-  type AskMarkdownBlock,
-};
-
 export interface ChatTurn {
   id: number;
   role: "user" | "assistant";
@@ -111,7 +102,11 @@ export function AskVaultPanel(props: AskVaultPanelProps) {
     if (id && id > 0) {
       const found = props.allNodes.find((n) => n.id === id);
       if (found) {
-        props.onOpenNode(found);
+        if (newTab) {
+          props.onOpenWikilink(found.title || target, true);
+        } else {
+          props.onOpenNode(found);
+        }
         return;
       }
     }

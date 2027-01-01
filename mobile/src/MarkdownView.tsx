@@ -20,7 +20,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { authenticatedImageSource, openSafeExternalUrl } from "./api";
 import {
   cacheImageLocally,
-  getCachedImageUri,
   getCachedImageUriSync,
   getOfflineAttachmentLocalUri,
 } from "./cache";
@@ -616,7 +615,7 @@ export function parseBlocksAndFootnotes(raw: string): {
           kind,
           title,
           text: bodyLines.join("\n").trim(),
-          collapsible: foldFlag === "-" || foldFlag === "+" || true,
+          collapsible: true,
           defaultCollapsed: foldFlag === "-",
           startLine: startI,
           endLine,
@@ -1138,7 +1137,7 @@ export const ImageLightboxModal = memo(function ImageLightboxModal({
         const authHeader = item.source.headers?.Authorization || item.source.headers?.authorization || "";
         const token = authHeader.replace(/^Bearer\s+/i, "").trim() || undefined;
         localUri =
-          (await getCachedImageUri(uri).catch(() => null)) ||
+          getCachedImageUriSync(uri) ||
           (await cacheImageLocally(uri, token).catch(() => null));
       }
 
@@ -2930,8 +2929,7 @@ export const MarkdownView = memo(function MarkdownView({
   _nestDepth = 0,
   _resolvedLinkSet,
 }: MarkdownViewProps) {
-  const { theme, editorFont, lineHeightMult, scaleFactor } = useTheme();
-  const effectiveFont = pageFont ?? editorFont;
+  const { theme, lineHeightMult, scaleFactor } = useTheme();
   const prevBlocksRef = useRef<MdBlock[]>([]);
   const { blocks, footnotes } = useMemo(() => {
     const parsed = parseBlocksAndFootnotes(text || "");

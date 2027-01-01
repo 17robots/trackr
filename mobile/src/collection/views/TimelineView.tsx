@@ -1512,7 +1512,6 @@ export function TimelineCollectionView({
           title={editingNode.title || "Schedule item"}
           maxHeightFraction={0.72}
         >
-        {editingNode && (
           <View style={styles.schedSheetBody}>
             <View style={styles.schedSummaryRow}>
               <Text style={[styles.metaTxt, { color: theme.textMuted }]}>
@@ -1694,7 +1693,6 @@ export function TimelineCollectionView({
               </Pressable>
             </View>
           </View>
-        )}
       </BottomSheet>
       )}
     </View>

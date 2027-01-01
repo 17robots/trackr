@@ -12,13 +12,6 @@
 
 import type { HistoryEntry } from "./app/modalState";
 
-/** A text step's way back when its editor is gone: the page's text before and after it. */
-export interface TextFallback {
-  pageId: number;
-  before: string;
-  after: string;
-}
-
 export interface UndoHost {
   undo: () => void;
   redo: () => void;

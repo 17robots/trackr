@@ -48,8 +48,6 @@ import {
   parseSearchQuery,
 } from "./searchEngine";
 
-export { fuzzyMatch, loadRecentCommandIds, orderCommandsWithMru, recordRecentCommandId };
-
 export type PaletteMode = "open" | "commands";
 type QuickOpenFilter = "all" | "pages" | "collections" | "canvas";
 

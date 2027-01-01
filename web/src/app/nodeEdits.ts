@@ -88,9 +88,18 @@ export function createNodeEditActions(deps: NodeEditDeps) {
       models?: string[];
       props?: Record<string, PropValue | null>;
     },
-    _clearedKeys: string[],
+    clearedKeys: string[],
   ): Promise<TrackrNode> {
-    return client().updateNode(wsId, nodeId, patch);
+    if (clearedKeys.length === 0) {
+      return client().updateNode(wsId, nodeId, patch);
+    }
+    const propsPatch: Record<string, PropValue | null> = { ...(patch.props ?? {}) };
+    for (const key of clearedKeys) {
+      if (!(key in propsPatch)) {
+        propsPatch[key] = null;
+      }
+    }
+    return client().updateNode(wsId, nodeId, { ...patch, props: propsPatch });
   }
 
   async function handlePromoteCollectionToModel(
@@ -834,8 +843,9 @@ export function createNodeEditActions(deps: NodeEditDeps) {
     };
     const renameOnServer = async (from: string, to: string, onlyIds?: ReadonlySet<number>) => {
       setTitle(to);
+      let targetId: number | null = null;
       try {
-        const targetId = await waitForRealNodeId(node.id);
+        targetId = await waitForRealNodeId(node.id);
         if (targetId === null) {
           return { ids: [] as number[], links: 0, skipped: 0 };
         }
@@ -849,9 +859,12 @@ export function createNodeEditActions(deps: NodeEditDeps) {
         );
       } catch (e) {
         if (isNetworkLikeError(e)) {
-          queueOfflineTitleEdit(client().baseUrl, ws.id, node.id, { title: to }, node.updated_at);
-          showToast(`Renamed "${to}" offline — will sync when reconnected`);
-          return { ids: [] as number[], links: 0, skipped: 0 };
+          const resolvedId = targetId ?? resolveNodeId(node.id);
+          if (resolvedId > 0) {
+            queueOfflineTitleEdit(client().baseUrl, ws.id, resolvedId, { title: to }, node.updated_at);
+            showToast(`Renamed "${to}" offline — will sync when reconnected`);
+            return { ids: [] as number[], links: 0, skipped: 0 };
+          }
         }
         setTitle(from);
         throw e;

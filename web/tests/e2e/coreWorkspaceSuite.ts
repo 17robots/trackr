@@ -16,6 +16,8 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
     resetBrowserState,
     openPage,
     test,
+    runPaletteCommand,
+    evalWithDownloads,
   } = ctx;
 
   await test("1. Single-binary UI loads cleanly with zero errors", async () => {
@@ -265,18 +267,10 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
   await test("8. Revamped Ctrl+P MRU top command, Ctrl+O filter pills & fuzzy highlight, Ctrl+N Name + Location modal", async () => {
     // Make Vault Health the last command run from Ctrl+P
     await openPage(fixture.pageId);
+    assert((await runPaletteCommand("Vault Health & Missing Articles")) === "ran", "Vault Health command should run");
     await cdp.eval(`(async () => {
-      const sleep = ms => new Promise(r => setTimeout(r, ms));
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
-      await sleep(220);
-      const input = document.querySelector('.cmd-input');
-      input.value = 'Vault Health';
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-      await sleep(100);
-      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-      await sleep(300);
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-      await sleep(150);
+      await new Promise(r => setTimeout(r, 150));
     })()`);
     const res = await cdp.eval(`(async () => {
       const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -647,7 +641,7 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
     // Verify Collection-level "Page width: Full" applies to entries in that collection automatically
     const colWidthRes = await cdp.eval(`(async () => {
       const sleep = ms => new Promise(r => setTimeout(r, ms));
-      // Open E2E World (which owns the e2e_col collection containing Alpha/Beta/Gamma) and switch to Layout view (Alt+Shift+L)
+      // Open E2E World (which owns the e2e_col collection containing Alpha/Beta/Gamma)
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, bubbles: true, cancelable: true }));
       await sleep(160);
       const inp = document.querySelector('.cmd-input');
@@ -658,11 +652,6 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
         inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       }
       await sleep(320);
-      // Switch E2E World to Layout view so collection block ⋯ menu is visible
-      if (!document.querySelector('.base-wrap .block-dots-btn')) {
-        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', altKey: true, shiftKey: true, bubbles: true, cancelable: true }));
-        await sleep(300);
-      }
       const dotsBtn = document.querySelector('.base-wrap .block-dots-btn');
       dotsBtn?.click();
       await sleep(140);
@@ -1724,19 +1713,12 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
   await test("27. An automation built in the editor runs on the server when a property changes", async () => {
     const hub = (await post(`${wsPath}/nodes`, { title: "Auto Hub", view_mode: "text" })) as { id: number };
     await openPage(hub.id);
+    assert((await runPaletteCommand("Open Automations")) === "ran", "Open Automations command should run");
     const res = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
       const type = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
       const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').includes(text));
-      // The palette opens the Automations page.
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
-      for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
-      const cmdInput = document.querySelector('.cmd-input');
-      cmdInput.value = 'Open Automations';
-      cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise(r => setTimeout(r, 150));
-      cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       const page = await waitFor('.auto-page');
       if (!page) return { step: 'page' };
       button(page, 'New automation').click();
@@ -1852,17 +1834,10 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
       config_dcf: encodeFlatDcf({ title: stored.name, report_json: JSON.stringify(stored) }),
     })) as { id: number };
     await openPage(hub.id);
+    assert((await runPaletteCommand("Page settings")) === "ran", "Page settings command should run");
     const res = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
-      // The palette opens the page's settings.
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
-      for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
-      const cmdInput = document.querySelector('.cmd-input');
-      cmdInput.value = 'Page settings';
-      cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise(r => setTimeout(r, 150));
-      cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       await waitFor('.csettings-tab');
       Array.from(document.querySelectorAll('.csettings-tab')).find(t => t.textContent.includes('Reports')).click();
       const row = await waitFor('.reports-row');
@@ -1897,15 +1872,7 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
     await post(`${wsPath}/nodes`, { title: "Write spec", parent_id: hub.id, props: { _collection: "exp_tasks", status: "Done" }, body_md: "First draft." });
     await post(`${wsPath}/nodes`, { title: "Review, then ship", parent_id: hub.id, props: { _collection: "exp_tasks", status: "Todo" } });
     await openPage(hub.id);
-    const res = await cdp.eval(`(async () => {
-      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      const files = [];
-      const realCreate = URL.createObjectURL;
-      URL.createObjectURL = (blob) => { files.push(blob); return realCreate.call(URL, blob); };
-      const realClick = HTMLAnchorElement.prototype.click;
-      const names = [];
-      HTMLAnchorElement.prototype.click = function () { if (this.download) { names.push(this.download); return; } return realClick.call(this); };
-      try {
+    const res = await evalWithDownloads(`
         const exportAs = async (title) => {
           for (let i = 0; i < 40 && !document.querySelector('.base-view-trigger'); i++) await sleep(100);
           document.querySelector('.base-view-trigger')?.click();
@@ -1920,11 +1887,7 @@ export async function runCoreWorkspaceSuite(ctx: E2eFullCtx) {
         if (!(await exportAs('Visible items as one Markdown file'))) return { step: 'md-button' };
         const texts = await Promise.all(files.map(f => f.text()));
         return { step: 'done', names, texts };
-      } finally {
-        URL.createObjectURL = realCreate;
-        HTMLAnchorElement.prototype.click = realClick;
-      }
-    })()`);
+    `);
     assert(res.step === "done" && res.texts.length === 2, `Export flow failed: ${JSON.stringify(res)}`);
     const json = JSON.parse(res.texts[0]);
     const titles = json.items.map((i: any) => i.title).sort();

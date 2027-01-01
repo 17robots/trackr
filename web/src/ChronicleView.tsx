@@ -33,8 +33,6 @@ import { shallowArrayEqual } from "./reactive";
 import { getNodeBodyFetcher } from "./reportStudio/bodyFetcher";
 import { matchChronicleSearchItems, resolveNodeWithHydratedBody } from "./chronicleHydration";
 
-export { matchChronicleSearchItems, resolveNodeWithHydratedBody };
-
 const MIN_ZOOM = 0.15;
 const MAX_ZOOM = 25;
 const WINDOW_OVERSCAN_PX = 480;

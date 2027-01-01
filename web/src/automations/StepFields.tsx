@@ -10,8 +10,6 @@ import type { EditStep } from "./editorState";
 import { filterAiConnections } from "./aiConnectionFilter";
 import { IconX } from "../Icons";
 
-export { filterAiConnections };
-
 export function StepFields(props: {
   step: EditStep;
   itemScoped: boolean;

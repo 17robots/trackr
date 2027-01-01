@@ -1118,9 +1118,7 @@ export function RowPeekSheet({
         placeholder="Empty"
         placeholderTextColor={theme.textDim}
         returnKeyType="done"
-        onBlur={() => commitPropField(f)}
         onEndEditing={(e) => commitPropField(f, e.nativeEvent.text)}
-        onSubmitEditing={(e) => commitPropField(f, e.nativeEvent.text)}
       />
     );
   };

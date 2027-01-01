@@ -11,7 +11,6 @@ import {
   type BaseFilterOp,
   type FormField,
   type ModelForm,
-  type PropValue,
   type RollupAgg,
   type TrackrNode,
 } from "./types";
@@ -1541,124 +1540,6 @@ function callFunction(
     return Number.isFinite(n) ? `${Math.round(n * 100) / 100}%` : "0%";
   }
   throw new Error(`Unknown function "${fn}"`);
-}
-
-/* ---------------- Column Summaries ---------------- */
-
-export interface ColumnSummaryOptions {
-  allNodes?: readonly TrackrNode[];
-  formsByModel?: Record<string, ModelForm>;
-  currentUsername?: string;
-}
-
-function readSummaryRaw(
-  node: TrackrNode,
-  field: string,
-  opts?: ColumnSummaryOptions,
-): PropValue | undefined {
-  if (field === "title") return node.title;
-  if (field === "updated_at") return node.updated_at;
-  if (opts?.formsByModel) {
-    for (const m of node.models) {
-      const f = opts.formsByModel[m]?.fields.find((fld) => fld.name === field);
-      if (!f || !isComputedField(f)) continue;
-      const res = evaluateComputedField(
-        node,
-        f,
-        opts.allNodes ?? [],
-        opts.formsByModel,
-        opts.currentUsername,
-      );
-      if (!res || res.error || res.display === "") return undefined;
-      if (
-        res.numeric !== undefined &&
-        res.percent === undefined &&
-        res.display === formatFormulaNumber(res.numeric)
-      ) {
-        return res.numeric;
-      }
-      return res.display;
-    }
-  }
-  return node.props?.[field];
-}
-
-/** Parses numbers, currency/percent strings, and human durations ("2h 30m" -> 2.5, "90m" -> 1.5, "1.5h" -> 1.5). */
-function parseColumnSummaryNumber(raw: string): number {
-  const trimmed = raw.trim();
-  if (!trimmed) return NaN;
-  const cleaned = trimmed.replace(/[$€£¥,%\s]/g, "");
-  if (cleaned !== "") {
-    const plain = Number(cleaned);
-    if (Number.isFinite(plain)) return plain;
-  }
-  const hm =
-    /^(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?(?:\s*(\d+(?:\.\d+)?)\s*m(?:ins?|inutes?)?)?$/i.exec(
-      trimmed,
-    );
-  if (hm) {
-    const hrs = Number(hm[1]);
-    const mins = hm[2] ? Number(hm[2]) : 0;
-    if (Number.isFinite(hrs) && Number.isFinite(mins)) return hrs + mins / 60;
-  }
-  const mm = /^(\d+(?:\.\d+)?)\s*m(?:ins?|inutes?)?$/i.exec(trimmed);
-  if (mm) {
-    const mins = Number(mm[1]);
-    if (Number.isFinite(mins)) return mins / 60;
-  }
-  return NaN;
-}
-
-export function computeColumnSummary(
-  rows: TrackrNode[],
-  field: string,
-  agg: ColumnSummaryAgg,
-  opts?: ColumnSummaryOptions,
-): string {
-  if (agg === "none") return "";
-  if (agg === "count") return `${rows.length}`;
-
-  const rawVals = rows.map((n) => readSummaryRaw(n, field, opts));
-  const vals = rawVals.map((raw) => (raw === undefined || raw === null ? "" : String(raw).trim()));
-
-  if (agg === "filled") return `${vals.filter((v) => v !== "").length} filled`;
-  if (agg === "empty") return `${vals.filter((v) => v === "").length} empty`;
-  if (agg === "pct_filled") {
-    const filledCount = vals.filter((v) => v !== "").length;
-    const pct = rows.length > 0 ? Math.round((filledCount / rows.length) * 100) : 0;
-    return `${pct}% filled`;
-  }
-  if (agg === "unique") {
-    const uniq = new Set(vals.filter((v) => v !== "")).size;
-    return `${uniq} unique`;
-  }
-  if (agg === "checked" || agg === "pct_checked") {
-    const checked = rawVals.filter((raw) => parseCheckboxValue(raw)).length;
-    if (agg === "checked") return `${checked}/${rows.length} checked`;
-    const pct = rows.length > 0 ? Math.round((checked / rows.length) * 100) : 0;
-    return `${pct}% checked`;
-  }
-
-  const nums = vals.map(parseColumnSummaryNumber).filter((n) => Number.isFinite(n));
-
-  if (nums.length === 0) return "--";
-  if (agg === "sum") {
-    const s = nums.reduce((a, b) => a + b, 0);
-    return `Sum ${Number.isInteger(s) ? s : s.toFixed(2)}`;
-  }
-  if (agg === "avg") {
-    const avg = nums.reduce((a, b) => a + b, 0) / nums.length;
-    return `Avg ${avg.toFixed(1)}`;
-  }
-  if (agg === "min") {
-    const mn = Math.min(...nums);
-    return `Min ${Number.isInteger(mn) ? mn : Number(mn.toFixed(2))}`;
-  }
-  if (agg === "max") {
-    const mx = Math.max(...nums);
-    return `Max ${Number.isInteger(mx) ? mx : Number(mx.toFixed(2))}`;
-  }
-  return "";
 }
 
 export function evaluateRollup(

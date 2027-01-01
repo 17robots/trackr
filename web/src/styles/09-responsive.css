@@ -1154,7 +1154,6 @@
   }
 
   .page-menu-popover,
-  .row-context-menu,
   .block-context-menu,
   .page-context-menu {
     padding-top: 18px !important;
@@ -1167,7 +1166,6 @@
   .peek-panel::before,
   .cmd-palette::before,
   .page-menu-popover::before,
-  .row-context-menu::before,
   .block-context-menu::before,
   .page-context-menu::before,
   .tab-switcher-sheet::before,

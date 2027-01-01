@@ -2,7 +2,7 @@ import { encodeFlatDcf, parseFlatDcf } from "../../src/api";
 import { pageTileTarget } from "../../src/pageTile";
 import { encodeReportConfig } from "../../src/reports";
 import { assert } from "../e2eHarness";
-import { FOCUS_DESC, r71Spec, type E2eFullCtx } from "./helpers";
+import { captureDownloadsSnippet, FOCUS_DESC, r71Spec, type E2eFullCtx } from "./helpers";
 
 export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
   const {
@@ -27,6 +27,8 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
     walkKeys,
     pressLevels,
     tableBlock,
+    runPaletteCommand,
+    evalWithDownloads,
   } = ctx;
 
   await test("41. [D] Alt+M moves a page instead of copying it: sub-pages and embedded blocks stay", async () => {
@@ -260,19 +262,12 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
   await test("48. [B] The automation editor follows the trigger: values list, secret warnings, update target, weekdays", async () => {
     const hub = (await post(`${wsPath}/nodes`, { title: "B48 Hub", view_mode: "text" })) as { id: number };
     await openPage(hub.id);
+    assert((await runPaletteCommand("Open Automations")) === "ran", "Open Automations command should run");
     const res = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
       const type = (el, v) => { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
       const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').includes(text));
-      // The palette opens the Automations page.
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
-      for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
-      const cmdInput = document.querySelector('.cmd-input');
-      cmdInput.value = 'Open Automations';
-      cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise(r => setTimeout(r, 150));
-      cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       const page = await waitFor('.auto-page');
       if (!page) return { step: 'page' };
       button(page, 'New automation').click();
@@ -330,16 +325,9 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
     const hub = (await post(`${wsPath}/nodes`, { title: "B49 Hub", view_mode: "text" })) as { id: number };
     const auto = (await post(`${wsPath}/containers/${hub.id}/blocks`, automationBlock({ name: "B49 Burst", trigger: { kind: "manual" }, steps: [] }))) as { id: number };
     await openPage(hub.id);
+    assert((await runPaletteCommand("Open Automations")) === "ran", "Open Automations command should run");
     await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      // The palette opens the Automations page.
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
-      for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
-      const cmdInput = document.querySelector('.cmd-input');
-      cmdInput.value = 'Open Automations';
-      cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise(r => setTimeout(r, 150));
-      cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       for (let i = 0; i < 50 && !document.querySelector('.auto-page'); i++) await sleep(100);
       await sleep(800);
     })()`);
@@ -364,17 +352,10 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
     const hub = (await post(`${wsPath}/nodes`, { title: "C51 Hub", view_mode: "text" })) as { id: number };
     await post(`${wsPath}/nodes`, { title: "C51 Item", parent_id: hub.id, props: { Hours: 3 } });
     await openPage(hub.id);
+    assert((await runPaletteCommand("Page settings")) === "ran", "Page settings command should run");
     const opened = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
-      // The palette opens the page's settings.
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
-      for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
-      const cmdInput = document.querySelector('.cmd-input');
-      cmdInput.value = 'Page settings';
-      cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise(r => setTimeout(r, 150));
-      cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       await waitFor('.csettings-tab');
       Array.from(document.querySelectorAll('.csettings-tab')).find(t => t.textContent.includes('Reports')).click();
       await waitFor('.reports-starters');
@@ -483,8 +464,7 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
     await post(`${wsPath}/nodes`, { title: "C52 Existing", parent_id: hub.id, props: { _collection: "c52_tasks", Zip: "02134" } });
     await openPage(hub.id);
     const note = '---\ntitle: "C52 Imported"\n"Est. hours": 4\nstatus: Open\n---\n\nThe imported body.\n';
-    const res = await cdp.eval(`(async () => {
-      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+    const res = await evalWithDownloads(`
       const openMenu = async () => {
         for (let i = 0; i < 40 && !document.querySelector('.base-view-trigger'); i++) await sleep(100);
         document.querySelector('.base-view-trigger')?.click();
@@ -498,12 +478,6 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
         this.files = dt.files;
         this.onchange?.(new Event('change'));
       };
-      const files = [];
-      const names = [];
-      const realCreate = URL.createObjectURL;
-      URL.createObjectURL = (blob) => { files.push(blob); return realCreate.call(URL, blob); };
-      const realClick = HTMLAnchorElement.prototype.click;
-      HTMLAnchorElement.prototype.click = function () { if (this.download) { names.push(this.download); return; } return realClick.call(this); };
       try {
         await openMenu();
         const imp = document.querySelector('.popover-ghost[title="Import Markdown (.md) notes with YAML frontmatter"]');
@@ -519,10 +493,8 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
         return { step: 'done', names, head: Array.from(bytes.slice(0, 3)), text: files.length ? await files[0].text() : '' };
       } finally {
         HTMLInputElement.prototype.click = realInputClick;
-        URL.createObjectURL = realCreate;
-        HTMLAnchorElement.prototype.click = realClick;
       }
-    })()`);
+    `);
     assert(res.step === "done", `Import/export flow failed: ${JSON.stringify(res)}`);
     const nodes = ((await api("GET", `${wsPath}/nodes`)) as any).nodes as any[];
     const imported = nodes.find((n) => n.title === "C52 Imported");
@@ -760,6 +732,7 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
       config_dcf: encodeReportConfig({ name: "R71 Hours", kind: "markdown", docSpec: r71Spec as any }),
     })) as { id: number };
     await openPage(hub.id);
+    assert((await runPaletteCommand("Open Automations")) === "ran", "Open Automations command should run");
     const res = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
@@ -767,14 +740,6 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
       const choose = (el, v) => { el.value = v; el.dispatchEvent(new Event('change', { bubbles: true })); };
       const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').includes(text));
       const field = (root, label) => Array.from(root.querySelectorAll('.field')).find(f => f.querySelector('label span')?.textContent === label);
-      // The palette opens the Automations page.
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
-      for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
-      const cmdInput = document.querySelector('.cmd-input');
-      cmdInput.value = 'Open Automations';
-      cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise(r => setTimeout(r, 150));
-      cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       const pageEl = await waitFor('.auto-page');
       if (!pageEl) return { step: 'page' };
       button(pageEl, 'New automation').click();
@@ -815,13 +780,7 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
       if (document.querySelector('.auto-editor')) return { step: 'save', error: document.querySelector('.auto-editor .error-banner')?.textContent };
 
       // Run it from the palette, catching the download.
-      const files = [];
-      const names = [];
-      const realCreate = URL.createObjectURL;
-      const realClick = HTMLAnchorElement.prototype.click;
-      URL.createObjectURL = (blob) => { files.push(blob); return realCreate.call(URL, blob); };
-      HTMLAnchorElement.prototype.click = function () { if (this.download) { names.push(this.download); return; } return realClick.call(this); };
-      try {
+      ${captureDownloadsSnippet(`
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
         const input = await waitFor('.cmd-input');
         if (!input) return { step: 'palette' };
@@ -850,10 +809,7 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
         await sleep(100);
         const link = entry?.querySelector('a.run-log-file');
         return { step: 'done', saveOptions, paramLabel, vars, pageMatches, pagePicked, names, downloaded, href: link?.getAttribute('href') ?? null, linkName: link?.getAttribute('download') ?? null };
-      } finally {
-        URL.createObjectURL = realCreate;
-        HTMLAnchorElement.prototype.click = realClick;
-      }
+      `)}
     })()`);
     assert(res.step === "done", `Report step flow failed: ${JSON.stringify(res)} ${cdp.errors.join("; ")}`);
     assert(JSON.stringify(res.saveOptions) === JSON.stringify(["page", "download"]), `A manual run offers no item to attach to: ${JSON.stringify(res.saveOptions)}`);
@@ -877,17 +833,10 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
     await post(`${wsPath}/containers/${hub.id}/blocks`, automationBlock({ name: "R72 Mine", trigger: { kind: "manual" }, steps: [{ kind: "notify", message: "hi" }] }));
     await post(`${wsPath}/containers/${other.id}/blocks`, automationBlock({ name: "R72 Theirs", trigger: { kind: "manual" }, steps: [{ kind: "notify", message: "hi" }] }));
     await openPage(hub.id);
+    assert((await runPaletteCommand("Page settings")) === "ran", "Page settings command should run");
     const res = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
-      // The palette opens the page's settings.
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
-      for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
-      const cmdInput = document.querySelector('.cmd-input');
-      cmdInput.value = 'Page settings';
-      cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise(r => setTimeout(r, 150));
-      cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       const tabs = await waitFor('.csettings-tabs');
       if (!tabs) return { step: 'settings' };
       const tab = Array.from(tabs.querySelectorAll('.csettings-tab')).find(b => b.textContent.includes('Automations'));
@@ -939,6 +888,7 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
   await test("74. [R] + New report and the palette's New Report open a blank report in the Studio", async () => {
     const hub = (await post(`${wsPath}/nodes`, { title: "R74 Hub", view_mode: "text" })) as { id: number };
     await openPage(hub.id);
+    assert((await runPaletteCommand("Page settings")) === "ran", "Page settings command should run");
     const res = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
@@ -947,14 +897,6 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
         for (let i = 0; i < 20 && document.querySelector('.studio-modal'); i++) await sleep(50);
         return !document.querySelector('.studio-modal');
       };
-      // The palette opens the page's settings.
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
-      for (let i = 0; i < 30 && !document.querySelector('.cmd-input'); i++) await new Promise(r => setTimeout(r, 100));
-      const cmdInput = document.querySelector('.cmd-input');
-      cmdInput.value = 'Page settings';
-      cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise(r => setTimeout(r, 150));
-      cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       const tabs = await waitFor('.csettings-tabs');
       if (!tabs) return { step: 'settings' };
       Array.from(tabs.querySelectorAll('.csettings-tab')).find(b => b.textContent.includes('Reports'))?.click();
@@ -1378,28 +1320,27 @@ export async function runEditorNavigationSuite(ctx: E2eFullCtx) {
     const body = ["Top", "", table(1), "", "Middle one", "", table(2), "", "Middle two", "", table(3), "", "Near end", "Second last", "Last line"].join("\n");
     const lineCount = body.split("\n").length;
     const doc = (await post(`${wsPath}/nodes`, { title: "J85 Doc", body_md: body, view_mode: "text" })) as { id: number };
-    for (const [id, sel] of [[doc.id, ".page-editor-wrap .cm-content"]] as const) {
-      await openPage(id);
-      const ready = await cdp.eval(`(async () => {
-        const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-        for (let i = 0; i < 40 && document.querySelectorAll('${sel.split(" ")[0]} .cm-md-table-widget').length < 3; i++) await sleep(100);
-        await sleep(300);
-        const c = document.querySelector('${sel}');
-        const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
-        if (!v) return 'no editor';
-        v.focus();
-        v.dispatch({ selection: { anchor: v.state.doc.length }, scrollIntoView: true });
-        await sleep(300);
-        return Math.round(v.contentHeight) + '/' + Math.round(v.contentDOM.getBoundingClientRect().height);
-      })()`);
-      const [mapped, real] = String(ready).split("/").map(Number);
-      assert(Math.abs(mapped - real) <= 2, `CodeMirror's height map should match the page (${sel}): ${ready}`);
-      const trail = (await walkKeys(["k", "k", "k"])).map((t) => t.replace(/^\w+:/, ""));
-      assert(
-        JSON.stringify(trail) === JSON.stringify([String(lineCount - 1), String(lineCount - 2), String(lineCount - 3)]),
-        `k from the last line should step up one line at a time (${sel}): ${JSON.stringify(trail)}`,
-      );
-    }
+    const sel = ".page-editor-wrap .cm-content";
+    await openPage(doc.id);
+    const ready = await cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      for (let i = 0; i < 40 && document.querySelectorAll('.page-editor-wrap .cm-md-table-widget').length < 3; i++) await sleep(100);
+      await sleep(300);
+      const c = document.querySelector('${sel}');
+      const v = c?.cmView?.view ?? c?.cmTile?.view ?? c?.cmTile?.root?.view;
+      if (!v) return 'no editor';
+      v.focus();
+      v.dispatch({ selection: { anchor: v.state.doc.length }, scrollIntoView: true });
+      await sleep(300);
+      return Math.round(v.contentHeight) + '/' + Math.round(v.contentDOM.getBoundingClientRect().height);
+    })()`);
+    const [mapped, real] = String(ready).split("/").map(Number);
+    assert(Math.abs(mapped - real) <= 2, `CodeMirror's height map should match the page (${sel}): ${ready}`);
+    const trail = (await walkKeys(["k", "k", "k"])).map((t) => t.replace(/^\w+:/, ""));
+    assert(
+      JSON.stringify(trail) === JSON.stringify([String(lineCount - 1), String(lineCount - 2), String(lineCount - 3)]),
+      `k from the last line should step up one line at a time (${sel}): ${JSON.stringify(trail)}`,
+    );
     assert(cdp.errors.length === 0, `Browser errors during E2E: ${cdp.errors.join("; ")}`);
   });
 

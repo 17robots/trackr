@@ -684,7 +684,7 @@ export function CollectionViews(rawProps: CollectionProps) {
               summaryAgg={activeView().calendarSummaryAgg}
               summaryFieldOptions={allColumns().filter((c) => c !== "page" && c !== "collection")}
               readFieldValue={(n, col) =>
-                fieldValueOf(n, col, poolNodes(), props.modelForm, props.formsByModel, props.collectionNameByNodeId)
+                fieldValueOf(n, col, poolNodes(), effectiveModelForm(), props.formsByModel, props.collectionNameByNodeId)
               }
               onChangeSummary={(col: string, agg: ColumnSummaryAgg) =>
                 patchActiveView({ calendarSummaryCol: col, calendarSummaryAgg: agg })
@@ -764,7 +764,7 @@ export function CollectionViews(rawProps: CollectionProps) {
                 if (field === "title") return n.title;
                 const raw = n.props?.[field];
                 if (raw !== undefined && raw !== null && raw !== "") return raw;
-                return fieldValueOf(n, field, poolNodes(), props.modelForm, props.formsByModel, props.collectionNameByNodeId);
+                return fieldValueOf(n, field, poolNodes(), effectiveModelForm(), props.formsByModel, props.collectionNameByNodeId);
               }}
               renderPropCell={(node, col) => renderEditablePropChip(node, col, false)}
               renderPropBadge={(n, col) => renderCompactPropBadge(n, col, false)}

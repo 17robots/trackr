@@ -365,7 +365,14 @@ export function ConnectionsPanel(props: ConnectionsPanelProps) {
               type="button"
               class="btn primary compact"
               onClick={() => {
-                if (!formOpen()) applyPreset(availablePresets()[0]?.id ?? "outlook");
+                if (!formOpen()) {
+                  setName("");
+                  setClientId("");
+                  setClientSecret("");
+                  setAccessToken("");
+                  setError("");
+                  applyPreset(availablePresets()[0]?.id ?? "outlook");
+                }
                 setFormOpen(!formOpen());
               }}
             >

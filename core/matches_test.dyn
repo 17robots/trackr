@@ -378,10 +378,13 @@ fn test_create_page_defaults_for_every_caller() {
     def := parse_automation(auto) catch .{}
     run := run_automation(eng, &lock, .{ workspace_id: ws, def: def, trigger_kind: "manual" })
     testing.expect(run.status == "ok", "create_item ran")
+    found_auto := false
     for n in query_collection(eng, .{ workspace_id: ws, scope: .Local, container_id: orm.some<i64>(host.id), limit: 50 }) catch [] {
       if n.title != "Auto card" { continue }
+      found_auto = true
       testing.expect(prop_of(eng, n.id, "_collection") == "board" && prop_of(eng, n.id, "Size") == "M" && n.view_mode == "canvas", "an automation's row gets the same defaults")
     }
+    testing.expect(found_auto, "Auto card was created in the collection")
     // A collection tag names the collection too.
     by_tag := add_automation(eng, ws, host.id, "{\"version\": 2, \"name\": \"By tag\", \"trigger\": {\"kind\": \"manual\"}, \"steps\": [{\"kind\": \"create_item\", \"title\": \"Tagged card\", \"collection\": \"board\"}]}")
     tdef := parse_automation(by_tag) catch .{}
@@ -456,6 +459,7 @@ fn test_move_pages_into_and_out_of_collections() {
         testing.expect(last_error(eng).len > 0, "moving a page under its own child is refused")
         break
       }
+      testing.expect(false, "moving a page under its own child should fail")
     }
   }
 }

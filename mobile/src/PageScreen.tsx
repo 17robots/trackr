@@ -1133,6 +1133,19 @@ function mapDocBlockRange(
 
 const docFlatListKeyExtractor = (item: VirtualizedDocItem) => item.key;
 
+function spliceBodyLines(
+  body: string,
+  startLine: number,
+  endLine: number,
+  replacement: string,
+): string {
+  const lines = (body || "").replace(/\r\n/g, "\n").split("\n");
+  if (startLine < 0 || startLine > lines.length) return body;
+  const count = Math.max(0, endLine - startLine + 1);
+  lines.splice(startLine, count, ...replacement.split("\n"));
+  return lines.join("\n");
+}
+
 const PageScreenInner = function PageScreen({
   server,
   workspaceId,
@@ -1469,16 +1482,16 @@ const PageScreenInner = function PageScreen({
     ) {
       const ib = inlineBlockEditRef.current;
       inlineBlockEditRef.current = null;
-      const lines = (latestDraftRef.current.body || "").replace(/\r\n/g, "\n").split("\n");
-      const count = Math.max(0, ib.endLine - ib.startLine + 1);
-      if (ib.startLine >= 0 && ib.startLine <= lines.length) {
-        lines.splice(ib.startLine, count, ...ib.draft.split("\n"));
-        const merged = lines.join("\n");
-        if (merged !== latestDraftRef.current.body) {
-          draftVersionRef.current += 1;
-          latestDraftRef.current = { ...latestDraftRef.current, body: merged };
-          dirtyRef.current = true;
-        }
+      const merged = spliceBodyLines(
+        latestDraftRef.current.body,
+        ib.startLine,
+        ib.endLine,
+        ib.draft,
+      );
+      if (merged !== latestDraftRef.current.body) {
+        draftVersionRef.current += 1;
+        latestDraftRef.current = { ...latestDraftRef.current, body: merged };
+        dirtyRef.current = true;
       }
     }
     if (
@@ -3246,6 +3259,11 @@ const PageScreenInner = function PageScreen({
           nextBody = `${curBody}${mdImg}`;
         }
 
+        dirtyRef.current = true;
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
         draftVersionRef.current += 1;
         const ver = draftVersionRef.current;
         latestDraftRef.current = {
@@ -3742,13 +3760,12 @@ const PageScreenInner = function PageScreen({
     let baseBody = bodyDraftRef.current || "";
     const activeInline = inlineBlockEditRef.current;
     if (activeInline) {
-      const prevLines = baseBody.replace(/\r\n/g, "\n").split("\n");
-      prevLines.splice(
+      baseBody = spliceBodyLines(
+        baseBody,
         activeInline.startLine,
-        activeInline.endLine - activeInline.startLine + 1,
-        ...activeInline.draft.split("\n"),
+        activeInline.endLine,
+        activeInline.draft,
       );
-      baseBody = prevLines.join("\n");
       applyBodyChangeRef.current(baseBody);
     }
     const lines = baseBody.replace(/\r\n/g, "\n").split("\n");
@@ -3770,9 +3787,9 @@ const PageScreenInner = function PageScreen({
   const handleInlineFullMarkdown = useCallback((draftText: string) => {
     const cur = inlineBlockEditRef.current;
     if (cur) {
-      const lines = (bodyDraftRef.current || "").replace(/\r\n/g, "\n").split("\n");
-      lines.splice(cur.startLine, cur.endLine - cur.startLine + 1, ...draftText.split("\n"));
-      applyBodyChangeRef.current(lines.join("\n"));
+      applyBodyChangeRef.current(
+        spliceBodyLines(bodyDraftRef.current || "", cur.startLine, cur.endLine, draftText),
+      );
     }
     inlineBlockEditRef.current = null;
     setInlineBlockEdit(null);
@@ -3787,9 +3804,9 @@ const PageScreenInner = function PageScreen({
   const handleInlineDone = useCallback((draftText: string) => {
     const cur = inlineBlockEditRef.current;
     if (cur) {
-      const lines = (bodyDraftRef.current || "").replace(/\r\n/g, "\n").split("\n");
-      lines.splice(cur.startLine, cur.endLine - cur.startLine + 1, ...draftText.split("\n"));
-      applyBodyChangeRef.current(lines.join("\n"));
+      applyBodyChangeRef.current(
+        spliceBodyLines(bodyDraftRef.current || "", cur.startLine, cur.endLine, draftText),
+      );
     }
     inlineBlockEditRef.current = null;
     setInlineBlockEdit(null);
@@ -8355,7 +8372,6 @@ const PageScreenInner = function PageScreen({
           allBlocks={blocks}
           models={scopedModels}
           automations={parsedStudioAutomations}
-          reports={parsedStudioReports}
           currentPageId={node.id}
           onClose={() => setAddBlockOpen(false)}
           onCreateBlock={async (kind, configDcf) => {
@@ -9187,9 +9203,6 @@ const styles = StyleSheet.create({
     gap: 7,
     paddingVertical: 4,
   },
-  propValTxt: {
-    fontSize: 13.5,
-  },
   propRichValRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -9311,17 +9324,6 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: 8,
     borderWidth: 1,
-  },
-  addPropForm: {
-    borderRadius: 9,
-    borderWidth: 1,
-    padding: 10,
-    gap: 8,
-    marginTop: 4,
-  },
-  addPropInputs: {
-    flexDirection: "row",
-    gap: 8,
   },
   addPropField: {
     height: 40,
@@ -9560,15 +9562,6 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 15,
     fontWeight: "500",
-  },
-  menuSectionLabel: {
-    fontSize: 11.5,
-    fontWeight: "600",
-    textTransform: "uppercase",
-    letterSpacing: 0.4,
-    paddingHorizontal: 12,
-    paddingTop: 6,
-    paddingBottom: 2,
   },
   menuMetaTxt: {
     fontSize: 12,

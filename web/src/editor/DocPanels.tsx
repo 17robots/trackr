@@ -22,7 +22,31 @@ import {
   hasOutgoingWikilinkTargets,
   linkUnlinkedMentionInBody,
 } from "../vaultGraph";
-export { DocStatsBar } from "./DocStatsBar";
+
+function openNodeOnClick(
+  e: MouseEvent,
+  node: TrackrNode,
+  onOpenNode?: (node: TrackrNode) => void,
+  onOpenNodeNewTab?: (node: TrackrNode) => void,
+) {
+  if ((e.ctrlKey || e.metaKey) && onOpenNodeNewTab) {
+    e.preventDefault();
+    onOpenNodeNewTab(node);
+  } else {
+    onOpenNode?.(node);
+  }
+}
+
+function openNodeOnAuxClick(
+  e: MouseEvent,
+  node: TrackrNode,
+  onOpenNodeNewTab?: (node: TrackrNode) => void,
+) {
+  if (e.button === 1 && onOpenNodeNewTab) {
+    e.preventDefault();
+    onOpenNodeNewTab(node);
+  }
+}
 
 /** Collapsible table of contents; shown when the document has 2+ headings. */
 export function DocOutline(props: {
@@ -86,15 +110,6 @@ export function ReverseRelationsPanel(props: {
   const totalCount = createMemo(() =>
     (props.groups ?? []).reduce((sum, g) => sum + g.items.length, 0),
   );
-
-  function openItem(node: TrackrNode, e: MouseEvent) {
-    if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
-      e.preventDefault();
-      props.onOpenNodeNewTab(node);
-    } else {
-      props.onOpenNode?.(node);
-    }
-  }
 
   async function submitCreate(ev: SubmitEvent, grp: IncomingRelationGroup) {
     ev.preventDefault();
@@ -307,13 +322,8 @@ export function ReverseRelationsPanel(props: {
                                         class="backlink-chip"
                                         data-preview-node-id={item.id}
                                         title="Click to open · Ctrl/⌘-click for new tab"
-                                        onClick={(e) => openItem(item, e)}
-                                        onAuxClick={(e) => {
-                                          if (e.button === 1 && props.onOpenNodeNewTab) {
-                                            e.preventDefault();
-                                            props.onOpenNodeNewTab(item);
-                                          }
-                                        }}
+                                        onClick={(e) => openNodeOnClick(e, item, props.onOpenNode, props.onOpenNodeNewTab)}
+                                        onAuxClick={(e) => openNodeOnAuxClick(e, item, props.onOpenNodeNewTab)}
                                       >
                                         <span class="base-view-icon">{pageIcon(item)}</span>
                                         <span>{item.title || "Untitled"}</span>
@@ -663,20 +673,8 @@ export function BacklinksPanel(props: {
                   class="backlink-chip"
                   data-target={bl.node.title}
                   title="Click to open · Ctrl/⌘-click for new tab"
-                  onClick={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
-                      e.preventDefault();
-                      props.onOpenNodeNewTab(bl.node);
-                    } else {
-                      props.onOpenNode?.(bl.node);
-                    }
-                  }}
-                  onAuxClick={(e) => {
-                    if (e.button === 1 && props.onOpenNodeNewTab) {
-                      e.preventDefault();
-                      props.onOpenNodeNewTab(bl.node);
-                    }
-                  }}
+                  onClick={(e) => openNodeOnClick(e, bl.node, props.onOpenNode, props.onOpenNodeNewTab)}
+                  onAuxClick={(e) => openNodeOnAuxClick(e, bl.node, props.onOpenNodeNewTab)}
                 >
                   <span class="base-view-icon">{bl.via === "relation" ? "⇄" : "↵"}</span>
                   <span>{bl.node.title}</span>
@@ -895,20 +893,8 @@ export function OutgoingLinksPanel(props: {
                     class="backlink-chip"
                     data-target={item.node.title}
                     title="Click to open · Ctrl/⌘-click for new tab"
-                    onClick={(e) => {
-                      if ((e.ctrlKey || e.metaKey) && props.onOpenNodeNewTab) {
-                        e.preventDefault();
-                        props.onOpenNodeNewTab(item.node);
-                      } else {
-                        props.onOpenNode?.(item.node);
-                      }
-                    }}
-                    onAuxClick={(e) => {
-                      if (e.button === 1 && props.onOpenNodeNewTab) {
-                        e.preventDefault();
-                        props.onOpenNodeNewTab(item.node);
-                      }
-                    }}
+                    onClick={(e) => openNodeOnClick(e, item.node, props.onOpenNode, props.onOpenNodeNewTab)}
+                    onAuxClick={(e) => openNodeOnAuxClick(e, item.node, props.onOpenNodeNewTab)}
                   >
                     <span class="base-view-icon">↗</span>
                     <span>{item.node.title}</span>

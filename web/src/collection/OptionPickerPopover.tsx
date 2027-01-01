@@ -450,13 +450,21 @@ export function OptionPickerPopover(props: OptionPickerPopoverProps) {
                           return;
                         }
                         props.onMutateSelectOptions(props.col, (cur) => {
-                          const nextChoices = cur.choices.map((c) =>
-                            c === opt ? nextLabel : c,
-                          );
+                          const seen = new Set<string>();
+                          const nextChoices: string[] = [];
+                          for (const c of cur.choices) {
+                            const label = c === opt ? nextLabel : c;
+                            if (!seen.has(label)) {
+                              seen.add(label);
+                              nextChoices.push(label);
+                            }
+                          }
                           const nextColors = { ...cur.colors };
                           const oldCol = nextColors[opt] ?? tagColorForValue(opt);
                           delete nextColors[opt];
-                          nextColors[nextLabel] = oldCol;
+                          if (!(nextLabel in nextColors)) {
+                            nextColors[nextLabel] = oldCol;
+                          }
                           return {
                             choices: nextChoices,
                             colors: nextColors,

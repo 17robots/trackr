@@ -64,11 +64,6 @@ export function getActiveCollectionQueryRunner(): CollectionQueryRunner | null {
   return activeRunner;
 }
 
-export function getCollectionQueryRunnerEpoch(): number {
-  runnerEpochSignal();
-  return runnerEpochVal;
-}
-
 /**
  * Checks whether a saved view's filters/sort can be evaluated accurately on the
  * server by `core/collection_query.dyn`.

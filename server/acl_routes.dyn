@@ -82,6 +82,32 @@ fn filter_blocks_by_acl(
   return kept[..]
 }
 
+fn filter_attachments_by_acl(
+  eng: *const core.Engine,
+  ws_id: i64,
+  attachments: []const core.Attachment,
+) []core.Attachment in region {
+  if caller_has_unrestricted_read() || attachments.len == 0 {
+    out := #alloc_many(core.Attachment, attachments.len)
+    for i in 0..attachments.len { out[i] = attachments[i] }
+    return out
+  }
+  hidden := core.hidden_node_ids_for_user(eng, ws_id, current_vault_username(), false)
+  defer #clear(&hidden)
+  if hidden.len == 0 {
+    out := #alloc_many(core.Attachment, attachments.len)
+    for i in 0..attachments.len { out[i] = attachments[i] }
+    return out
+  }
+  kept: [..]core.Attachment
+  #reserve(&kept, attachments.len)
+  for a in attachments {
+    if a.node_id.valid && (a.node_id.value in hidden) { continue }
+    #push(&kept, a)
+  }
+  return kept[..]
+}
+
 fn filter_ids_by_acl(eng: *const core.Engine, ws_id: i64, ids: []const i64) []i64 in region {
   if caller_has_unrestricted_read() || ids.len == 0 {
     out := #alloc_many(i64, ids.len)

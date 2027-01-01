@@ -1120,11 +1120,7 @@ export function PagePeek(props: PagePeekProps) {
             else openFull(props.view === "text" ? "i" : undefined);
           }}
         >
-          {inlineEditing()
-            ? "✓ Done editing"
-            : props.view === "text"
-              ? "⤢ Open full page"
-              : "⤢ Open full page"}
+          {inlineEditing() ? "✓ Done editing" : "⤢ Open full page"}
         </button>
       </section>
       {peekSurface ? <peekSurface.Menu /> : null}

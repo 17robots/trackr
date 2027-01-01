@@ -78,10 +78,6 @@ export function offlineCacheDir(): Directory {
   return new Directory(Paths.document, VAULT_CACHE_DIR_NAME);
 }
 
-function cacheDir(): Directory {
-  return offlineCacheDir();
-}
-
 function legacyCacheDirs(): Directory[] {
   return [
     new Directory(Paths.cache, LEGACY_CACHE_DIR_NAME),
@@ -273,7 +269,7 @@ function safeServerKey(serverId: string): string {
 }
 
 function ensureCacheDir(): Directory {
-  const dir = cacheDir();
+  const dir = offlineCacheDir();
   if (!dir.exists) {
     dir.create({ intermediates: true, idempotent: true });
   }
@@ -559,7 +555,7 @@ export function compactCachedSnapshot(
   const next = prev
     .catch(() => undefined)
     .then(async () => {
-      const dir = cacheDir();
+      const dir = offlineCacheDir();
       if (!dir.exists) return;
       compacted = await performDeltaCompaction(dir, sKey);
     });
@@ -605,7 +601,7 @@ async function overlayPerNodeBodies(
     const prefix = `body_${scopeKey(serverId, vaultName, wsId, username)}__`;
     const mergedBodies: Record<string, string> = { ...(snap.bodiesById ?? {}) };
     // Read legacy dirs first so primary Paths.document/trackr-vault-cache always wins.
-    const dirsToScan = [...legacyCacheDirs(), cacheDir()];
+    const dirsToScan = [...legacyCacheDirs(), offlineCacheDir()];
     const filesByNodeId = new Map<string, File>();
     for (const dir of dirsToScan) {
       if (!dir.exists) continue;
@@ -714,7 +710,7 @@ export async function loadCachedNodeBody(
 ): Promise<string | null> {
   try {
     const fileName = `body_${scopeKey(serverId, vaultName, wsId, username)}__${nodeId}.txt`;
-    const primary = new File(cacheDir(), fileName);
+    const primary = new File(offlineCacheDir(), fileName);
     if (primary.exists) {
       return await primary.text();
     }
@@ -750,7 +746,7 @@ export async function loadCachedSnapshot(
   opts?: { deferPerNodeBodies?: boolean },
 ): Promise<CachedSnapshot | null> {
   try {
-    const primary = cacheDir();
+    const primary = offlineCacheDir();
     if (wsId !== undefined && wsId > 0) {
       const pendingDelta = deltaWriteChains.get(scopeKey(serverId, vaultName, wsId, username));
       if (pendingDelta) {
@@ -940,7 +936,7 @@ async function performSnapshotWrite(
     }
   }
 
-  // Only scan cacheDir() to clean up orphaned body files when node count actually dropped.
+  // Only scan offlineCacheDir() to clean up orphaned body files when node count actually dropped.
   const prevLiveCount = lastKnownLiveCountByScope.get(sKey);
   lastKnownLiveCountByScope.set(sKey, liveNodeIds.size);
   if (prevLiveCount !== undefined && liveNodeIds.size < prevLiveCount) {
@@ -1097,7 +1093,7 @@ export function pruneCachedNodeBodies(
   username?: string,
 ): void {
   try {
-    const dir = cacheDir();
+    const dir = offlineCacheDir();
     if (!dir.exists) return;
     const scope = scopeKey(serverId, vaultName, wsId, username);
     bodyWritesSincePrune.set(scope, 0);
@@ -1173,7 +1169,7 @@ export function deleteCachedNodeBody(
     const scope = scopeKey(serverId, vaultName, wsId, username);
     persistedBodyHashesByScope.get(scope)?.delete(String(nodeId));
     const fileName = `body_${scope}__${nodeId}.txt`;
-    for (const dir of [cacheDir(), ...legacyCacheDirs()]) {
+    for (const dir of [offlineCacheDir(), ...legacyCacheDirs()]) {
       if (!dir.exists) continue;
       const file = new File(dir, fileName);
       if (file.exists) {
@@ -1228,7 +1224,7 @@ export async function clearServerOfflineData(
   }
 
   // Delete snapshot, delta journal & per-node body files for this server from Paths.document (and legacy Paths.cache)
-  for (const dir of [cacheDir(), ...legacyCacheDirs()]) {
+  for (const dir of [offlineCacheDir(), ...legacyCacheDirs()]) {
     try {
       if (!dir.exists) continue;
       for (const item of dir.list()) {
@@ -1353,7 +1349,33 @@ export async function migrateServerOfflineData(
     (key) => key.startsWith(`${oldSafeSrv}__`) || key.startsWith(`${oldLegacySafeSrv}__`),
   );
 
-  // Migrate snapshot & per-node body files into cacheDir() under newSafeSrv
+  // Migrate snapshot & per-node body files into offlineCacheDir() under newSafeSrv
+  const migrateFileToDir = async (
+    item: File,
+    targetDir: Directory,
+    nextName: string,
+  ): Promise<boolean> => {
+    const dest = new File(targetDir, nextName);
+    try {
+      if (dest.exists) {
+        item.delete();
+        return false;
+      }
+      await item.move(dest);
+      return true;
+    } catch {
+      try {
+        const content = await item.text();
+        await writeFileAtomicAsync(targetDir, nextName, content);
+        item.delete();
+        return true;
+      } catch {
+        // ignore individual migration error
+        return false;
+      }
+    }
+  };
+
   const targetCacheDir = ensureCacheDir();
   const cachePrefixes = [
     { from: `snap_${oldSafeSrv}__`, to: `snap_${newSafeSrv}__` },
@@ -1361,7 +1383,7 @@ export async function migrateServerOfflineData(
     { from: `snap_${oldLegacySafeSrv}__`, to: `snap_${newSafeSrv}__` },
     { from: `body_${oldLegacySafeSrv}__`, to: `body_${newSafeSrv}__` },
   ];
-  for (const dir of [cacheDir(), ...legacyCacheDirs()]) {
+  for (const dir of [offlineCacheDir(), ...legacyCacheDirs()]) {
     try {
       if (!dir.exists) continue;
       for (const item of dir.list()) {
@@ -1370,24 +1392,7 @@ export async function migrateServerOfflineData(
         const match = cachePrefixes.find((p) => name.startsWith(p.from));
         if (!match) continue;
         const nextName = `${match.to}${name.slice(match.from.length)}`;
-        const dest = new File(targetCacheDir, nextName);
-        try {
-          if (dest.exists) {
-            item.delete();
-          } else {
-            await item.move(dest);
-            migrated += 1;
-          }
-        } catch {
-          try {
-            const content = await item.text();
-            await writeFileAtomicAsync(targetCacheDir, nextName, content);
-            item.delete();
-            migrated += 1;
-          } catch {
-            // ignore individual migration error
-          }
-        }
+        if (await migrateFileToDir(item, targetCacheDir, nextName)) migrated += 1;
       }
     } catch {
       // ignore
@@ -1421,24 +1426,7 @@ export async function migrateServerOfflineData(
         const rawStem = suffix.endsWith(".json") ? suffix.slice(0, -".json".length) : suffix;
         const nextStem = `${newHistBase}__${rawStem}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 96);
         const nextName = `hist_${nextStem}.json`;
-        const dest = new File(targetHistDir, nextName);
-        try {
-          if (dest.exists) {
-            item.delete();
-          } else {
-            await item.move(dest);
-            migrated += 1;
-          }
-        } catch {
-          try {
-            const content = await item.text();
-            await writeFileAtomicAsync(targetHistDir, nextName, content);
-            item.delete();
-            migrated += 1;
-          } catch {
-            // ignore
-          }
-        }
+        if (await migrateFileToDir(item, targetHistDir, nextName)) migrated += 1;
       }
     } catch {
       // ignore
@@ -1461,24 +1449,7 @@ export async function migrateServerOfflineData(
         else continue;
         if (!suffix.endsWith(".json")) continue;
         const nextName = `${newTabPrefix}${suffix}`;
-        const dest = new File(tDir, nextName);
-        try {
-          if (dest.exists) {
-            item.delete();
-          } else {
-            await item.move(dest);
-            migrated += 1;
-          }
-        } catch {
-          try {
-            const content = await item.text();
-            await writeFileAtomicAsync(tDir, nextName, content);
-            item.delete();
-            migrated += 1;
-          } catch {
-            // ignore
-          }
-        }
+        if (await migrateFileToDir(item, tDir, nextName)) migrated += 1;
       }
     }
   } catch {
@@ -1519,10 +1490,15 @@ export async function clearOfflineCache(): Promise<number> {
   cachedImageUriMap.clear();
   cachedImageNameToUrl.clear();
   bodyWritesSincePrune.clear();
+  persistedBodyHashesByScope.clear();
+  lastKnownLiveCountByScope.clear();
+  legacyCleanedScopes.clear();
+  imageWritesSinceEvict = 0;
+  estimatedImageCacheBytes = 0;
 
   let count = 0;
   for (const dir of [
-    cacheDir(),
+    offlineCacheDir(),
     ...legacyCacheDirs(),
     imgCacheDir(),
     historyDir(),
@@ -1560,7 +1536,7 @@ export function getOfflineCacheStats(): OfflineCacheStats {
     let bodyCount = 0;
     let imageCount = 0;
 
-    for (const dir of [cacheDir(), ...legacyCacheDirs()]) {
+    for (const dir of [offlineCacheDir(), ...legacyCacheDirs()]) {
       if (!dir.exists) continue;
       for (const item of dir.list()) {
         fileCount += 1;
@@ -1695,10 +1671,6 @@ export function getCachedImageUriSync(remoteUrl: string): string | null {
   } catch {
     return null;
   }
-}
-
-export async function getCachedImageUri(remoteUrl: string): Promise<string | null> {
-  return getCachedImageUriSync(remoteUrl);
 }
 
 export async function cacheImageLocally(

@@ -1778,7 +1778,7 @@ export function App() {
     commitBlocks, commitBlock, handleSaveDocBlock,
   } = createBlockCommitActions({
     client, setAllBlocks, allBlocks, workspace, currentPage, pushHistory,
-    setGlobalError, refreshPageBlocks, nodes, setNodes, saveBody,
+    setGlobalError, refreshPageBlocks, nodes, saveBody,
   });
 
   const {
@@ -2625,6 +2625,7 @@ export function App() {
             : undefined,
         );
 
+      let effectiveUrl = startUrl;
       if (isForeignUrl(startUrl)) {
         await registerRemoteProxy(serverOrigin(startUrl), foreignBearerFor(startUrl));
         await runConnect(startUrl);
@@ -2632,6 +2633,7 @@ export function App() {
         if (!connected() && pageVault) {
           saveDesktopRemoteVault("");
           setGlobalError("");
+          effectiveUrl = pageVault;
           await runConnect(pageVault);
           showToast("Remote server unreachable — opened local vault instead");
         }
@@ -2640,13 +2642,15 @@ export function App() {
       }
       // Reuse /api/v1/meta cached during boot when on the same origin to avoid a duplicate RTT.
       const bootMeta = window.__trackrBootMeta;
-      if (bootMeta && serverOrigin(startUrl) === window.location.origin) {
+      if (bootMeta && serverOrigin(effectiveUrl) === window.location.origin) {
         if (bootMeta.user?.username) {
           setActiveServerUser({ username: bootMeta.user.username });
           setCurrentUser({ username: bootMeta.user.username, isAdmin: Boolean(bootMeta.user.is_admin) });
         }
       } else {
-        void serverCall<ServerMeta>(serverOrigin(startUrl), "GET", "/api/v1/meta")
+        void serverCall<ServerMeta>(serverOrigin(effectiveUrl), "GET", "/api/v1/meta", {
+          token: foreignBearerFor(effectiveUrl) || undefined,
+        })
           .then((m) => {
             if (m?.user?.username) {
               setActiveServerUser({ username: m.user.username });

@@ -71,6 +71,29 @@ const SERVER_INSTRUCTIONS = [
  * MCP Handler Factory (reusable in stdio main + automated tests)
  * ============================================================================ */
 
+function buildTemplatesMatcher(
+  workspaces: { id: number; settings_dcf?: string }[],
+  wsId: number,
+  nodes: TrackrNode[],
+): { tplRootId: number; isInTemplatesSubtree: (n: TrackrNode) => boolean } {
+  const wsMeta = workspaces.find((w) => w.id === wsId);
+  const tplRootMatch = (wsMeta?.settings_dcf || "").match(/\btemplates_node_id\s*=\s*(\d+)/);
+  const tplRootId = tplRootMatch ? Number(tplRootMatch[1]) : 0;
+  const parentMap = new Map<number, number | null>();
+  for (const n of nodes) parentMap.set(n.id, n.parent_id);
+  const isInTemplatesSubtree = (n: TrackrNode): boolean => {
+    if (String(n.props?._page_template) === "true") return true;
+    if (!tplRootId || n.id === tplRootId) return false;
+    let walk = n.parent_id;
+    for (let depth = 0; depth < 32 && walk != null; depth++) {
+      if (walk === tplRootId) return true;
+      walk = parentMap.get(walk) ?? null;
+    }
+    return false;
+  };
+  return { tplRootId, isInTemplatesSubtree };
+}
+
 export function createMcpServer(config: McpRuntimeConfig) {
   const allowDirs = config.allowDirs ?? [];
   const {
@@ -199,21 +222,7 @@ export function createMcpServer(config: McpRuntimeConfig) {
           ),
         ]);
         const nodes = nodesRes.nodes;
-        const wsMeta = wsRes.workspaces.find((w) => w.id === wsId);
-        const tplRootMatch = (wsMeta?.settings_dcf || "").match(/\btemplates_node_id\s*=\s*(\d+)/);
-        const tplRootId = tplRootMatch ? Number(tplRootMatch[1]) : 0;
-        const parentMap = new Map<number, number | null>();
-        for (const n of nodes) parentMap.set(n.id, n.parent_id);
-        const isInTemplatesSubtree = (n: TrackrNode): boolean => {
-          if (String(n.props?._page_template) === "true") return true;
-          if (!tplRootId || n.id === tplRootId) return false;
-          let walk = n.parent_id;
-          for (let depth = 0; depth < 32 && walk != null; depth++) {
-            if (walk === tplRootId) return true;
-            walk = parentMap.get(walk) ?? null;
-          }
-          return false;
-        };
+        const { isInTemplatesSubtree } = buildTemplatesMatcher(wsRes.workspaces, wsId, nodes);
         const limit = Math.min(500, Math.max(1, Number(args.limit || 100)));
         const parentIds = new Set<number>();
         for (const n of nodes) {
@@ -451,22 +460,12 @@ export function createMcpServer(config: McpRuntimeConfig) {
           workspaces: { id: number; settings_dcf?: string }[];
           nodes: TrackrNode[];
         }>(`/api/v1/workspaces/${wsId}/bootstrap?include_bodies=0`, { vault });
-        const wsMeta = boot.workspaces.find((w) => w.id === wsId);
-        const tplRootMatch = (wsMeta?.settings_dcf || "").match(/\btemplates_node_id\s*=\s*(\d+)/);
-        const tplRootId = tplRootMatch ? Number(tplRootMatch[1]) : 0;
-        const parentMap = new Map<number, number | null>();
-        for (const n of boot.nodes) parentMap.set(n.id, n.parent_id);
-        const templates = boot.nodes.filter((n) => {
-          if (isTrashed(n)) return false;
-          if (String(n.props?._page_template) === "true") return true;
-          if (!tplRootId || n.id === tplRootId) return false;
-          let walk = n.parent_id;
-          for (let depth = 0; depth < 32 && walk != null; depth++) {
-            if (walk === tplRootId) return true;
-            walk = parentMap.get(walk) ?? null;
-          }
-          return false;
-        });
+        const { tplRootId, isInTemplatesSubtree } = buildTemplatesMatcher(
+          boot.workspaces,
+          wsId,
+          boot.nodes,
+        );
+        const templates = boot.nodes.filter((n) => !isTrashed(n) && isInTemplatesSubtree(n));
         return {
           workspace_id: wsId,
           templates_node_id: tplRootId,

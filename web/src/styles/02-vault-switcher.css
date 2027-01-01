@@ -287,10 +287,6 @@
   margin-left: auto;
 }
 
-.vault-group-actions:empty {
-  display: none;
-}
-
 .vault-chip {
   appearance: none;
   -webkit-appearance: none;

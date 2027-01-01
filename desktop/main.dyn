@@ -49,10 +49,8 @@ fn tell(message: str) {
 
 // running is false when no local server was started (a --url window or
 // attaching to an already-running sharing server).
-nocopy struct LocalServer {
+struct LocalServer {
   running: bool,
-  in_process: bool,
-  child: *process.Child,
   url: str,
 }
 
@@ -136,9 +134,9 @@ fn main() i32 {
       url = strings.format("{}#capture", url)
     }
 
-    code := run_trackr_window(url, problem, &server)
+    code := run_trackr_window(url, problem)
     if server.running {
-      stop_local_server(&server)
+      srv.stop_vaults_in_process()
     }
     if problem.len > 0 { return 1 }
     return code
@@ -222,28 +220,7 @@ fn start_local_server(argv0: str, target: str) LocalServer!io.IoErr in region {
     tell(strings.format("could not start the local server on {}:{}: {}", bind_host, port, err))
     fail err
   }
-  return .{ running: true, in_process: true, url: strings.format("http://127.0.0.1:{}/{}", port, opening.page) }
-}
-
-fn stop_local_server(server: *LocalServer) {
-  if server.in_process {
-    srv.stop_vaults_in_process()
-    return
-  }
-  if server.child == nil { return }
-  process.terminate_tree(server.child) catch {}
-  _ = process.wait(server.child, false) catch {}
-  process.close(server.child)
-}
-
-fn server_has_exited(server: *LocalServer) bool {
-  if !server.running || server.in_process || server.child == nil { return false }
-  status := process.wait(server.child, true) catch .{ finished: true }
-  if status.finished {
-    console.eprintln("trackr-desktop: the local server stopped (exit {}, signal {})", status.code, status.signal)
-    return true
-  }
-  return false
+  return .{ running: true, url: strings.format("http://127.0.0.1:{}/{}", port, opening.page) }
 }
 
 // The folder to serve: the default vaults folder when nothing is given,

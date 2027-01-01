@@ -225,6 +225,18 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
   const [provEnabled, setProvEnabled] = createSignal(true);
   const [provAllowLinking, setProvAllowLinking] = createSignal(true);
 
+  function openSsoPreset(id: string, label: string, kind: string, issuer: string) {
+    setProvId(id);
+    setProvLabel(label);
+    setProvKind(kind);
+    setProvIssuer(issuer);
+    setProvClientId("");
+    setProvClientSecret("");
+    setProvEnabled(true);
+    setProvAllowLinking(true);
+    setProvFormOpen(true);
+  }
+
   const call = <T,>(method: string, path: string, body?: unknown) =>
     serverCall<T>(props.origin, method, path, { token: foreignBearerFor(props.origin) || undefined, body });
   const membersPath = () => `/api/v1/vaults/${encodeURIComponent(props.vault.name)}/members`;
@@ -482,6 +494,12 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
     attempt(async () => {
       const seats = Math.max(1, Number.parseInt(seatsRaw || "1", 10) || 1);
       await call("PATCH", `/api/v1/users/${userId}/plan`, { plan, seats });
+      setPlanSeatDraft((prev) => {
+        if (!(userId in prev)) return prev;
+        const next = { ...prev };
+        delete next[userId];
+        return next;
+      });
       setNotice(`Updated plan to ${plan.toUpperCase()} (${seats} ${seats === 1 ? "seat" : "seats"}).`);
       await loadPlans();
     });
@@ -1189,51 +1207,21 @@ export function ServerAccountsModal(props: ServerAccountsModalProps) {
             <button
               type="button"
               class="btn compact"
-              onClick={() => {
-                setProvId("trackr");
-                setProvLabel("Trackr Account");
-                setProvKind("trackr");
-                setProvIssuer("https://cloud.trackr.app");
-                setProvClientId("");
-                setProvClientSecret("");
-                setProvEnabled(true);
-                setProvAllowLinking(true);
-                setProvFormOpen(true);
-              }}
+              onClick={() => openSsoPreset("trackr", "Trackr Account", "trackr", "https://cloud.trackr.app")}
             >
               + Trackr Account
             </button>
             <button
               type="button"
               class="btn compact"
-              onClick={() => {
-                setProvId("google");
-                setProvLabel("Google");
-                setProvKind("google");
-                setProvIssuer("https://accounts.google.com");
-                setProvClientId("");
-                setProvClientSecret("");
-                setProvEnabled(true);
-                setProvAllowLinking(true);
-                setProvFormOpen(true);
-              }}
+              onClick={() => openSsoPreset("google", "Google", "google", "https://accounts.google.com")}
             >
               + Google
             </button>
             <button
               type="button"
               class="btn compact"
-              onClick={() => {
-                setProvId("oidc");
-                setProvLabel("Company SSO");
-                setProvKind("oidc");
-                setProvIssuer("");
-                setProvClientId("");
-                setProvClientSecret("");
-                setProvEnabled(true);
-                setProvAllowLinking(true);
-                setProvFormOpen(true);
-              }}
+              onClick={() => openSsoPreset("oidc", "Company SSO", "oidc", "")}
             >
               + Custom OIDC
             </button>

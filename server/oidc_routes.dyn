@@ -91,10 +91,6 @@ nocopy struct StoredOAuthState {
   expires_at: i64,
 }
 
-fn copy_fixed(dst: []u8, src: str) usize {
-  return slice.copy(dst, src)
-}
-
 nocopy struct OAuthStateStore {
   mem: region,
   states: []StoredOAuthState,
@@ -312,10 +308,10 @@ fn oidc_discovery_store(issuer: str, authorize_url: str, token_url: str, userinf
   e := &cache.entries[slot]
   e.used = true
   e.expires_at = now + OidcDiscoveryTtlSec
-  e.issuer_len = copy_fixed(e.issuer_buf[..], issuer)
-  e.authorize_len = copy_fixed(e.authorize_buf[..], authorize_url)
-  e.token_len = copy_fixed(e.token_buf[..], token_url)
-  e.userinfo_len = copy_fixed(e.userinfo_buf[..], userinfo_url)
+  e.issuer_len = slice.copy(e.issuer_buf[..], issuer)
+  e.authorize_len = slice.copy(e.authorize_buf[..], authorize_url)
+  e.token_len = slice.copy(e.token_buf[..], token_url)
+  e.userinfo_len = slice.copy(e.userinfo_buf[..], userinfo_url)
 }
 
 // Stores an OAuth state while evicting expired entries and capping per-IP
@@ -363,14 +359,14 @@ fn store_oauth_state(
   }
   if slot_idx >= MaxOAuthStates { return false }
   os.states[slot_idx].used = true
-  os.states[slot_idx].state_len = copy_fixed(os.states[slot_idx].state_buf[..], state)
-  os.states[slot_idx].nonce_len = copy_fixed(os.states[slot_idx].nonce_buf[..], nonce)
-  os.states[slot_idx].provider_len = copy_fixed(os.states[slot_idx].provider_buf[..], provider)
-  os.states[slot_idx].verifier_len = copy_fixed(os.states[slot_idx].verifier_buf[..], verifier)
-  os.states[slot_idx].mode_len = copy_fixed(os.states[slot_idx].mode_buf[..], mode)
-  os.states[slot_idx].invite_len = copy_fixed(os.states[slot_idx].invite_buf[..], invite)
-  os.states[slot_idx].return_to_len = copy_fixed(os.states[slot_idx].return_to_buf[..], return_to)
-  os.states[slot_idx].redirect_uri_len = copy_fixed(os.states[slot_idx].redirect_uri_buf[..], redirect_uri)
+  os.states[slot_idx].state_len = slice.copy(os.states[slot_idx].state_buf[..], state)
+  os.states[slot_idx].nonce_len = slice.copy(os.states[slot_idx].nonce_buf[..], nonce)
+  os.states[slot_idx].provider_len = slice.copy(os.states[slot_idx].provider_buf[..], provider)
+  os.states[slot_idx].verifier_len = slice.copy(os.states[slot_idx].verifier_buf[..], verifier)
+  os.states[slot_idx].mode_len = slice.copy(os.states[slot_idx].mode_buf[..], mode)
+  os.states[slot_idx].invite_len = slice.copy(os.states[slot_idx].invite_buf[..], invite)
+  os.states[slot_idx].return_to_len = slice.copy(os.states[slot_idx].return_to_buf[..], return_to)
+  os.states[slot_idx].redirect_uri_len = slice.copy(os.states[slot_idx].redirect_uri_buf[..], redirect_uri)
   os.states[slot_idx].user_id = user_id
   os.states[slot_idx].ip_hash = ip_h
   os.states[slot_idx].expires_at = now + OAuthStateTtlSec
@@ -393,7 +389,7 @@ fn take_oauth_state(state: str, provider: str) PendingOAuthState in region {
       }
       st_state := #cast(str, os.states[i].state_buf[..os.states[i].state_len])
       st_provider := #cast(str, os.states[i].provider_buf[..os.states[i].provider_len])
-      if core.constant_time_equal(st_state, state) && st_provider == provider {
+      if crypto_core.equal_constant_time(st_state, state) && st_provider == provider {
         matched = #take(&os.states[i])
         crypto_core.zeroize_value(&os.states[i])
         found = true
@@ -698,7 +694,7 @@ fn parse_and_validate_id_token_claims(
   }
   if expected_nonce.len > 0 {
     tok_nonce := strings.trim(json.get<str>(doc, "nonce") catch "")
-    if tok_nonce.len == 0 || !core.constant_time_equal(tok_nonce, expected_nonce) { return .{} }
+    if tok_nonce.len == 0 || !crypto_core.equal_constant_time(tok_nonce, expected_nonce) { return .{} }
   }
   return .{
     subject: strings.trim(json.get<str>(doc, "sub") catch ""),
@@ -933,7 +929,7 @@ fn handle_oauth_callback(res: *http.Response, req: *const http.Request, provider
 
   // Verify CSRF state cookie in constant time before consuming server state (API-SEC-10).
   cookie_state := http.cookie(req, OAuthStateCookie) catch ""
-  if cookie_state.len == 0 || state.len == 0 || !core.constant_time_equal(cookie_state, state) {
+  if cookie_state.len == 0 || state.len == 0 || !crypto_core.equal_constant_time(cookie_state, state) {
     try redirect_auth_error(res, "/", "Sign-in session check failed. Please start sign-in again.")
     return
   }

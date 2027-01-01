@@ -8,8 +8,6 @@ import type {
 import { inputKindsForProvider, outputKindsForProvider } from "./providerCatalog";
 import { buildForkedPackManifest } from "./packFork";
 
-export { buildForkedPackManifest };
-
 export interface IntegrationsHubActions {
   listPacks: () => Promise<{ packs: IntegrationPackInfo[]; registry_url: string }>;
   toggleOfficial: (id: string, enabled: boolean) => Promise<IntegrationPackInfo | null>;

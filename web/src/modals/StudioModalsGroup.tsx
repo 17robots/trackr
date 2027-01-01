@@ -51,7 +51,6 @@ export function StudioModalsGroup() {
     setEditBlockModal,
     commitBlock,
     modelModal,
-    settingsHostNode,
     formsByModelId,
     formsByModel,
     setModelModal,
@@ -121,7 +120,6 @@ export function StudioModalsGroup() {
 
   const [autoRemoteSites, setAutoRemoteSites] = createSignal<number[]>([]);
   let autoPushTimer: ReturnType<typeof setTimeout> | undefined;
-  let lastAutoPushWsId: number | null = null;
   let autoPushPrimed = false;
 
   async function refreshAutoRemoteSites() {
@@ -152,9 +150,6 @@ export function StudioModalsGroup() {
     () => [workspace()?.id ?? null, connected()] as const,
     ([wsId, isConn]) => {
       autoPushPrimed = false;
-      if (wsId !== lastAutoPushWsId) {
-        lastAutoPushWsId = wsId;
-      }
       if (wsId && isConn) {
         void refreshAutoRemoteSites();
       } else {
@@ -248,12 +243,6 @@ export function StudioModalsGroup() {
             initial={mm().initial}
             initialName={mm().initialName}
             autoAddField={mm().autoAddField}
-            scopeNode={mm().scopeNode ?? settingsHostNode()}
-            initialScopeNodeId={
-              mm().initial
-                ? (mm().initial!.scope_node_id ?? null)
-                : (mm().scopeNode?.id ?? null)
-            }
             initialForm={
               mm().initial
                 ? (formsByModelId()[mm().initial!.id] ?? formsByModel()[mm().initial!.name])

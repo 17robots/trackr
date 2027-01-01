@@ -144,7 +144,7 @@ interface StoredServersPayload {
   activeId: string | null;
 }
 
-export async function loadSavedServers(): Promise<{
+async function loadSavedServersUnlocked(): Promise<{
   servers: SavedServer[];
   activeId: string | null;
 }> {
@@ -200,7 +200,7 @@ export async function loadSavedServers(): Promise<{
         ? legacyActiveId
         : list[0]?.id ?? null;
 
-    await saveSavedServers(list, activeId);
+    await saveSavedServersUnlocked(list, activeId);
     // Clean up legacy SecureStore entries once migrated
     await SecureStore.deleteItemAsync(LEGACY_SERVERS_KEY).catch(() => {});
     await SecureStore.deleteItemAsync(LEGACY_ACTIVE_SERVER_KEY).catch(() => {});
@@ -210,121 +210,137 @@ export async function loadSavedServers(): Promise<{
   }
 }
 
+export async function loadSavedServers(): Promise<{
+  servers: SavedServer[];
+  activeId: string | null;
+}> {
+  return withServersLock(() => loadSavedServersUnlocked());
+}
+
+async function saveSavedServersUnlocked(
+  servers: SavedServer[],
+  activeId: string | null,
+): Promise<void> {
+  // Identify removed servers so we can delete their SecureStore tokens
+  const prev = await readJsonFile<StoredServersPayload>(SERVERS_META_FILE, {
+    servers: [],
+    activeId: null,
+  });
+  const nextIds = new Set(servers.map((s) => s.id));
+  const remainingLegacyKeys = new Set(servers.map((s) => legacyTokenKeyFor(s.id)));
+  for (const old of prev.servers ?? []) {
+    if (!nextIds.has(old.id)) {
+      const oldKey = tokenKeyFor(old.id);
+      await SecureStore.deleteItemAsync(oldKey).catch(() => {});
+      const oldLegacyKey = legacyTokenKeyFor(old.id);
+      if (oldLegacyKey !== oldKey && !remainingLegacyKeys.has(oldLegacyKey)) {
+        await SecureStore.deleteItemAsync(oldLegacyKey).catch(() => {});
+      }
+    }
+  }
+
+  // Write per-server tokens to SecureStore (each well under the 2048-byte limit)
+  const legacyCleanupBlocklist = new Set<string>();
+  for (const srv of servers) {
+    const key = tokenKeyFor(srv.id);
+    const legacyKey = legacyTokenKeyFor(srv.id);
+    if (srv.token && srv.token.trim()) {
+      try {
+        await SecureStore.setItemAsync(key, srv.token, SECURE_STORE_OPTS);
+      } catch {
+        // Keep legacy key intact if writing the hashed key failed
+        legacyCleanupBlocklist.add(legacyKey);
+      }
+    } else {
+      await SecureStore.deleteItemAsync(key).catch(() => {});
+    }
+  }
+  // Clean up migrated legacy keys once all active servers sharing them are stored under hashed keys
+  for (const srv of servers) {
+    const key = tokenKeyFor(srv.id);
+    const legacyKey = legacyTokenKeyFor(srv.id);
+    if (legacyKey !== key && !legacyCleanupBlocklist.has(legacyKey)) {
+      await SecureStore.deleteItemAsync(legacyKey).catch(() => {});
+    }
+  }
+
+  // Write non-secret metadata atomically to Paths.document JSON
+  const stripped: StoredServerMeta[] = servers.map(({ token: _tok, ...rest }) => rest);
+  await writeJsonFileAsync(SERVERS_META_FILE, {
+    servers: stripped,
+    activeId: activeId && nextIds.has(activeId) ? activeId : stripped[0]?.id ?? null,
+  });
+}
+
 export async function saveSavedServers(
   servers: SavedServer[],
   activeId: string | null,
 ): Promise<void> {
-  return withServersLock(async () => {
-    // Identify removed servers so we can delete their SecureStore tokens
-    const prev = await readJsonFile<StoredServersPayload>(SERVERS_META_FILE, {
-      servers: [],
-      activeId: null,
-    });
-    const nextIds = new Set(servers.map((s) => s.id));
-    const remainingLegacyKeys = new Set(servers.map((s) => legacyTokenKeyFor(s.id)));
-    for (const old of prev.servers ?? []) {
-      if (!nextIds.has(old.id)) {
-        const oldKey = tokenKeyFor(old.id);
-        await SecureStore.deleteItemAsync(oldKey).catch(() => {});
-        const oldLegacyKey = legacyTokenKeyFor(old.id);
-        if (oldLegacyKey !== oldKey && !remainingLegacyKeys.has(oldLegacyKey)) {
-          await SecureStore.deleteItemAsync(oldLegacyKey).catch(() => {});
-        }
-      }
-    }
-
-    // Write per-server tokens to SecureStore (each well under the 2048-byte limit)
-    const legacyCleanupBlocklist = new Set<string>();
-    for (const srv of servers) {
-      const key = tokenKeyFor(srv.id);
-      const legacyKey = legacyTokenKeyFor(srv.id);
-      if (srv.token && srv.token.trim()) {
-        try {
-          await SecureStore.setItemAsync(key, srv.token, SECURE_STORE_OPTS);
-        } catch {
-          // Keep legacy key intact if writing the hashed key failed
-          legacyCleanupBlocklist.add(legacyKey);
-        }
-      } else {
-        await SecureStore.deleteItemAsync(key).catch(() => {});
-      }
-    }
-    // Clean up migrated legacy keys once all active servers sharing them are stored under hashed keys
-    for (const srv of servers) {
-      const key = tokenKeyFor(srv.id);
-      const legacyKey = legacyTokenKeyFor(srv.id);
-      if (legacyKey !== key && !legacyCleanupBlocklist.has(legacyKey)) {
-        await SecureStore.deleteItemAsync(legacyKey).catch(() => {});
-      }
-    }
-
-    // Write non-secret metadata atomically to Paths.document JSON
-    const stripped: StoredServerMeta[] = servers.map(({ token: _tok, ...rest }) => rest);
-    await writeJsonFileAsync(SERVERS_META_FILE, {
-      servers: stripped,
-      activeId: activeId && nextIds.has(activeId) ? activeId : stripped[0]?.id ?? null,
-    });
-  });
+  return withServersLock(() => saveSavedServersUnlocked(servers, activeId));
 }
 
 export async function ensureLocalServer(): Promise<SavedServer> {
-  const { servers, activeId } = await loadSavedServers();
-  const existing = servers.find((s) => isLocalServer(s));
-  if (existing) return existing;
+  return withServersLock(async () => {
+    const { servers, activeId } = await loadSavedServersUnlocked();
+    const existing = servers.find((s) => isLocalServer(s));
+    if (existing) return existing;
 
-  const localServer: SavedServer = {
-    id: LOCAL_SERVER_ID,
-    name: "On This Device",
-    urls: [LOCAL_SERVER_URL],
-    activeUrl: LOCAL_SERVER_URL,
-    mode: "vaults",
-    activeVault: "local",
-    activeVaultTitle: "Local Vault",
-    vaults: [
-      {
-        name: "local",
-        title: "Local Vault",
-        path: "/v/local",
-        role: "owner",
-      },
-    ],
-    token: "",
-    username: "local",
-    addedAt: Date.now(),
-  };
+    const localServer: SavedServer = {
+      id: LOCAL_SERVER_ID,
+      name: "On This Device",
+      urls: [LOCAL_SERVER_URL],
+      activeUrl: LOCAL_SERVER_URL,
+      mode: "vaults",
+      activeVault: "local",
+      activeVaultTitle: "Local Vault",
+      vaults: [
+        {
+          name: "local",
+          title: "Local Vault",
+          path: "/v/local",
+          role: "owner",
+        },
+      ],
+      token: "",
+      username: "local",
+      addedAt: Date.now(),
+    };
 
-  const nextServers = [...servers, localServer];
-  await saveSavedServers(nextServers, activeId ?? localServer.id);
-  return localServer;
+    const nextServers = [...servers, localServer];
+    await saveSavedServersUnlocked(nextServers, activeId ?? localServer.id);
+    return localServer;
+  });
 }
 
 export async function updateServerUrls(
   serverId: string,
   urls: string[],
 ): Promise<SavedServer[]> {
-  const { servers, activeId } = await loadSavedServers();
-  if (serverId === LOCAL_SERVER_ID) {
-    return servers;
-  }
-  const cleanUrls = Array.from(new Set(urls.map(normalizeServerUrl).filter(Boolean)));
-  if (cleanUrls.length === 0) {
-    return servers;
-  }
-  let changed = false;
-  const next = servers.map((srv) => {
-    if (srv.id !== serverId) return srv;
-    changed = true;
-    const nextActiveUrl = cleanUrls.includes(srv.activeUrl) ? srv.activeUrl : cleanUrls[0];
-    return {
-      ...srv,
-      urls: cleanUrls,
-      activeUrl: nextActiveUrl,
-    };
+  return withServersLock(async () => {
+    const { servers, activeId } = await loadSavedServersUnlocked();
+    if (serverId === LOCAL_SERVER_ID) {
+      return servers;
+    }
+    const cleanUrls = Array.from(new Set(urls.map(normalizeServerUrl).filter(Boolean)));
+    if (cleanUrls.length === 0) {
+      return servers;
+    }
+    let changed = false;
+    const next = servers.map((srv) => {
+      if (srv.id !== serverId) return srv;
+      changed = true;
+      const nextActiveUrl = cleanUrls.includes(srv.activeUrl) ? srv.activeUrl : cleanUrls[0];
+      return {
+        ...srv,
+        urls: cleanUrls,
+        activeUrl: nextActiveUrl,
+      };
+    });
+    if (changed) {
+      await saveSavedServersUnlocked(next, activeId);
+    }
+    return next;
   });
-  if (changed) {
-    await saveSavedServers(next, activeId);
-  }
-  return next;
 }
 
 function legacySingleColonKey(scopeKey: string): string | null {

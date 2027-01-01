@@ -10,7 +10,7 @@ import {
   type ReportTableColumn,
   type ReportValueFormat,
 } from "../reportStudio";
-import type { StudioEditor } from "./studioHelpers";
+import { insertAtTextareaCursor, type StudioEditor } from "./studioHelpers";
 import { IconAlertTriangle, IconGripVertical } from "../Icons";
 
 export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<ReportDocBlock> }) {
@@ -401,20 +401,10 @@ export function TableBlockEditor(props: { studio: StudioEditor; blk: Accessor<Re
                     <Show when={col().mode === "formula"}>
                       {(() => {
                         let exprEl: HTMLTextAreaElement | undefined;
-                        const insertSnippet = (snippet: string) => {
-                          const cur = col().formula ?? "";
-                          const start = exprEl?.selectionStart ?? cur.length;
-                          const end = exprEl?.selectionEnd ?? cur.length;
-                          const next = cur.slice(0, start) + snippet + cur.slice(end);
-                          patchCol(col().id, { formula: next });
-                          queueMicrotask(() => {
-                            if (exprEl) {
-                              exprEl.focus();
-                              const pos = start + snippet.length;
-                              exprEl.setSelectionRange(pos, pos);
-                            }
-                          });
-                        };
+                        const insertSnippet = (snippet: string) =>
+                          insertAtTextareaCursor(exprEl, col().formula ?? "", snippet, (formula) =>
+                            patchCol(col().id, { formula }),
+                          );
                         const preview = () => {
                           const expr = (col().formula ?? "").trim();
                           if (!expr) return null;

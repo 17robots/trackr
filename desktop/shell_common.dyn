@@ -25,15 +25,6 @@ const TrackrEmbedHosts: [15]str = [
   "excalidraw.com",
 ]
 
-thread_local active_local_server: *LocalServer = nil
-
-fn check_server_exit_cb(ctx: rawptr) i32 {
-  _ = ctx
-  if active_local_server == nil { return 0 }
-  if server_has_exited(active_local_server) { return 1 }
-  return 0
-}
-
 // Whether an earlier ~/Trackr folder already contains Trackr state or vault files.
 fn has_earlier_vault_folder(dir: str) bool in region {
   if fs.exists(strings.format("{}/.trackr-linked.json", dir)) ||
@@ -46,7 +37,7 @@ fn has_earlier_vault_folder(dir: str) bool in region {
   return false
 }
 
-fn run_trackr_window(url: str, problem: str, server: *LocalServer) i32 in region {
+fn run_trackr_window(url: str, problem: str) i32 in region {
   cfg := kitwebview.default_config("trackr", "Trackr", url)
   cfg.width = 1280
   cfg.height = 820
@@ -63,10 +54,6 @@ fn run_trackr_window(url: str, problem: str, server: *LocalServer) i32 in region
   cfg.mouse_nav_event = "trackr:mouse-nav"
   cfg.allowed_embed_hosts = TrackrEmbedHosts[..]
   cfg.desktop_url_file = platform_desktop_url_path()
-  active_local_server = server
-  defer { active_local_server = nil }
-  cfg.check_exit = check_server_exit_cb
-  cfg.check_exit_ctx = nil
   if problem.len > 0 {
     cfg.url = ""
     cfg.html = kitwebview.problem_page_html("Trackr", "Trackr can't open this", problem, "#1b1b1b")

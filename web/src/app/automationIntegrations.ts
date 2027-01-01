@@ -238,36 +238,36 @@ export function createAutomationIntegrationHandlers(ctx: AutomationIntegrationCt
     }
   }
 
-  async function saveConnectionInputDef(
-    id: number | null,
-    payload: SaveConnectionInputPayload,
-  ): Promise<ConnectionInputDef | null> {
+  async function runConnectionMutation<T, F>(
+    run: (wsId: number) => Promise<T>,
+    okToast: (res: T) => string,
+    errPrefix: string,
+    fallback: F,
+  ): Promise<T | F> {
     const ws = workspace();
-    if (!ws) return null;
+    if (!ws) return fallback;
     try {
-      const saved = id
-        ? await client().updateConnectionInput(ws.id, id, payload)
-        : await client().createConnectionInput(ws.id, payload);
+      const res = await run(ws.id);
       await refreshConnections();
-      showToast(`Saved input “${saved.name}”`);
-      return saved;
+      showToast(okToast(res));
+      return res;
     } catch (e) {
-      showToast(`Could not save input: ${errorText(e)}`);
-      return null;
+      showToast(`${errPrefix}: ${errorText(e)}`);
+      return fallback;
     }
   }
 
-  async function deleteConnectionInputDef(id: number): Promise<void> {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      await client().deleteConnectionInput(ws.id, id);
-      await refreshConnections();
-      showToast("Deleted input");
-    } catch (e) {
-      showToast(`Could not delete input: ${errorText(e)}`);
-    }
-  }
+  const saveConnectionInputDef = (id: number | null, payload: SaveConnectionInputPayload): Promise<ConnectionInputDef | null> =>
+    runConnectionMutation(
+      (wsId) => (id ? client().updateConnectionInput(wsId, id, payload) : client().createConnectionInput(wsId, payload)),
+      (saved) => `Saved input “${saved.name}”`,
+      "Could not save input",
+      null,
+    );
+
+  const deleteConnectionInputDef = async (id: number): Promise<void> => {
+    await runConnectionMutation((wsId) => client().deleteConnectionInput(wsId, id), () => "Deleted input", "Could not delete input", undefined);
+  };
 
   async function testConnectionInputDef(payload: {
     connection_name: string;
@@ -284,36 +284,17 @@ export function createAutomationIntegrationHandlers(ctx: AutomationIntegrationCt
     }
   }
 
-  async function saveConnectionOutputDef(
-    id: number | null,
-    payload: SaveConnectionOutputPayload,
-  ): Promise<ConnectionOutputDef | null> {
-    const ws = workspace();
-    if (!ws) return null;
-    try {
-      const saved = id
-        ? await client().updateConnectionOutput(ws.id, id, payload)
-        : await client().createConnectionOutput(ws.id, payload);
-      await refreshConnections();
-      showToast(`Saved output “${saved.name}”`);
-      return saved;
-    } catch (e) {
-      showToast(`Could not save output: ${errorText(e)}`);
-      return null;
-    }
-  }
+  const saveConnectionOutputDef = (id: number | null, payload: SaveConnectionOutputPayload): Promise<ConnectionOutputDef | null> =>
+    runConnectionMutation(
+      (wsId) => (id ? client().updateConnectionOutput(wsId, id, payload) : client().createConnectionOutput(wsId, payload)),
+      (saved) => `Saved output “${saved.name}”`,
+      "Could not save output",
+      null,
+    );
 
-  async function deleteConnectionOutputDef(id: number): Promise<void> {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      await client().deleteConnectionOutput(ws.id, id);
-      await refreshConnections();
-      showToast("Deleted output");
-    } catch (e) {
-      showToast(`Could not delete output: ${errorText(e)}`);
-    }
-  }
+  const deleteConnectionOutputDef = async (id: number): Promise<void> => {
+    await runConnectionMutation((wsId) => client().deleteConnectionOutput(wsId, id), () => "Deleted output", "Could not delete output", undefined);
+  };
 
   async function testConnectionOutputDef(payload: {
     connection_name: string;
@@ -331,31 +312,20 @@ export function createAutomationIntegrationHandlers(ctx: AutomationIntegrationCt
     }
   }
 
-  async function saveConnection(name: string, input: UpsertConnectionInput): Promise<boolean> {
-    const ws = workspace();
-    if (!ws) return false;
-    try {
-      await client().upsertConnection(ws.id, name, input);
-      await refreshConnections();
-      showToast(`Saved connection “${name}”`);
-      return true;
-    } catch (e) {
-      showToast(`Could not save connection “${name}”: ${errorText(e)}`);
-      return false;
-    }
-  }
+  const saveConnection = (name: string, input: UpsertConnectionInput): Promise<boolean> =>
+    runConnectionMutation(
+      async (wsId) => {
+        await client().upsertConnection(wsId, name, input);
+        return true;
+      },
+      () => `Saved connection “${name}”`,
+      `Could not save connection “${name}”`,
+      false,
+    );
 
-  async function removeConnection(name: string) {
-    const ws = workspace();
-    if (!ws) return;
-    try {
-      await client().deleteConnection(ws.id, name);
-      await refreshConnections();
-      showToast(`Deleted connection “${name}”`);
-    } catch (e) {
-      showToast(`Could not delete “${name}”: ${errorText(e)}`);
-    }
-  }
+  const removeConnection = async (name: string) => {
+    await runConnectionMutation((wsId) => client().deleteConnection(wsId, name), () => `Deleted connection “${name}”`, `Could not delete “${name}”`, undefined);
+  };
 
   async function refreshConnectionToken(name: string) {
     const ws = workspace();

@@ -247,7 +247,7 @@ pub fn ph_login_account(
   )
   if rows.len == 0 { fail .PermissionDenied }
   r := rows[0]
-  if !verify_share_password(r.pw_hash, password_plain) { fail .PermissionDenied }
+  if r.pw_hash.len == 0 || !verify_share_password(r.pw_hash, password_plain) { fail .PermissionDenied }
   tok := try ph_issue_token(store, r.id, "login")
   return .{
     token: tok,

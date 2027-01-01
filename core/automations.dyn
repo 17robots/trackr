@@ -179,7 +179,7 @@ pub fn claim_secret(eng: *Engine, workspace_id: i64, name: str, value: str) bool
     try set_secret(eng, workspace_id, name, value)
     return true
   }
-  return constant_time_equal(row.value, value)
+  return crypto_core.equal_constant_time(row.value, value)
 }
 
 pub fn delete_secret(eng: *Engine, workspace_id: i64, name: str) !io.IoErr {
@@ -516,11 +516,7 @@ pub fn trigger_token_ok(eng: *const Engine, workspace_id: i64, def: *const Autom
   name := strings.trim(json.get<str>(def.trigger, "secret") catch "")
   if name.len == 0 { return true }
   expected := secret_value(eng, workspace_id, name)
-  return expected.len > 0 && constant_time_equal(strings.trim(sent), expected)
-}
-
-pub fn constant_time_equal(a: str, b: str) bool {
-  return crypto_core.equal_constant_time(a, b)
+  return expected.len > 0 && crypto_core.equal_constant_time(strings.trim(sent), expected)
 }
 
 // --- Event and schedule dispatch ---

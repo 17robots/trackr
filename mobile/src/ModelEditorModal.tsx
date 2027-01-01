@@ -57,7 +57,6 @@ export interface ModelEditorModalProps {
   initial?: Model | null;
   initialName?: string;
   initialForm?: ModelForm | null;
-  initialScopeNodeId?: number | null;
   existingModels?: Model[];
   allNodes?: TrackrNode[];
   onClose: () => void;
@@ -1067,7 +1066,6 @@ export function ModelEditorModal({
   initial,
   initialName,
   initialForm,
-  initialScopeNodeId,
   existingModels = [],
   allNodes = [],
   onClose,

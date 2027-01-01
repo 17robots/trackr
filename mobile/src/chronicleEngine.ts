@@ -3,13 +3,13 @@ import {
   CHRONICLE_ERA_PALETTE,
   MOBILE_CHRONICLE_TUNING,
   detectDefaultChronicleAxis,
-  extractChronicleExcerpt as sharedExtractChronicleExcerpt,
-  findNearestCluster as sharedFindNearestCluster,
+  extractChronicleExcerpt,
+  findNearestCluster,
   formatHistoricalYear,
   formatIsoDatePretty,
   layoutChronicleViewport as sharedLayoutChronicleViewport,
   parseChronicleAxisValue,
-  prepareChronicleData as sharedPrepareChronicleData,
+  prepareChronicleData,
   type ChronicleAxisKind,
   type ChronicleCluster as SharedChronicleCluster,
   type ChronicleEraBand,
@@ -29,9 +29,12 @@ import {
 export {
   CHRONICLE_ERA_PALETTE,
   detectDefaultChronicleAxis,
+  extractChronicleExcerpt,
+  findNearestCluster,
   formatHistoricalYear,
   formatIsoDatePretty,
   parseChronicleAxisValue,
+  prepareChronicleData,
   type ChronicleAxisKind,
   type ChronicleEraBand,
   type ChronicleOrientation,
@@ -49,18 +52,6 @@ export type ChronicleCluster = SharedChronicleCluster<TrackrNode>;
 export type ChronicleLayout = SharedChronicleLayout<TrackrNode>;
 export type PrepareChronicleOptions = SharedPrepareChronicleOptions<TrackrNode>;
 
-export function extractChronicleExcerpt(
-  node: TrackrNode,
-  summaryField?: string,
-  maxChars = 190,
-): string {
-  return sharedExtractChronicleExcerpt(node, summaryField, maxChars);
-}
-
-export function prepareChronicleData(opts: PrepareChronicleOptions): PreparedChronicleData {
-  return sharedPrepareChronicleData<TrackrNode>(opts);
-}
-
 export function layoutChronicleViewport(
   data: PreparedChronicleData,
   opts: ViewportLayoutOptions,
@@ -69,11 +60,4 @@ export function layoutChronicleViewport(
     ...opts,
     tuning: opts.tuning ?? MOBILE_CHRONICLE_TUNING,
   });
-}
-
-export function findNearestCluster(
-  clusters: ChronicleCluster[],
-  targetPx: number,
-): ChronicleCluster | null {
-  return sharedFindNearestCluster<TrackrNode>(clusters, targetPx);
 }

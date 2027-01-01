@@ -357,6 +357,10 @@ function syncDesktopServersFromStorage() {
 /** Records the currently active vault (local /v/NAME or remote URL) on disk for next launch. */
 export function persistLastVault(vaultUrl: string) {
   if (!desktopStateEnabled || typeof window === "undefined" || !window.location?.origin) return;
+  if (!vaultUrl.trim()) {
+    void persistDesktopState({ last_vault: "" });
+    return;
+  }
   const norm = normalizeVaultUrl(vaultUrl);
   if (!norm) return;
   const origin = serverOrigin(norm);

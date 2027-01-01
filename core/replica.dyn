@@ -478,11 +478,9 @@ fn same_json_row(was_text: str, incoming: *const json.Value, cols: []const Colum
   return true
 }
 
-// The row of table with primary key pk (a JSON array) as a JSON object, or
-// "" when there is none.
-pub fn row_json(db: *const orm.Db, table: str, pk: str) str in region {
-  cache := SyncSchemaCache{}
-  return row_json_cached(db, &cache, table, pk)
+fn clear_sync_row_entry(db: *orm.Db, table: str, pk: str) !io.IoErr in region {
+  _ = try orm.exec_sql(db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
+  _ = try orm.exec_sql(db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk)
 }
 
 struct NodeParentEdge {
@@ -1057,8 +1055,7 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
     if unchanged {
       try delete_row_cached(&eng.db, cache, table, pk)
       if eng.device > 0 {
-        _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch {}
-        _ = orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk) catch {}
+        clear_sync_row_entry(&eng.db, table, pk) catch {}
       }
     } else if eng.device > 0 {
       // Local edit beats remote delete: mark sync_base NULL so pushing recreates the row on peers.
@@ -1071,8 +1068,7 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
     // Deleted locally but edited on remote: the edit wins.
     try upsert_row_cached(&eng.db, cache, table, value_json(theirs))
     if eng.device > 0 {
-      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch {}
-      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk) catch {}
+      clear_sync_row_entry(&eng.db, table, pk) catch {}
     }
     return false
   }
@@ -1147,8 +1143,7 @@ fn merge_change(eng: *Engine, cache: *SyncSchemaCache, device_label: str, change
         pk,
       )
     } else {
-      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk) catch {}
-      _ = orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk) catch {}
+      clear_sync_row_entry(&eng.db, table, pk) catch {}
     }
   }
   return conflicted
@@ -1838,8 +1833,7 @@ fn quarantine_row_in_tx(
     err_msg,
     now_iso(),
   )
-  _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
-  _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk)
+  try clear_sync_row_entry(&eng.db, table, pk)
 }
 
 // Quarantines the oldest pending sync_log row into sync_rejected so a single
@@ -1902,8 +1896,7 @@ pub fn apply_home_rows_opts(
         if pushed {
           sent := json.get<i64>(item, "seq") catch 0
           if local.len > 0 && local[0].seq > sent { continue }
-          _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_log WHERE tbl = {} AND pk = json({})", table, pk)
-          _ = try orm.exec_sql(&eng.db, "DELETE FROM sync_base WHERE tbl = {} AND pk = json({})", table, pk)
+          try clear_sync_row_entry(&eng.db, table, pk)
         } else if local.len > 0 {
           if !force_overwrite_local { continue }
           try quarantine_row_in_tx(eng, &cache, table, pk, 403, "overwritten by home while view-only")

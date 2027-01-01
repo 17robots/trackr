@@ -45,6 +45,8 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
     focusLine,
     runPaletteCommand,
     templatesTitled,
+    evalWithDownloads,
+    dragAndDrop,
   } = ctx;
 
   await test("90. [Sync] A joined device merges edits with home both ways, shows its state and catches up after home was offline", async () => {
@@ -225,14 +227,7 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
       config_dcf: encodeReportConfig({ name: "X96 Digest", kind: "markdown", docSpec: r71Spec as any }),
     });
     await openPage(hub.id);
-    const res = await cdp.eval(`(async () => {
-      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      const files = [];
-      const realCreate = URL.createObjectURL;
-      URL.createObjectURL = (blob) => { files.push(blob); return realCreate.call(URL, blob); };
-      const realClick = HTMLAnchorElement.prototype.click;
-      const names = [];
-      HTMLAnchorElement.prototype.click = function () { if (this.download) { names.push(this.download); return; } return realClick.call(this); };
+    const res = (await evalWithDownloads(`
       const openExport = async () => {
         for (let i = 0; i < 40 && !document.querySelector('.page-menu-anchor button'); i++) await sleep(100);
         document.querySelector('.page-menu-anchor button').click();
@@ -241,20 +236,15 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
         await sleep(150);
         return Array.from(document.querySelectorAll('.page-export-menu .popover-item-label')).map((el) => el.textContent.trim());
       };
-      try {
-        const items = await openExport();
-        document.querySelector('.page-export-menu .export-csv').click();
-        await sleep(200);
-        const csv = files.length ? await files[0].text() : '';
-        await openExport();
-        document.querySelector('.page-export-menu .export-report').click();
-        for (let i = 0; i < 40 && !document.querySelector('.modal h3'); i++) await sleep(100);
-        return { items, names, csv, modal: document.querySelector('.modal h3')?.textContent ?? '' };
-      } finally {
-        URL.createObjectURL = realCreate;
-        HTMLAnchorElement.prototype.click = realClick;
-      }
-    })()`) as { items: string[]; names: string[]; csv: string; modal: string };
+      const items = await openExport();
+      document.querySelector('.page-export-menu .export-csv').click();
+      await sleep(200);
+      const csv = files.length ? await files[0].text() : '';
+      await openExport();
+      document.querySelector('.page-export-menu .export-report').click();
+      for (let i = 0; i < 40 && !document.querySelector('.modal h3'); i++) await sleep(100);
+      return { items, names, csv, modal: document.querySelector('.modal h3')?.textContent ?? '' };
+    `)) as { items: string[]; names: string[]; csv: string; modal: string };
     for (const label of ["Markdown (.md)", "HTML (.html)", "Print / Save as PDF", "CSV (.csv)", "JSON (.json)", "X96 Digest"]) {
       assert(res.items.includes(label), `the Export menu offers ${label}: ${JSON.stringify(res.items)}`);
     }
@@ -1072,16 +1062,11 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
       steps: [{ kind: "create_item", containerId: host.id, title: "A115 Made" }],
     }))) as { id: number };
     await openPage(host.id);
+    assert((await runPaletteCommand("Open Automations")) === "ran", "Open Automations command should run");
     const res = await cdp.eval(`(async () => {
       const sleep = (ms) => new Promise(r => setTimeout(r, ms));
       const waitFor = async (sel) => { for (let i = 0; i < 50 && !document.querySelector(sel); i++) await sleep(100); return document.querySelector(sel); };
       const button = (root, text) => Array.from(root.querySelectorAll('button')).find(b => (b.textContent || '').trim() === text);
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', code: 'KeyP', ctrlKey: true, bubbles: true, cancelable: true }));
-      const cmdInput = await waitFor('.cmd-input');
-      cmdInput.value = 'Open Automations';
-      cmdInput.dispatchEvent(new Event('input', { bubbles: true }));
-      await sleep(150);
-      cmdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
       const page = await waitFor('.auto-page');
       if (!page) return { step: 'page' };
       for (let i = 0; i < 50 && !Array.from(page.querySelectorAll('.auto-row')).some(r => r.textContent.includes('A115 Make')); i++) await sleep(100);
@@ -1397,23 +1382,11 @@ export async function runPagesBlocksTemplatesSuite(ctx: E2eFullCtx) {
 
   await test("121. [Rows] Dragging a block beside another on a text page makes a two-column row that stays after a reload", async () => {
     const { id, ids: [a, b] } = await rowPage("R121", ([a, b]) => `R121 intro\n\n:::trackr-embed ${a}:::\n\n:::trackr-embed ${b}:::\n\nR121 outro`);
-    const dropped = await cdp.eval(`(async () => {
-      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      const grip = document.querySelector('.cm-embed-slot [data-block-id="${b}"] > .doc-gutter-grip');
-      const target = document.querySelector('.cm-embed-slot [data-block-id="${a}"]');
-      if (!grip || !target) return 'missing';
-      const dt = new DataTransfer();
-      grip.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
-      await sleep(50);
-      const r = target.getBoundingClientRect();
-      const at = { clientX: r.left + r.width * 0.95, clientY: r.top + r.height / 2 };
-      target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
-      await sleep(50);
-      const hint = target.className;
-      target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
-      grip.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
-      return hint;
-    })()`);
+    const dropped = await dragAndDrop(
+      `.cm-embed-slot [data-block-id="${b}"] > .doc-gutter-grip`,
+      `.cm-embed-slot [data-block-id="${a}"]`,
+      { returnTargetClass: true },
+    );
     assert(String(dropped).includes("drop-right"), `the right edge of a block is a drop zone: ${dropped}`);
     const row = `:::trackr-row 6:${a} 6:${b}:::`;
     const body = await until("the body has the row", () => nodeBody(id), (x) => x.includes(row));

@@ -136,7 +136,7 @@ export function clearRejectedOfflineOps(url?: string): void {
   notifyListeners();
 }
 
-function errorStatusOf(err: unknown): number | undefined {
+export function errorStatusOf(err: unknown): number | undefined {
   if (err instanceof HttpError) return err.status;
   if (err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number") {
     return (err as { status: number }).status;
@@ -659,13 +659,8 @@ export function applyOfflineOpsToNodes(url: string, wsId: number, nodes: TrackrN
 
 export function isPermanentClientRejectError(err: unknown): boolean {
   if (isNetworkLikeError(err) || isAuthError(err)) return false;
-  const status =
-    err instanceof HttpError
-      ? err.status
-      : err && typeof err === "object" && "status" in err && typeof (err as { status?: unknown }).status === "number"
-        ? (err as { status: number }).status
-        : null;
-  if (status === null) return false;
+  const status = errorStatusOf(err);
+  if (status === undefined) return false;
   // Never discard queued offline work on 401, 403, 408, 429, or 5xx.
   return (
     status === 400 ||

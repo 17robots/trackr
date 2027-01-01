@@ -509,35 +509,38 @@ pub fn cosine_similarity(a: [SemanticDims]f64, b: [SemanticDims]f64) f64 {
 /// Computes cosine similarity directly from a pre-scaled query vector (`qvec / 32767.0`)
 /// and a compact 256-byte little-endian `i16` binary embedding with zero allocation.
 pub fn cosine_similarity_blob(qvec_scaled: [SemanticDims]f64, raw: []const u8) f64 {
-  if raw.len < SemanticBlobBytes { return 0.0 }
-  dot: f64 = 0.0
-  for i in 0..SemanticDims {
-    off := i * 2
-    lo := #cast(u16, raw[off])
-    hi := #cast(u16, raw[off + 1])
-    u: u16 = lo | (hi << 8)
-    q := #cast(i16, u)
-    dot += qvec_scaled[i] * #cast(f64, q)
-  }
-  return dot
+  vals: [SemanticDims]i16
+  if !unpack_blob_into_i16(raw, vals[..]) { return 0.0 }
+  return dot_packed_i16(&qvec_scaled, &vals)
 }
 
 /// Computes cosine similarity directly from a pre-scaled query vector (`qvec / 32767.0`)
 /// and a quantized hex embedding string with zero intermediate vector allocation.
 fn cosine_similarity_hex(qvec_scaled: [SemanticDims]f64, hex_str: str) f64 {
-  if hex_str.len < SemanticDims * 4 { return 0.0 }
-  dot: f64 = 0.0
-  for i in 0..SemanticDims {
-    off := i * 4
-    n0 := #cast(u16, parse_hex_nibble(hex_str[off]))
-    n1 := #cast(u16, parse_hex_nibble(hex_str[off + 1]))
-    n2 := #cast(u16, parse_hex_nibble(hex_str[off + 2]))
-    n3 := #cast(u16, parse_hex_nibble(hex_str[off + 3]))
-    u: u16 = (n0 << 12) | (n1 << 8) | (n2 << 4) | n3
-    q := #cast(i64, u) - 32768
-    dot += qvec_scaled[i] * #cast(f64, q)
+  vals: [SemanticDims]i16
+  if !unpack_hex_into_i16(hex_str, vals[..]) { return 0.0 }
+  return dot_packed_i16(&qvec_scaled, &vals)
+}
+
+fn push_top_k_candidate(
+  top: *[..]ScoredId,
+  min_thresh: *f64,
+  node_id: i64,
+  sim: f64,
+  fts_rank: i64,
+  max_k: usize,
+) in region {
+  if top.len < max_k || sim > top.*[top.len - 1].semantic_score {
+    insert_top_k_semantic(top, .{
+      node_id: node_id,
+      score: sim,
+      semantic_score: sim,
+      fts_rank: fts_rank,
+    }, max_k)
+    if top.len >= max_k {
+      min_thresh.* = top.*[top.len - 1].semantic_score
+    }
   }
-  return dot
 }
 
 /// Inserts a candidate into a bounded descending top-K list sorted by `semantic_score`.
@@ -589,20 +592,20 @@ pub fn encode_vec_blob(v: [SemanticDims]f64) [SemanticBlobBytes]u8 {
   return out
 }
 
+fn i16_vec_to_f64(vals: *const [SemanticDims]i16) [SemanticDims]f64 {
+  out: [SemanticDims]f64
+  for i in 0..SemanticDims { out[i] = #cast(f64, vals.*[i]) / 32767.0 }
+  return out
+}
+
 /// Decodes a compact 256-byte little-endian int16 blob back into a 128-dim vector.
 pub fn decode_vec_blob(raw: []const u8) [SemanticDims]f64 {
-  out: [SemanticDims]f64
-  for i in 0..SemanticDims { out[i] = 0.0 }
-  if raw.len < SemanticBlobBytes { return out }
-  for i in 0..SemanticDims {
-    off := i * 2
-    lo := #cast(u16, raw[off])
-    hi := #cast(u16, raw[off + 1])
-    u: u16 = lo | (hi << 8)
-    q := #cast(i16, u)
-    out[i] = #cast(f64, q) / 32767.0
+  vals: [SemanticDims]i16
+  if !unpack_blob_into_i16(raw, vals[..]) {
+    out: [SemanticDims]f64
+    return out
   }
-  return out
+  return i16_vec_to_f64(&vals)
 }
 
 pub fn encode_vec_hex(v: [SemanticDims]f64) str in region {
@@ -624,20 +627,12 @@ pub fn encode_vec_hex(v: [SemanticDims]f64) str in region {
 }
 
 pub fn decode_vec_hex(hex_str: str) [SemanticDims]f64 {
-  out: [SemanticDims]f64
-  for i in 0..SemanticDims { out[i] = 0.0 }
-  if hex_str.len < SemanticDims * 4 { return out }
-  for i in 0..SemanticDims {
-    off := i * 4
-    n0 := #cast(u16, parse_hex_nibble(hex_str[off]))
-    n1 := #cast(u16, parse_hex_nibble(hex_str[off + 1]))
-    n2 := #cast(u16, parse_hex_nibble(hex_str[off + 2]))
-    n3 := #cast(u16, parse_hex_nibble(hex_str[off + 3]))
-    u: u16 = (n0 << 12) | (n1 << 8) | (n2 << 4) | n3
-    q := #cast(i64, u) - 32768
-    out[i] = #cast(f64, q) / 32767.0
+  vals: [SemanticDims]i16
+  if !unpack_hex_into_i16(hex_str, vals[..]) {
+    out: [SemanticDims]f64
+    return out
   }
-  return out
+  return i16_vec_to_f64(&vals)
 }
 
 fn node_text_hash(title: str, body_md: str) str in region {
@@ -1029,34 +1024,14 @@ fn hybrid_search_nodes_impl(
               if fr > 0 { #set(&fts_sim_map, nid, sim) }
             }
             if sim >= min_thresh {
-              if top_vec.len < top_k_scan || sim > top_vec[top_vec.len - 1].semantic_score {
-                insert_top_k_semantic(&top_vec, .{
-                  node_id: nid,
-                  score: sim,
-                  semantic_score: sim,
-                  fts_rank: fr,
-                }, top_k_scan)
-                if top_vec.len >= top_k_scan {
-                  min_thresh = top_vec[top_vec.len - 1].semantic_score
-                }
-              }
+              push_top_k_candidate(&top_vec, &min_thresh, nid, sim, fr, top_k_scan)
             }
           }
         } else {
           for r in 0..slot.count {
             sim := dot_packed_i16(&qvec_scaled, &slot.vecs[r].v)
             if sim >= min_thresh {
-              if top_vec.len < top_k_scan || sim > top_vec[top_vec.len - 1].semantic_score {
-                insert_top_k_semantic(&top_vec, .{
-                  node_id: slot.node_ids[r],
-                  score: sim,
-                  semantic_score: sim,
-                  fts_rank: 0,
-                }, top_k_scan)
-                if top_vec.len >= top_k_scan {
-                  min_thresh = top_vec[top_vec.len - 1].semantic_score
-                }
-              }
+              push_top_k_candidate(&top_vec, &min_thresh, slot.node_ids[r], sim, 0, top_k_scan)
             }
           }
         }
@@ -1147,18 +1122,8 @@ fn hybrid_search_nodes_impl(
               }
             }
             if sim >= min_thresh {
-              if top_vec.len < top_k_scan || sim > top_vec[top_vec.len - 1].semantic_score {
-                in outer_reg {
-                  insert_top_k_semantic(&top_vec, .{
-                    node_id: nid,
-                    score: sim,
-                    semantic_score: sim,
-                    fts_rank: fr,
-                  }, top_k_scan)
-                }
-                if top_vec.len >= top_k_scan {
-                  min_thresh = top_vec[top_vec.len - 1].semantic_score
-                }
+              in outer_reg {
+                push_top_k_candidate(&top_vec, &min_thresh, nid, sim, fr, top_k_scan)
               }
             }
           }
@@ -1203,18 +1168,8 @@ fn hybrid_search_nodes_impl(
             }
           }
           if sim >= min_thresh {
-            if top_vec.len < top_k_scan || sim > top_vec[top_vec.len - 1].semantic_score {
-              in outer_reg {
-                insert_top_k_semantic(&top_vec, .{
-                  node_id: e.node_id,
-                  score: sim,
-                  semantic_score: sim,
-                  fts_rank: fr,
-                }, top_k_scan)
-              }
-              if top_vec.len >= top_k_scan {
-                min_thresh = top_vec[top_vec.len - 1].semantic_score
-              }
+            in outer_reg {
+              push_top_k_candidate(&top_vec, &min_thresh, e.node_id, sim, fr, top_k_scan)
             }
           }
         }

@@ -3,9 +3,6 @@ import { createSignal } from "solid-js";
 /** The drag data type of a block picked up by its grip (its id). */
 export const BLOCK_DRAG_TYPE = "application/x-trackr-block";
 
-/** The drag data type of a plain-text chunk (heading/paragraph) picked up by its gutter grip (0-based line). */
-export const PROSE_DRAG_TYPE = "application/x-trackr-prose-line";
-
 interface DraggedItemsPayload {
   nodeIds: number[];
   sourceBlockId: number | null;
@@ -208,14 +205,8 @@ export function clearProseDrag(): void {
   setActiveProseDrag(null);
 }
 
-export function readDraggedProseLine(e?: DragEvent): number | null {
-  const cur = activeProseDrag();
-  if (cur !== null) return cur;
-  if (!e?.dataTransfer) return null;
-  const raw = e.dataTransfer.getData(PROSE_DRAG_TYPE);
-  if (!raw) return null;
-  const n = Number(raw);
-  return Number.isInteger(n) && n >= 0 ? n : null;
+export function readDraggedProseLine(_e?: DragEvent): number | null {
+  return activeProseDrag();
 }
 
 export function startNodeDrag(

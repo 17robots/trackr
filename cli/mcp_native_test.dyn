@@ -197,3 +197,49 @@ fn test_mcp_native_tools_call_roundtrip_and_doctor() {
     testing.expect(strings.contains(rtpls, `"isError":false`) && strings.contains(rtpls, "templates_node_id"), "trackr_list_templates reports templates_node_id")
   }
 }
+
+fn test_mcp_write_file_atomic_continues_when_backup_fails() {
+  region {
+    dir := mcp_test_dir("atomic-bak")
+    cfg_path := strings.format("{}/config.json", dir)
+    bak_dir := strings.format("{}.bak", cfg_path)
+    defer {
+      fs.remove_directory(bak_dir) catch {}
+      mcp_cleanup_dir(dir)
+    }
+
+    // Write initial file, then occupy `{path}.bak` with a directory so backup creation fails.
+    testing.expect(mcp_write_file_atomic_with_backup(cfg_path, `{"v":1}`), "initial write succeeds")
+    fs.make_directory_all(bak_dir) catch {
+      testing.expect(false, "failed to create blocking .bak dir")
+      return
+    }
+
+    // Backup fails, but best-effort backup must continue and atomically update the target file.
+    testing.expect(mcp_write_file_atomic_with_backup(cfg_path, `{"v":2}`), "write succeeds even when backup fails")
+    got := fs.read_all(cfg_path, 4096) catch []
+    testing.expect(#cast(str, got) == `{"v":2}`, "target file atomically updated to new content")
+  }
+}
+
+fn test_mcp_http_quick_capture_payload_preserves_all_fields() {
+  region {
+    cfg := McpNativeConfig{ profile: "core", base_url: "http://127.0.0.1:7331", actor: "ai-http" }
+    args := json.parse_borrowed(
+      `{"title":"Clipped","body_md":"Notes","url":"https://example.com","parent_id":7,"collection_block_id":42,"template_id":9,"model":"task","tags":["fast","dyn"],"props":{"priority":"high","tags":"stale"}}`,
+    ) catch &json.Nil
+    body := mcp_build_quick_capture_body(&cfg, args)
+    doc := json.parse_borrowed(body) catch &json.Nil
+    testing.expect(doc.kind == .Object, "quick capture payload is valid JSON object")
+    testing.expect((json.get<str>(doc, "title") catch "") == "Clipped", "title preserved")
+    testing.expect((json.get<str>(doc, "actor") catch "") == "ai-http", "actor preserved")
+    testing.expect((json.get<i64>(doc, "parent_id") catch 0) == 7, "parent_id preserved")
+    testing.expect((json.get<i64>(doc, "collection_block") catch 0) == 42, "collection_block preserved")
+    testing.expect((json.get<i64>(doc, "template") catch 0) == 9, "template preserved")
+    testing.expect(strings.contains(json.get<str>(doc, "body_md") catch "", "Source: https://example.com"), "url prepended to body_md")
+    props := json.object_get(doc, "props")
+    testing.expect((json.get<str>(props, "priority") catch "") == "high", "custom props preserved")
+    testing.expect((json.get<str>(props, "tags") catch "") == "fast, dyn", "tags prop preserved")
+    testing.expect((json.get<str>(props, "url") catch "") == "https://example.com", "url prop preserved")
+  }
+}

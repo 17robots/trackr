@@ -67,13 +67,15 @@ let activePersistPromise: Promise<void> | null = null;
 let queuedPersistState: LocalVaultState | null = null;
 let queuedPersistWaiters: Array<{ resolve: () => void; reject: (err: unknown) => void }> = [];
 
-async function withLock<T>(fn: () => Promise<T>): Promise<T> {
+async function withLock<T>(fn: (state: LocalVaultState) => T): Promise<T> {
   // Serialize cold-start hydration; once memoryState is warm, JS single-threaded
-  // structural updates run synchronously without artificial microtask waterfalls.
-  if (!memoryState && loadLockPromise) {
-    await loadLockPromise.catch(() => {});
+  // structural updates run synchronously without artificial microtask waterfalls
+  // and always observe the latest memoryState.
+  if (memoryState && !loadLockPromise) {
+    return fn(memoryState);
   }
-  return fn();
+  const loaded = await readOrSeedStateUnlocked();
+  return fn(memoryState ?? loaded);
 }
 
 export function resetLocalVaultCacheForTests(): void {
@@ -988,8 +990,7 @@ function slugifyName(raw: string): string {
 }
 
 export async function loadLocalVaultData(wsId?: number): Promise<WorkspaceBootstrapResponse> {
-  return withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  return withLock((state) => {
     const targetWs =
       (wsId !== undefined && wsId > 0
         ? state.workspaces.find((w) => w.id === wsId)
@@ -1027,8 +1028,7 @@ export async function createLocalNode(
   wsId: number,
   input: NewPageInput,
 ): Promise<MadePage> {
-  const { nextState, result } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, result } = await withLock((state) => {
     const now = new Date().toISOString();
     const id = state.nextNodeId;
     let nextBlockId = state.nextBlockId;
@@ -1162,8 +1162,7 @@ export async function updateLocalNode(
     props?: Record<string, PropValue | null>;
   },
 ): Promise<TrackrNode> {
-  const { nextState, result } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, result } = await withLock((state) => {
     const idx = state.nodes.findIndex((n) => n.workspace_id === wsId && n.id === nodeId);
     if (idx < 0) {
       throw new Error(`Local node #${nodeId} not found in workspace #${wsId}`);
@@ -1204,8 +1203,7 @@ export async function updateLocalNode(
 }
 
 export async function trashLocalNode(wsId: number, nodeId: number): Promise<TrashStep> {
-  const { nextState, result } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, result } = await withLock((state) => {
     const now = new Date().toISOString();
     const wsNodes = state.nodes.filter((n) => n.workspace_id === wsId);
     const target = wsNodes.find((n) => n.id === nodeId);
@@ -1253,8 +1251,7 @@ export async function trashLocalNode(wsId: number, nodeId: number): Promise<Tras
 }
 
 export async function restoreLocalNode(wsId: number, nodeId: number): Promise<TrashRestored> {
-  const { nextState, result } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, result } = await withLock((state) => {
     const now = new Date().toISOString();
     const wsNodes = state.nodes.filter((n) => n.workspace_id === wsId);
     const target = wsNodes.find((n) => n.id === nodeId);
@@ -1304,8 +1301,7 @@ export async function restoreLocalNode(wsId: number, nodeId: number): Promise<Tr
 }
 
 export async function purgeLocalNode(wsId: number, nodeId: number): Promise<{ deleted: number }> {
-  const { nextState, deleted } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, deleted } = await withLock((state) => {
     const wsNodes = state.nodes.filter((n) => n.workspace_id === wsId);
     const target = wsNodes.find((n) => n.id === nodeId);
     if (!target) {
@@ -1343,8 +1339,7 @@ export async function purgeLocalNode(wsId: number, nodeId: number): Promise<{ de
 }
 
 export async function emptyLocalTrash(wsId: number): Promise<{ deleted: number }> {
-  const { nextState, deleted } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, deleted } = await withLock((state) => {
     const trashedIds = new Set(
       state.nodes
         .filter((n) => n.workspace_id === wsId && isTrashedNode(n))
@@ -1381,8 +1376,7 @@ export async function createLocalBlock(
   wsId: number,
   input: { id?: number; container_id: number; kind: string; config_dcf: string },
 ): Promise<PageBlock & { page?: TrackrNode }> {
-  const { nextState, result } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, result } = await withLock((state) => {
     if (input.id && input.id > 0) {
       const existingIdx = state.blocks.findIndex(
         (b) => b.workspace_id === wsId && b.id === input.id,
@@ -1447,8 +1441,7 @@ export async function updateLocalBlock(
   blockId: number,
   patch: { container_id?: number; kind?: string; config_dcf?: string },
 ): Promise<PageBlock> {
-  const { nextState, result } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, result } = await withLock((state) => {
     const idx = state.blocks.findIndex((b) => b.workspace_id === wsId && b.id === blockId);
     if (idx < 0) {
       throw new Error(`Local block #${blockId} not found in workspace #${wsId}`);
@@ -1478,8 +1471,7 @@ export async function deleteLocalBlock(
   wsId: number,
   blockId: number,
 ): Promise<{ deleted: boolean }> {
-  const { nextState, deleted } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, deleted } = await withLock((state) => {
     const prevLen = state.blocks.length;
     const nextBlocks = state.blocks.filter((b) => !(b.workspace_id === wsId && b.id === blockId));
     const wasDeleted = nextBlocks.length < prevLen;
@@ -1502,8 +1494,7 @@ export async function saveLocalModel(
   wsId: number,
   input: { id?: number; name: string; schema_dcf: string; scope_node_id?: number | null },
 ): Promise<Model> {
-  const { nextState, result } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, result } = await withLock((state) => {
     const now = new Date().toISOString();
     const cleanName = (input.name || "").trim();
     if (!cleanName) {
@@ -1565,8 +1556,7 @@ export async function saveLocalModel(
 }
 
 export async function deleteLocalModel(wsId: number, modelId: number): Promise<{ deleted: boolean }> {
-  const { nextState, deleted } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, deleted } = await withLock((state) => {
     const before = state.models.length;
     const nextModels = state.models.filter((m) => !(m.workspace_id === wsId && m.id === modelId));
     if (nextModels.length === before) return { nextState: null, deleted: false };
@@ -1591,8 +1581,7 @@ export async function renameLocalModelField(
   const from = (oldKey || "").trim();
   const to = (newKey || "").trim();
   if (!from || !to || from === to) return { migrated: 0 };
-  const { nextState, migrated } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, migrated } = await withLock((state) => {
     const now = new Date().toISOString();
     let count = 0;
     const nextNodes = state.nodes.map((n) => {
@@ -1621,8 +1610,7 @@ export async function renameLocalModelField(
 }
 
 export async function promoteLocalModelsGlobal(wsId: number): Promise<{ promoted: number }> {
-  const { nextState, promoted } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, promoted } = await withLock((state) => {
     const scoped = state.models.filter((m) => m.workspace_id === wsId && m.scope_node_id != null);
     if (scoped.length === 0) return { nextState: null, promoted: 0 };
     const now = new Date().toISOString();
@@ -1699,8 +1687,7 @@ export async function promoteLocalModelsGlobal(wsId: number): Promise<{ promoted
 }
 
 export async function createLocalWorkspace(name: string, slug?: string): Promise<Workspace> {
-  const { nextState, result } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, result } = await withLock((state) => {
     const cleanName = (name || "").trim() || "New Workspace";
     const baseSlug = slugifyName(slug?.trim() || cleanName);
     let uniqueSlug = baseSlug;
@@ -1733,8 +1720,7 @@ export async function renameLocalWorkspace(
   wsId: number,
   patch: string | { name?: string; settings_dcf?: string },
 ): Promise<Workspace> {
-  const { nextState, result } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, result } = await withLock((state) => {
     const idx = state.workspaces.findIndex((w) => w.id === wsId);
     if (idx < 0) {
       throw new Error(`Local workspace #${wsId} not found`);
@@ -1766,8 +1752,7 @@ export async function renameLocalWorkspace(
 }
 
 export async function deleteLocalWorkspace(wsId: number): Promise<{ deleted: boolean }> {
-  const { nextState, deleted } = await withLock(async () => {
-    const state = await readOrSeedStateUnlocked();
+  const { nextState, deleted } = await withLock((state) => {
     if (state.workspaces.length <= 1) {
       return { nextState: null as LocalVaultState | null, deleted: false };
     }

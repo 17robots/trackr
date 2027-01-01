@@ -96,13 +96,16 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
     return m === "side" || m === "full" ? m : "center";
   };
 
-  const setCollectionOpenIn = (nextMode: OpenDisplayMode) => {
+  const patchCollectionTargetCfg = (key: string, value: string) => {
     const tb = colTargetBlock();
     if (!tb) return;
     const nextCfg = parseFlatDcf(tb.config_dcf);
-    nextCfg.open_in = nextMode;
+    nextCfg[key] = value;
     props.onCommitBlock({ ...tb, config_dcf: encodeFlatDcf(nextCfg) });
   };
+
+  const setCollectionOpenIn = (nextMode: OpenDisplayMode) =>
+    patchCollectionTargetCfg("open_in", nextMode);
 
   const currentItemWidth = (): "standard" | "full" => {
     const tb = colTargetBlock();
@@ -110,26 +113,16 @@ export function BlockContextMenu(props: BlockContextMenuProps) {
     return props.cfgOf(tb).item_width === "full" ? "full" : "standard";
   };
 
-  const setCollectionItemWidth = (nextWidth: "standard" | "full") => {
-    const tb = colTargetBlock();
-    if (!tb) return;
-    const nextCfg = parseFlatDcf(tb.config_dcf);
-    nextCfg.item_width = nextWidth === "full" ? "full" : "standard";
-    props.onCommitBlock({ ...tb, config_dcf: encodeFlatDcf(nextCfg) });
-  };
+  const setCollectionItemWidth = (nextWidth: "standard" | "full") =>
+    patchCollectionTargetCfg("item_width", nextWidth === "full" ? "full" : "standard");
 
   const currentRowView = (): PageView => {
     const tb = colTargetBlock();
     return (tb && collectionRowView(props.cfgOf(tb))) || "text";
   };
 
-  const setCollectionRowView = (view: PageView) => {
-    const tb = colTargetBlock();
-    if (!tb) return;
-    const nextCfg = parseFlatDcf(tb.config_dcf);
-    nextCfg.item_surface = view;
-    props.onCommitBlock({ ...tb, config_dcf: encodeFlatDcf(nextCfg) });
-  };
+  const setCollectionRowView = (view: PageView) =>
+    patchCollectionTargetCfg("item_surface", view);
 
   return (
     <Portal>

@@ -216,6 +216,13 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     if (first) focusItemId(first.id, 0);
   }
 
+  function focusedPropertyCols(): string[] {
+    const vt = activeView().type;
+    if (vt === "list") return listPreviewCols();
+    if (vt === "board") return visibleColumns().filter((k) => k !== board().groupKey);
+    return visibleColumns();
+  }
+
   function handleTriageKeyDown(e: KeyboardEvent) {
     const mod = e.metaKey || e.ctrlKey;
     const low = e.key.toLowerCase();
@@ -269,13 +276,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
         props.onOpenCollectionNewTab();
         return;
       }
-      if (!mod && props.onExpandCollection) {
-        e.preventDefault();
-        e.stopPropagation();
-        props.onExpandCollection();
-        return;
-      }
-      if (mod && props.onExpandCollection) {
+      if (props.onExpandCollection) {
         e.preventDefault();
         e.stopPropagation();
         props.onExpandCollection();
@@ -503,7 +504,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
     // Edit focused property column shortcut: Shift+E
     if (!e.altKey && e.shiftKey && low === "e" && focusedColIdx() > 0) {
       if (activeView().locked) return;
-      const col = visibleColumns()[focusedColIdx() - 1];
+      const col = focusedPropertyCols()[focusedColIdx() - 1];
       if (col && col !== "page") {
         const anchor =
           refs.root?.querySelector(`th[data-col-name="${col}"]`) ??
@@ -1190,7 +1191,7 @@ export function createTriageKeyHandler(deps: CollectionCtx) {
       // Shift+Delete on a focused property column deletes that property column; plain Delete deletes the focused row (or clears the focused cell with Alt+Delete!)
       if (e.shiftKey && focusedColIdx() > 0 && props.onDeleteProperty) {
         if (activeView().locked) return;
-        const col = visibleColumns()[focusedColIdx() - 1];
+        const col = focusedPropertyCols()[focusedColIdx() - 1];
         if (col && col !== "page" && col !== "collection" && col !== "view" && !isSharedModelField(col)) {
           e.preventDefault();
           e.stopPropagation();

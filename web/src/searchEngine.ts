@@ -589,12 +589,8 @@ function compileRegexToken(
   }
   // Store without `g` or `y` so `.test()` never suffers from sticky `lastIndex` state.
   const cleanFlags = dedup.replace(/[gy]/g, "");
-  try {
-    const regex = new RegExp(pattern, cleanFlags);
-    return { token: { raw, pattern, flags: cleanFlags, regex } };
-  } catch {
-    return { error: raw };
-  }
+  const regex = new RegExp(pattern, cleanFlags);
+  return { token: { raw, pattern, flags: cleanFlags, regex } };
 }
 
 /** Parses structured search queries: #tag, tag:, model:Name, in:Parent, is:view, path:, task:/task-todo:/task-done:, /regex/flags, -negation, prop:val / prop=val, "exact phrase", and multi-word terms. */

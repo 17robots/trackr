@@ -14,24 +14,12 @@ import { compileFilterScript, filtersToScript, type FormulaVal } from "../formul
 import { currentUser } from "../app/access";
 import { usePopoverAlign } from "./popoverAlign";
 import {
-  FILTER_OPERATOR_OPTIONS,
   defaultFilterOpForField,
   filterOpLabel,
   filterOperatorsForField,
   formatFilterValueDisplay,
   inferFilterFieldKind,
-  type FilterFieldKind,
 } from "./filterOperators";
-
-export {
-  FILTER_OPERATOR_OPTIONS,
-  defaultFilterOpForField,
-  filterOpLabel,
-  filterOperatorsForField,
-  formatFilterValueDisplay,
-  inferFilterFieldKind,
-  type FilterFieldKind,
-};
 
 export interface FilterPopoverProps {
   activeView: SavedBaseView;

@@ -22,7 +22,7 @@ export interface SettingsServerRowProps {
   label: string;
   autoPrompt?: boolean;
   onRemove: () => void;
-  onTokenChanged: () => void;
+  onTokenChanged?: () => void;
   onLoggedOut?: () => void;
 }
 
@@ -35,7 +35,7 @@ export function SettingsServerRow(props: SettingsServerRowProps) {
     token = t;
     setHasToken(!!t);
     saveServerToken(props.origin, t);
-    props.onTokenChanged();
+    props.onTokenChanged?.();
   };
   const [authMode, setAuthMode] = createSignal<InlineAuthMode>("none");
   const [busy, setBusy] = createSignal(false);

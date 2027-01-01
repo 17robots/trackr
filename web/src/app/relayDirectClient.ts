@@ -186,7 +186,7 @@ export class DirectRelayClient {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/404|not found/i.test(msg)) return null;
-      return null;
+      throw err;
     }
     const plaintext = await openEnvelopeB64(keys, uid, res.device_id, res.envelope_b64);
     if (!validateDecryptedSnapshotPayload(plaintext, res.through_seq)) {

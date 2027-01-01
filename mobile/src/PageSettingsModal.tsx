@@ -1,7 +1,5 @@
 import * as Clipboard from "expo-clipboard";
-import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
-import * as Sharing from "expo-sharing";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -11,7 +9,6 @@ import {
   Platform,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Switch,
   Text,
@@ -28,7 +25,7 @@ import {
   type MobileConnectionStarterRecipe,
 } from "./automationRecipes";
 import { BottomSheet } from "./BottomSheet";
-import { cleanupTempExportFile, writeTempExportFile } from "./cache";
+import { shareTempExportFile } from "./shareTempExport";
 import { findInputKind, findOutputKind, syncIntegrationPacksToCatalog } from "./connectionCatalog";
 import {
   MobileConnectionDetailStudio,
@@ -527,18 +524,16 @@ export function PageSettingsModal({
     }
   }, [visible, page?.id]);
 
-  const { nodesById, modelItemCounts } = useMemo(() => {
-    const byId = new Map<number, TrackrNode>();
+  const modelItemCounts = useMemo(() => {
     const counts = new Map<string, number>();
-    if (!visible) return { nodesById: byId, modelItemCounts: counts };
+    if (!visible) return counts;
     for (const n of allNodes) {
-      byId.set(n.id, n);
       if (isTrashedNode(n) || isTemplateNode(n)) continue;
       for (const mName of n.models) {
         counts.set(mName, (counts.get(mName) ?? 0) + 1);
       }
     }
-    return { nodesById: byId, modelItemCounts: counts };
+    return counts;
   }, [visible, allNodes]);
 
   const pageBlocks = useMemo(
@@ -804,24 +799,17 @@ export function PageSettingsModal({
   const handleShareRunFile = async (file: AutomationRunFile) => {
     if (downloadingFileUrl) return;
     setDownloadingFileUrl(file.url);
-    let out: File | null = null;
     try {
       const bytes = await trackrApi.downloadAuthenticatedBlob(server, file.url);
-      const filename = file.filename || "report.pdf";
-      out = await writeTempExportFile("run", filename, bytes);
-      const mimeType = file.mime || "application/octet-stream";
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(out.uri, {
-          mimeType,
-          dialogTitle: filename,
-        });
-      } else {
-        await Share.share({ url: out.uri, title: filename });
-      }
+      await shareTempExportFile({
+        prefix: "run",
+        filename: file.filename || "report.pdf",
+        bytes,
+        mimeType: file.mime || "application/octet-stream",
+      });
     } catch (err) {
       Alert.alert("Download failed", err instanceof Error ? err.message : "Could not download file.");
     } finally {
-      cleanupTempExportFile(out);
       setDownloadingFileUrl(null);
     }
   };

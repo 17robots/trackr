@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { withMemoryLocalStorage } from "./memoryStorage";
 import { encodeFlatDcf } from "../src/api";
 import { extractPageSections } from "../src/pageOutlineParser";
 import { createPointerHoverGuard } from "../src/pointerHoverGuard";
@@ -248,22 +249,13 @@ describe("v0.30.3 UX & Keyboard Polish", () => {
   });
 
   it("loadDailyNotesEnabled and saveDailyNotesEnabled persist preference cleanly", () => {
-    const store = new Map<string, string>();
-    const prevStorage = (globalThis as Record<string, unknown>).localStorage;
-    (globalThis as Record<string, unknown>).localStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => { store.set(k, v); },
-      removeItem: (k: string) => { store.delete(k); },
-    };
-    try {
+    withMemoryLocalStorage(() => {
       expect(loadDailyNotesEnabled()).toBe(true);
       saveDailyNotesEnabled(false);
       expect(loadDailyNotesEnabled()).toBe(false);
       saveDailyNotesEnabled(true);
       expect(loadDailyNotesEnabled()).toBe(true);
-    } finally {
-      (globalThis as Record<string, unknown>).localStorage = prevStorage;
-    }
+    });
   });
 
   it("createPointerHoverGuard ignores stationary or sub-threshold pointer events until real movement", () => {

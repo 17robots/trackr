@@ -67,6 +67,8 @@ export function MoveParentModal(props: MoveParentModalProps) {
     });
   });
 
+  const visibleOptions = createMemo(() => filteredOptions().slice(0, 60));
+
   async function pick(opt: MoveParentOption) {
     if (busy()) return;
     if (opt.isCurrent) {
@@ -83,10 +85,10 @@ export function MoveParentModal(props: MoveParentModalProps) {
   }
 
   function handleKeyDown(e: KeyboardEvent) {
-    const list = filteredOptions();
+    const list = visibleOptions();
     if (e.key === "Escape") {
       e.preventDefault();
-      props.onClose();
+      if (!busy()) props.onClose();
       return;
     }
     if (e.key === "ArrowDown") {
@@ -155,14 +157,14 @@ export function MoveParentModal(props: MoveParentModalProps) {
 
         <div class="cmd-results">
           <Show
-            when={filteredOptions().length > 0}
+            when={visibleOptions().length > 0}
             fallback={
               <div class="muted" style="padding: 20px; text-align: center; font-size: 13px">
                 No matching destinations.
               </div>
             }
           >
-            <For each={filteredOptions().slice(0, 60)}>
+            <For each={visibleOptions()}>
               {(opt, idx) => (
                 <button
                   type="button"

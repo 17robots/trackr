@@ -1,4 +1,4 @@
-import { createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import { createSignal, createUniqueId, For, Show } from "solid-js";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   cleanFieldDoc,
@@ -33,9 +33,6 @@ export function CreateNodeModal(props: {
   initialProps?: Record<string, PropValue>;
   /** From templatesInContext for this collection (or none). */
   itemTemplates?: PageTemplate[];
-  /** The collection the new page is a row of. */
-  collectionBlockId?: number | null;
-  collectionTitle?: (blockId: number) => string;
   defaultTemplateId?: string;
   startBlank?: boolean;
   /** The view to start with; none means the template's or collection's own. */
@@ -70,7 +67,7 @@ export function CreateNodeModal(props: {
   const [view, setView] = createSignal<PageView | null>(props.initialView ?? null);
   const [createdCount, setCreatedCount] = createSignal(0);
 
-  useDialogA11y(() => dialogRef);
+  useDialogA11y(() => dialogRef, { onEscape: () => void requestClose() });
 
   const today = todayIso();
 
@@ -269,19 +266,6 @@ export function CreateNodeModal(props: {
     props.onClose();
   }
 
-  onSettled(() => {
-    const onWinKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      const modals = document.querySelectorAll('[aria-modal="true"]');
-      if (modals.length > 0 && modals[modals.length - 1] !== dialogRef) return;
-      e.preventDefault();
-      e.stopPropagation();
-      void requestClose();
-    };
-    window.addEventListener("keydown", onWinKey);
-    return () => window.removeEventListener("keydown", onWinKey);
-  });
-
   async function doSubmit(keepOpen: boolean) {
     if (saving()) return;
     if (!title().trim()) {
@@ -408,8 +392,6 @@ export function CreateNodeModal(props: {
             </div>
             <TemplatePicker
               templates={props.itemTemplates ?? []}
-              collectionBlockId={props.collectionBlockId}
-              collectionTitle={props.collectionTitle}
               value={activeTplId() ?? ""}
               defaultId={localDefaultTplId() ?? undefined}
               blankLabel="Blank"

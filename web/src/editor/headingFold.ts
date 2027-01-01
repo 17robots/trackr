@@ -329,6 +329,18 @@ class FoldToggle extends WidgetType {
   }
 }
 
+function dispatchFoldRange(view: EditorView, line: { from: number; to: number }): boolean {
+  const state = view.state;
+  const range = foldable(state, line.from, line.to);
+  if (!range) return false;
+  const head = state.selection.main.head;
+  view.dispatch({
+    effects: foldEffect.of(range),
+    ...(head > range.from && head <= range.to ? { selection: { anchor: line.to } } : {}),
+  });
+  return true;
+}
+
 /** Folds or unfolds the heading or list item on the line starting at `lineFrom`. */
 function toggleFoldLine(view: EditorView, lineFrom: number): boolean {
   const state = view.state;
@@ -339,14 +351,7 @@ function toggleFoldLine(view: EditorView, lineFrom: number): boolean {
     view.dispatch({ effects: unfoldEffect.of(folded) });
     return true;
   }
-  const range = foldable(state, line.from, line.to);
-  if (!range) return false;
-  const head = state.selection.main.head;
-  view.dispatch({
-    effects: foldEffect.of(range),
-    ...(head > range.from && head <= range.to ? { selection: { anchor: line.to } } : {}),
-  });
-  return true;
+  return dispatchFoldRange(view, line);
 }
 
 /**
@@ -396,14 +401,7 @@ export function toggleFoldAtCursor(view: EditorView): "folded" | "unfolded" | nu
     view.dispatch({ effects: unfoldEffect.of(folded) });
     return "unfolded";
   }
-  const range = foldable(state, line.from, line.to);
-  if (!range) return null;
-  const head = state.selection.main.head;
-  view.dispatch({
-    effects: foldEffect.of(range),
-    ...(head > range.from && head <= range.to ? { selection: { anchor: line.to } } : {}),
-  });
-  return "folded";
+  return dispatchFoldRange(view, line) ? "folded" : null;
 }
 
 /** Opens the fold at or enclosing the cursor (`zo` in Vim). Returns true if unfolded. */
@@ -435,14 +433,7 @@ export function closeFoldAtCursor(view: EditorView): boolean {
   if (targetLineNum === null) return false;
   const line = state.doc.line(targetLineNum);
   if (foldedAt(state, line.to)) return false;
-  const range = foldable(state, line.from, line.to);
-  if (!range) return false;
-  const head = state.selection.main.head;
-  view.dispatch({
-    effects: foldEffect.of(range),
-    ...(head > range.from && head <= range.to ? { selection: { anchor: line.to } } : {}),
-  });
-  return true;
+  return dispatchFoldRange(view, line);
 }
 
 /** Folds every foldable heading and list block in the document (`zM` in Vim). */
@@ -581,7 +572,7 @@ export function getFoldedLineNumbers(state: EditorState): number[] {
  * and persists fold/unfold changes back to `localStorage`.
  */
 export function createPersistedFoldExtension(nodeId: string | number): Extension {
-  if (nodeId === undefined || nodeId === null || nodeId === "") return [];
+  if (nodeId === "") return [];
   return ViewPlugin.fromClass(
     class {
       private destroyed = false;

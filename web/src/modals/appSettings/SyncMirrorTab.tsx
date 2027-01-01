@@ -244,6 +244,32 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
     }).catch(() => undefined);
   }
 
+  function runRelayConnect(submit: (payload: RelayConnectInput) => Promise<void>) {
+    void (async () => {
+      setRelayBusy(true);
+      setRelayError("");
+      try {
+        await submit({
+          relay_url: relayUrl().trim(),
+          email: relayEmail().trim(),
+          password: relayPassword(),
+          passphrase: relayPassphrase(),
+          mode: relayMode(),
+          vault_uid: relayMode() === "join" ? relayVaultUid().trim() : undefined,
+          device_name: relayDeviceName().trim() || undefined,
+          register: relayRegister(),
+        });
+        setRelayPassword("");
+        setRelayPassphrase("");
+        setRelayFormOpen(false);
+      } catch (e) {
+        setRelayError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setRelayBusy(false);
+      }
+    })();
+  }
+
   onSettled(() => {
     void refreshRelayStatus();
   });
@@ -539,31 +565,7 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                                 class="btn compact"
                                 title="Sync directly in this browser using local browser storage without a desktop server"
                                 disabled={relayBusy()}
-                                onClick={() => {
-                                  void (async () => {
-                                    setRelayBusy(true);
-                                    setRelayError("");
-                                    try {
-                                      await props.onOpenDirectRelay!({
-                                        relay_url: relayUrl().trim(),
-                                        email: relayEmail().trim(),
-                                        password: relayPassword(),
-                                        passphrase: relayPassphrase(),
-                                        mode: relayMode(),
-                                        vault_uid: relayMode() === "join" ? relayVaultUid().trim() : undefined,
-                                        device_name: relayDeviceName().trim() || undefined,
-                                        register: relayRegister(),
-                                      });
-                                      setRelayPassword("");
-                                      setRelayPassphrase("");
-                                      setRelayFormOpen(false);
-                                    } catch (e) {
-                                      setRelayError(e instanceof Error ? e.message : String(e));
-                                    } finally {
-                                      setRelayBusy(false);
-                                    }
-                                  })();
-                                }}
+                                onClick={() => runRelayConnect((payload) => props.onOpenDirectRelay!(payload))}
                               >
                                 {relayBusy() ? "Opening…" : "Open direct in browser (offline)"}
                               </button>
@@ -587,31 +589,7 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                               type="button"
                               class="btn compact primary"
                               disabled={relayBusy()}
-                              onClick={() => {
-                                void (async () => {
-                                  setRelayBusy(true);
-                                  setRelayError("");
-                                  try {
-                                    await props.onOpenDirectRelay!({
-                                      relay_url: relayUrl().trim(),
-                                      email: relayEmail().trim(),
-                                      password: relayPassword(),
-                                      passphrase: relayPassphrase(),
-                                      mode: relayMode(),
-                                      vault_uid: relayMode() === "join" ? relayVaultUid().trim() : undefined,
-                                      device_name: relayDeviceName().trim() || undefined,
-                                      register: relayRegister(),
-                                    });
-                                    setRelayPassword("");
-                                    setRelayPassphrase("");
-                                    setRelayFormOpen(false);
-                                  } catch (e) {
-                                    setRelayError(e instanceof Error ? e.message : String(e));
-                                  } finally {
-                                    setRelayBusy(false);
-                                  }
-                                })();
-                              }}
+                              onClick={() => runRelayConnect((payload) => props.onOpenDirectRelay!(payload))}
                             >
                               {relayBusy() ? "Connecting…" : relayMode() === "join" ? "Join encrypted vault" : "Enable encrypted sync"}
                             </button>
@@ -621,32 +599,11 @@ export function SyncMirrorTab(props: SyncMirrorTabProps) {
                               type="button"
                               class="btn compact primary"
                               disabled={relayBusy()}
-                              onClick={() => {
-                                void (async () => {
-                                  setRelayBusy(true);
-                                  setRelayError("");
-                                  try {
-                                    const st = await props.onConnectRelay!({
-                                      relay_url: relayUrl().trim(),
-                                      email: relayEmail().trim(),
-                                      password: relayPassword(),
-                                      passphrase: relayPassphrase(),
-                                      mode: relayMode(),
-                                      vault_uid: relayMode() === "join" ? relayVaultUid().trim() : undefined,
-                                      device_name: relayDeviceName().trim() || undefined,
-                                      register: relayRegister(),
-                                    });
-                                    setRelayStatus(st);
-                                    setRelayPassword("");
-                                    setRelayPassphrase("");
-                                    setRelayFormOpen(false);
-                                  } catch (e) {
-                                    setRelayError(e instanceof Error ? e.message : String(e));
-                                  } finally {
-                                    setRelayBusy(false);
-                                  }
-                                })();
-                              }}
+                              onClick={() =>
+                                runRelayConnect(async (payload) => {
+                                  setRelayStatus(await props.onConnectRelay!(payload));
+                                })
+                              }
                             >
                               {relayBusy() ? "Encrypting & connecting…" : relayMode() === "join" ? "Join encrypted vault" : "Enable encrypted sync"}
                             </button>

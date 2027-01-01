@@ -223,6 +223,7 @@ export function DiagramEdgeLabels(props: { state: DiagramState; actions: Diagram
                 }}
                 onDblClick={(e) => {
                   e.stopPropagation();
+                  if (s.isReadOnly()) return;
                   s.setEdgeLabelDraft(edge.label ?? "");
                   s.setEditingEdgeId(edge.id);
                 }}

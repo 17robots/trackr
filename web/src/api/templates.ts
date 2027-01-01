@@ -638,11 +638,6 @@ export function setActiveTemplatesFolder(
   return activeTemplatesFolderRevision;
 }
 
-export function getActiveTemplatesFolderId(): number | null {
-  trackTemplatesFolder();
-  return activeTemplatesFolderId;
-}
-
 export function isTemplatesFolderNode(node: TrackrNode | number | null | undefined): boolean {
   trackTemplatesFolder();
   if (activeTemplatesFolderId === null || node == null) return false;

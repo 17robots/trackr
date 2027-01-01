@@ -363,14 +363,6 @@ fn handle_create_or_upsert_page_share(res: *http.Response, req: *const http.Requ
   }
 }
 
-fn handle_create_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  try handle_create_or_upsert_page_share(res, req, app)
-}
-
-fn handle_upsert_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
-  try handle_create_or_upsert_page_share(res, req, app)
-}
-
 fn handle_revoke_page_share(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {
   region req_reg(label: "server.revoke_page_share", limit: 16 * 1024 * 1024) {
     ws_id := parse_id_param(req, "ws") catch {

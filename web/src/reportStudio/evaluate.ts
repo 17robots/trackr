@@ -154,6 +154,20 @@ function compileSourceFilter(src: ReportDataSource, params: ReportRuntimeParams)
   return compileFilterScript(interpolated);
 }
 
+function findSourceCollectionBlock(
+  src: ReportDataSource,
+  allBlocks: PageBlock[],
+): PageBlock | undefined {
+  if (src.collectionBlockId !== undefined) {
+    return allBlocks.find((b) => b.id === src.collectionBlockId);
+  }
+  const tag = src.collectionTag?.trim();
+  if (!tag) return undefined;
+  return allBlocks.find(
+    (b) => b.kind === "collection" && (parseFlatDcf(b.config_dcf).collection_tag || "").trim() === tag,
+  );
+}
+
 function resolveReportSourceRows(
   src: ReportDataSource,
   page: TrackrNode,
@@ -164,16 +178,7 @@ function resolveReportSourceRows(
 ): { rows: TrackrNode[]; error?: string } {
   let rows: TrackrNode[] = [];
   const fieldCtx = { allNodes, formsByModel };
-  const colBlk =
-    src.collectionBlockId !== undefined
-      ? allBlocks.find((b) => b.id === src.collectionBlockId)
-      : src.collectionTag
-        ? allBlocks.find(
-            (b) =>
-              b.kind === "collection" &&
-              (parseFlatDcf(b.config_dcf).collection_tag || "").trim() === src.collectionTag!.trim(),
-          )
-        : undefined;
+  const colBlk = findSourceCollectionBlock(src, allBlocks);
 
   if (src.collectionBlockId !== undefined && !colBlk) {
     return { rows: [], error: `The collection that source "${src.name}" reads was deleted; pick another in the Data tab.` };
@@ -373,16 +378,7 @@ export function discoverSourceFields(
       fields.push(clean);
     }
   };
-  const colBlk =
-    src.collectionBlockId !== undefined
-      ? allBlocks.find((b) => b.id === src.collectionBlockId)
-      : src.collectionTag
-        ? allBlocks.find(
-            (b) =>
-              b.kind === "collection" &&
-              (parseFlatDcf(b.config_dcf).collection_tag || "").trim() === src.collectionTag!.trim(),
-          )
-        : undefined;
+  const colBlk = findSourceCollectionBlock(src, allBlocks);
 
   if (colBlk) {
     const cfg = parseFlatDcf(colBlk.config_dcf);
@@ -419,16 +415,7 @@ export function discoverSourceDateFields(
   formsByModel?: Record<string, ModelForm>,
 ): Set<string> {
   const out = new Set<string>(["updated_at", "created_at"]);
-  const colBlk =
-    src.collectionBlockId !== undefined
-      ? allBlocks.find((b) => b.id === src.collectionBlockId)
-      : src.collectionTag
-        ? allBlocks.find(
-            (b) =>
-              b.kind === "collection" &&
-              (parseFlatDcf(b.config_dcf).collection_tag || "").trim() === src.collectionTag!.trim(),
-          )
-        : undefined;
+  const colBlk = findSourceCollectionBlock(src, allBlocks);
 
   if (colBlk) {
     const cfg = parseFlatDcf(colBlk.config_dcf);
@@ -690,15 +677,9 @@ export function evalItemsBlockData(
       if (v === null || v === "") continue;
       fields.push({ label: k, value: typeof v === "boolean" ? (v ? "Yes" : "No") : String(v) });
     }
-    return { title: n.title, fields, body: blk.showBody ? stripEmbedLines(n.body_md).trim() : "" };
+    return { title: n.title, fields, body: blk.showBody ? stripAllEmbedMarkers(n.body_md).trim() : "" };
   });
   return { rows, error };
-}
-
-/** Page bodies hold `:::trackr-embed N:::` and `:::trackr-row …` block lines; they mean
- * nothing outside Trackr. A row's text cells stay, as paragraphs. */
-function stripEmbedLines(md: string): string {
-  return stripAllEmbedMarkers(md);
 }
 
 /* ---------------- Batched Body Hydration for Large Vaults ---------------- */

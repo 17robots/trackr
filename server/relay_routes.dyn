@@ -869,29 +869,19 @@ fn handle_relay_put_blob(res: *http.Response, req: *const http.Request, app: *Re
       // Validate uid format, vault ownership, blob_id format, and quota BEFORE
       // touching S3/R2 (API-SEC-06), and skip local disk writes in S3 mode (API-BUG-05).
       already_present := false
-      pre_status: u16 = 0
-      pre_body: str = ""
+      pre_err: RelayBlobErr
       {
         sq.checkout(&app.db_gate)
         defer sq.checkin(&app.db_gate)
         for _ in 0..1 {
           already_present = core.relay_check_put_blob(app.store, acc.id, uid, blob_id, sz) catch err {
-            if err == .PermissionDenied {
-              pre_status = 402
-              pre_body = "{\"error\":\"storage quota exceeded\"}"
-            } else if err == .NotFound {
-              pre_status = 404
-              pre_body = "{\"error\":\"vault not found\"}"
-            } else {
-              pre_status = 400
-              pre_body = "{\"error\":\"invalid blob upload\"}"
-            }
+            pre_err = relay_put_blob_err(err)
             break
           }
         }
       }
-      if pre_status != 0 {
-        try relay_send_json(res, pre_status, pre_body)
+      if pre_err.status != 0 {
+        try relay_send_json(res, pre_err.status, pre_err.body)
         return
       }
       if already_present {
@@ -902,58 +892,49 @@ fn handle_relay_put_blob(res: *http.Response, req: *const http.Request, app: *Re
         try relay_send_json(res, 502, "{\"error\":\"S3/R2 encrypted blob upload failed\"}")
         return
       }
-      rec_status: u16 = 0
-      rec_body: str = ""
+      rec_err: RelayBlobErr
       {
         sq.checkout(&app.db_gate)
         defer sq.checkin(&app.db_gate)
         core.relay_record_blob_meta(app.store, acc.id, uid, blob_id, sz) catch err {
-          if err == .PermissionDenied {
-            rec_status = 402
-            rec_body = "{\"error\":\"storage quota exceeded\"}"
-          } else if err == .NotFound {
-            rec_status = 404
-            rec_body = "{\"error\":\"vault not found\"}"
-          } else {
-            rec_status = 400
-            rec_body = "{\"error\":\"invalid blob upload\"}"
-          }
+          rec_err = relay_put_blob_err(err)
         }
       }
-      if rec_status != 0 {
+      if rec_err.status != 0 {
         // Delete orphaned S3/R2 object if quota race or meta recording failed (SEC-21).
         relay_s3_delete_blob(&app.s3, uid, blob_id)
-        try relay_send_json(res, rec_status, rec_body)
+        try relay_send_json(res, rec_err.status, rec_err.body)
         return
       }
       try relay_send_json(res, 200, "{\"ok\":true}")
       return
     }
 
-    err_status: u16 = 0
-    err_body: str = ""
+    put_err: RelayBlobErr
     {
       sq.checkout(&app.db_gate)
       defer sq.checkin(&app.db_gate)
       core.relay_put_blob(app.store, acc.id, uid, blob_id, req.body) catch err {
-        if err == .PermissionDenied {
-          err_status = 402
-          err_body = "{\"error\":\"storage quota exceeded\"}"
-        } else if err == .NotFound {
-          err_status = 404
-          err_body = "{\"error\":\"vault not found\"}"
-        } else {
-          err_status = 400
-          err_body = "{\"error\":\"invalid blob upload\"}"
-        }
+        put_err = relay_put_blob_err(err)
       }
     }
-    if err_status != 0 {
-      try relay_send_json(res, err_status, err_body)
+    if put_err.status != 0 {
+      try relay_send_json(res, put_err.status, put_err.body)
       return
     }
     try relay_send_json(res, 200, "{\"ok\":true}")
   }
+}
+
+struct RelayBlobErr {
+  status: u16,
+  body: str,
+}
+
+fn relay_put_blob_err(err: io.IoErr) RelayBlobErr {
+  if err == .PermissionDenied { return .{ status: 402, body: "{\"error\":\"storage quota exceeded\"}" } }
+  if err == .NotFound { return .{ status: 404, body: "{\"error\":\"vault not found\"}" } }
+  return .{ status: 400, body: "{\"error\":\"invalid blob upload\"}" }
 }
 
 fn handle_relay_get_blob(res: *http.Response, req: *const http.Request, app: *RelayApp) !io.IoErr {

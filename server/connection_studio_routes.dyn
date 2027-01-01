@@ -107,7 +107,7 @@ fn handle_connection_resources(res: *http.Response, req: *const http.Request, ap
       return
     }
     name := http.param(req, "name") catch ""
-    if !core.valid_connection_name(name) {
+    if !core.valid_secret_name(name) {
       try send_json(res, 400, encode_error("invalid connection name"))
       return
     }

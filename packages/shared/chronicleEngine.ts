@@ -877,15 +877,10 @@ export function layoutChronicleViewport<TNode extends ChronicleNode = ChronicleN
   const endPad = startPad;
   const pxPerUnit = (isH ? data.basePxPerUnitH : data.basePxPerUnitV) * clampedZoom;
 
-  const coordToPx = (coord: number): number =>
-    data.effectiveScale === "even"
-      ? startPad + coord * pxPerUnit
-      : startPad + (coord - data.minCoord) * pxPerUnit;
+  const coordToPx = (coord: number): number => startPad + (coord - data.minCoord) * pxPerUnit;
 
   const pxToCoord = (px: number): number =>
-    data.effectiveScale === "even"
-      ? (px - startPad) / Math.max(pxPerUnit, 1e-9)
-      : data.minCoord + (px - startPad) / Math.max(pxPerUnit, 1e-9);
+    data.minCoord + (px - startPad) / Math.max(pxPerUnit, 1e-9);
 
   const items: ChronicleItem<TNode>[] = data.entries.map((e) => ({
     node: e.node,

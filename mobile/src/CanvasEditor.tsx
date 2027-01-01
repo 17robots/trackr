@@ -2352,27 +2352,6 @@ export function CanvasEditor({
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
   };
 
-  const addFileCard = (page: TrackrNode) => {
-    if (effectiveReadOnly) return;
-    const center = viewportCenterWorld();
-    const w = 230;
-    const h = 130;
-    const newNode: CanvasNode = {
-      id: generateCanvasId(),
-      type: "file",
-      x: center.x - Math.round(w / 2),
-      y: center.y - Math.round(h / 2),
-      width: w,
-      height: h,
-      file: `${page.title}.md`,
-    };
-    commitDoc((prev) => ({ ...prev, nodes: [...prev.nodes, newNode] }));
-    setSelectedNodeId(newNode.id);
-    setPagePickerOpen(false);
-    setPageSearch("");
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-  };
-
   const addLinkCard = () => {
     if (effectiveReadOnly) return;
     const clean = newLinkUrl.trim();
@@ -4898,23 +4877,6 @@ const styles = StyleSheet.create({
   toolBtnText: {
     fontSize: 12.5,
     fontWeight: "600",
-  },
-  notesBox: {
-    borderRadius: 11,
-    borderWidth: 1,
-    padding: 12,
-    gap: 8,
-  },
-  notesHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  notesTitle: {
-    fontSize: 12,
-    fontWeight: "600",
-    textTransform: "uppercase",
-    letterSpacing: 0.4,
   },
   notesInput: {
     minHeight: 90,

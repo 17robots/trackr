@@ -2789,25 +2789,34 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
 
   runTickRef.current = runTick;
 
-  const syncNow = useCallback(async () => {
+  const syncNowInternal = useCallback(async (): Promise<boolean> => {
     noopStreakRef.current = 0;
     authPausedRef.current = false;
     if (inFlightRef.current) {
       pendingSyncNowRef.current = true;
-      return;
+      return false;
     }
-    const ok = await runTickRef.current?.();
+    const ok = Boolean(await runTickRef.current?.());
     if (ok && !authPausedRef.current) {
       scheduleNextRef.current?.();
     }
+    return ok && !authPausedRef.current;
   }, [runTick]);
+
+  const syncNow = useCallback(async () => {
+    await syncNowInternal();
+  }, [syncNowInternal]);
 
   const syncAllVaults = useCallback(async () => {
     if (!server || !wsId) return;
-    await syncNow();
-    if (!mountedRef.current) return;
+    const tickEpoch = scopeEpochRef.current;
+    const ok = await syncNowInternal();
+    if (!mountedRef.current || !ok || authPausedRef.current || tickEpoch !== scopeEpochRef.current) {
+      return;
+    }
     await flushOtherVaultMutations(server, wsId, () => {
       if (mountedRef.current) {
+        authPausedRef.current = true;
         setAuthExpired(true);
         if (!authExpiredNotifiedRef.current) {
           authExpiredNotifiedRef.current = true;
@@ -2818,7 +2827,7 @@ export function useLiveDeltaSync(options: UseLiveDeltaSyncOptions): UseLiveDelta
     if (mountedRef.current) {
       await refreshPendingCount();
     }
-  }, [server, wsId, syncNow, refreshPendingCount]);
+  }, [server, wsId, syncNowInternal, refreshPendingCount]);
 
   // Lifecycle cleanup
   useEffect(() => {

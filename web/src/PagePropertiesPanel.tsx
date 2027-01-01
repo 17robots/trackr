@@ -1503,25 +1503,21 @@ export function PagePropertiesPanel(props: PagePropertiesPanelProps) {
     if (!isCollapsed() || totalPropCount() === 0) return [] as Array<{ label: string; value: string }>;
     const items: Array<{ label: string; value: string }> = [];
     for (const f of modelFields()) {
+      if (items.length >= 4) break;
       const raw = props.node.props[f.name];
       if (raw === undefined || raw === null || raw === "") continue;
       if (typeof raw === "boolean") {
         if (raw) items.push({ label: f.name, value: `✓ ${f.name}` });
-        continue;
-      }
-      const relTarget = relationTargetOf(f);
-      if (relTarget) {
+      } else if (relationTargetOf(f)) {
         const linked = resolveRelationNodes(props.allNodes, raw);
         if (linked.length > 0) items.push({ label: f.name, value: linked.map((n) => n.title).join(", ") });
-        continue;
-      }
-      if (isMultiSelectField(f)) {
+      } else if (isMultiSelectField(f)) {
         const arr = parseMultiValue(raw);
         if (arr.length > 0) items.push({ label: f.name, value: arr.join(", ") });
-        continue;
+      } else {
+        const s = String(raw).trim();
+        if (s) items.push({ label: f.name, value: s.length > 28 ? `${s.slice(0, 27)}…` : s });
       }
-      const s = String(raw).trim();
-      if (s) items.push({ label: f.name, value: s.length > 28 ? `${s.slice(0, 27)}…` : s });
       if (items.length >= 4) break;
     }
     if (items.length < 4) {

@@ -7,7 +7,6 @@ import {
   Platform,
   Pressable,
   ScrollView,
-  Share,
   StyleSheet,
   Switch,
   Text,
@@ -15,11 +14,9 @@ import {
   View,
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
-import type { File } from "expo-file-system";
-import * as Sharing from "expo-sharing";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { authHeaders, TrackrHttpError, trackrApi, vaultApiBase } from "./api";
-import { cleanupTempExportFile, writeTempExportFile } from "./cache";
+import { shareTempExportFile } from "./shareTempExport";
 import {
   IconAlertCircle,
   IconCheck,
@@ -696,16 +693,21 @@ export function ServerAdminModal({
 
   // --- Vaults & Members handlers ---
 
+  const refreshVaultsList = async (): Promise<ServerVault[]> => {
+    const vRes = await serverCall<{ vaults?: ServerVault[] }>("GET", "/api/v1/vaults");
+    const list = vRes.vaults ?? [];
+    setVaults(list);
+    onVaultsChangedRef.current?.(list);
+    return list;
+  };
+
   const handleCreateVault = () => {
     const name = newVaultName.trim();
     if (!name) return;
     void runAction("create_vault", async () => {
       await serverCall("POST", "/api/v1/vaults", { name });
       setNewVaultName("");
-      const vRes = await serverCall<{ vaults?: ServerVault[] }>("GET", "/api/v1/vaults");
-      const list = vRes.vaults ?? [];
-      setVaults(list);
-      onVaultsChangedRef.current?.(list);
+      await refreshVaultsList();
       setNotice(`Created vault "${name}".`);
     });
   };
@@ -717,10 +719,7 @@ export function ServerAdminModal({
       await serverCall("PATCH", `/api/v1/vaults/${encodeURIComponent(vaultName)}`, { title });
       setRenamingVault(null);
       setRenameTitle("");
-      const vRes = await serverCall<{ vaults?: ServerVault[] }>("GET", "/api/v1/vaults");
-      const list = vRes.vaults ?? [];
-      setVaults(list);
-      onVaultsChangedRef.current?.(list);
+      await refreshVaultsList();
       setNotice(`Renamed vault to "${title}".`);
     });
   };
@@ -738,10 +737,7 @@ export function ServerAdminModal({
             void runAction(`del_vault_${v.name}`, async () => {
               await serverCall("DELETE", `/api/v1/vaults/${encodeURIComponent(v.name)}`);
               if (expandedVault === v.name) setExpandedVault(null);
-              const vRes = await serverCall<{ vaults?: ServerVault[] }>("GET", "/api/v1/vaults");
-              const list = vRes.vaults ?? [];
-              setVaults(list);
-              onVaultsChangedRef.current?.(list);
+              const list = await refreshVaultsList();
               if (serverRef.current && v.name === serverRef.current.activeVault) {
                 const fallbackVault = list.find((item) => item.name !== v.name);
                 if (fallbackVault) {
@@ -914,19 +910,15 @@ export function ServerAdminModal({
     if (!cur || downloadingBackup) return;
     setDownloadingBackup(b.filename);
     setError("");
-    let out: File | null = null;
     try {
       const url = backupDownloadUrl(b.filename);
       const bytes = await trackrApi.downloadAuthenticatedBlob(cur, url);
-      out = await writeTempExportFile("backup", b.filename, bytes);
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(out.uri, {
-          mimeType: "application/octet-stream",
-          dialogTitle: b.filename,
-        });
-      } else {
-        await Share.share({ url: out.uri, title: b.filename });
-      }
+      await shareTempExportFile({
+        prefix: "backup",
+        filename: b.filename,
+        bytes,
+        mimeType: "application/octet-stream",
+      });
       setNotice(`Downloaded "${b.filename}".`);
     } catch (err) {
       Alert.alert(
@@ -934,7 +926,6 @@ export function ServerAdminModal({
         err instanceof Error ? err.message : "Could not download backup snapshot.",
       );
     } finally {
-      cleanupTempExportFile(out);
       setDownloadingBackup(null);
     }
   };

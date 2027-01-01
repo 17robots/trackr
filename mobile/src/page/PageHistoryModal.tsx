@@ -183,7 +183,7 @@ export async function saveLocalPageSnapshot(
   setLocalSnapMeta(mapKey, { ts: now, titleHash, bodyHash, bodyLen });
   try {
     const file = historyFile(serverId, vault, nodeId);
-    file.write(JSON.stringify(next));
+    await file.write(JSON.stringify(next));
   } catch {
     // Non-fatal persistence error
   }
@@ -202,7 +202,7 @@ export async function deleteLocalPageSnapshot(
   const next = existing.filter((s) => s.id !== snapId);
   try {
     const file = historyFile(serverId, vault, nodeId);
-    file.write(JSON.stringify(next));
+    await file.write(JSON.stringify(next));
   } catch {
     // ignore
   }

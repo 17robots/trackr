@@ -11,30 +11,7 @@ import {
 } from "../src/app/offlineEdits";
 import { createServerSync, nextReconnectDelayMs } from "../src/app/serverSync";
 import { parseSavedSearches } from "../src/app/workspaceSettings";
-
-function makeMemoryStorage(): Storage {
-  const store = new Map<string, string>();
-  return {
-    get length() {
-      return store.size;
-    },
-    clear() {
-      store.clear();
-    },
-    getItem(k: string) {
-      return store.get(k) ?? null;
-    },
-    key(i: number) {
-      return [...store.keys()][i] ?? null;
-    },
-    removeItem(k: string) {
-      store.delete(k);
-    },
-    setItem(k: string, v: string) {
-      store.set(k, String(v));
-    },
-  };
-}
+import { makeMemoryStorage } from "./memoryStorage";
 
 describe("v0.17 offline conflict protection & saved searches", () => {
   beforeEach(() => {

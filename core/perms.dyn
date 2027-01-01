@@ -650,10 +650,8 @@ pub fn default_owner_field_for_create(
   if collection_block > 0 {
     blk := get_block(eng, ws_id, collection_block) catch .{}
     if blk.id > 0 && blk.kind == "collection" {
-      if !has_pol_checked {
-        has_pol = has_any_perm_policy(eng, ws_id)
-        has_pol_checked = true
-      }
+      has_pol = has_any_perm_policy(eng, ws_id)
+      has_pol_checked = true
       p := effective_collection_perms_known(eng, ws_id, &blk, has_pol)
       if p.owner_field.len > 0 {
         given := find_prop_input(props, p.owner_field)

@@ -537,8 +537,14 @@ export function TableView(p: { ctx: CollectionCtx }) {
     () => {
       const fill = fillTargetIds();
       const rng = tableRangeSel();
-      // Only track `navRows()` when an active fill drag or range selection exists.
-      return [fill, rng, fill || rng ? navRows() : null] as const;
+      if (!fill && !rng) return [null, null, null, null] as const;
+      // Track `navRows()` and the active virtual window so scrolled-in rows receive highlight classes.
+      const win = activeRowGroups()
+        ? (subItemField() ? null : virtualGroupedTableWindow())
+        : subItemTreeState()
+          ? virtualSubItemWindow()
+          : virtualTableWindow();
+      return [fill, rng, navRows(), win] as const;
     },
     ([fill, rng, rows]) => {
       if (highlightedRangeCells.length > 0) {
@@ -1650,7 +1656,7 @@ export function TableView(p: { ctx: CollectionCtx }) {
                   visibleColumns().length +
                   1 +
                   (hasRowActions() ? 1 : 0) +
-                  (props.onSaveFieldSpec || props.onAddProperty ? 1 : 0)
+                  (!isLocked() && (props.onSaveFieldSpec || props.onAddProperty) ? 1 : 0)
                 }
                 class="base-empty"
               >

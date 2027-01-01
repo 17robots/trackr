@@ -10,12 +10,7 @@ use "std/net/http"
 use "std/net/http/evented"
 use core "../core"
 use dcf "../deps/dcf"
-use orm "../deps/dyn_orm/orm"
 use sq "vendor/sqlite"
-
-struct ShareNodeIdRow {
-  id: i64,
-}
 
 fn check_share_manage_perms(eng: *const core.Engine, ws_id: i64, node_id: i64) str in region {
   caller_user := current_vault_username()
@@ -42,22 +37,6 @@ fn share_block_is_local_collection(blk: *const core.ContainerBlock) bool in regi
   if strings.trim(dcf.text(dcf.get(cfg, "source_container_id"))).len > 0 { return false }
   if strings.trim(dcf.text(dcf.get(cfg, "source_id"))).len > 0 { return false }
   return true
-}
-
-fn collect_share_subtree_set(eng: *const core.Engine, ws_id: i64, root_id: i64) map[i64]bool in region {
-  seen: map[i64]bool
-  #reserve(&seen, 32)
-  #set(&seen, root_id, true)
-  rows := orm.query_sql<ShareNodeIdRow>(
-    &eng.db,
-    "WITH RECURSIVE sub(id) AS (SELECT {} AS id UNION SELECT n.id FROM nodes n INNER JOIN sub s ON n.parent_id = s.id WHERE n.workspace_id = {}) SELECT id FROM sub LIMIT 4096",
-    root_id,
-    ws_id,
-  ) catch []
-  for r in rows {
-    if r.id > 0 { #set(&seen, r.id, true) }
-  }
-  return #take(&seen)
 }
 
 fn handle_events_head(res: *http.Response, req: *const http.Request, app: *ServerApp) !io.IoErr {

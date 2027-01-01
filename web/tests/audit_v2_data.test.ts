@@ -1,30 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { EditorState } from "@codemirror/state";
 import { createSignal } from "solid-js";
-
-function makeMemoryStorage(): Storage {
-  const store = new Map<string, string>();
-  return {
-    get length() {
-      return store.size;
-    },
-    clear() {
-      store.clear();
-    },
-    getItem(k: string) {
-      return store.has(k) ? store.get(k)! : null;
-    },
-    key(i: number) {
-      return Array.from(store.keys())[i] ?? null;
-    },
-    removeItem(k: string) {
-      store.delete(k);
-    },
-    setItem(k: string, v: string) {
-      store.set(k, String(v));
-    },
-  };
-}
+import { makeMemoryStorage } from "./memoryStorage";
 
 beforeAll(() => {
   if (typeof globalThis.localStorage === "undefined") {

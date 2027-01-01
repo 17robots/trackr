@@ -155,6 +155,9 @@ export function BookmarksModal({
     if (visible && !onChangeBookmarks) {
       setLocalItems(normalizedExternal);
     }
+  }, [visible, onChangeBookmarks, normalizedExternal]);
+
+  useEffect(() => {
     if (!visible) {
       setAddPanel("none");
       setRenamingFolderId(null);
@@ -162,8 +165,9 @@ export function BookmarksModal({
       clearUndoTimer();
       setUndoDelete(null);
     }
-    return () => clearUndoTimer();
-  }, [visible, onChangeBookmarks, normalizedExternal, clearUndoTimer]);
+  }, [visible, clearUndoTimer]);
+
+  useEffect(() => () => clearUndoTimer(), [clearUndoTimer]);
 
   const commit = useCallback(
     (updater: (prev: BookmarkItem[]) => BookmarkItem[]) => {

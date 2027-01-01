@@ -719,34 +719,10 @@ pub fn extract_pack_input_variables(manifest_doc: *const json.Value, event_kind:
   vars: [..]VarPair
   entry := find_manifest_entry(manifest_doc, "inputs", event_kind)
   if json.is_object(entry) {
-    vlist := json.object_get(entry, "variables")
-    if json.is_array(vlist) {
-      next_v := vlist.first
-      for next_v != nil {
-        v := next_v
-        next_v = next_v.next
-        nm := strings.trim(json.get<str>(v, "name") catch "")
-        pth := strings.trim(json.get<str>(v, "path") catch "")
-        if nm.len > 0 && pth.len > 0 {
-          push_var(&vars, nm, json_value_text(json_path(item, pth)))
-        }
-      }
-    }
+    push_mapped_vars(&vars, entry, "variables", item)
   }
   // Also apply user-defined custom field mappings from cfg.variables
-  extra := json.object_get(cfg, "variables")
-  if json.is_array(extra) {
-    next_row := extra.first
-    for next_row != nil {
-      row := next_row
-      next_row = next_row.next
-      nm := cs_str(row, "name")
-      pth := cs_str(row, "path")
-      if nm.len > 0 && pth.len > 0 {
-        push_var(&vars, nm, json_value_text(json_path(item, pth)))
-      }
-    }
-  }
+  push_mapped_vars(&vars, cfg, "variables", item)
   return vars[..]
 }
 
@@ -826,32 +802,8 @@ pub fn extract_pack_output_returns(
   push_var(&vars, "Status", strings.format("{}", status))
   entry := find_manifest_entry(manifest_doc, "outputs", action_kind)
   if json.is_object(entry) {
-    rlist := json.object_get(entry, "returns")
-    if json.is_array(rlist) {
-      next_r := rlist.first
-      for next_r != nil {
-        r := next_r
-        next_r = next_r.next
-        nm := strings.trim(json.get<str>(r, "name") catch "")
-        pth := strings.trim(json.get<str>(r, "path") catch "")
-        if nm.len > 0 && pth.len > 0 {
-          push_var(&vars, nm, json_value_text(json_path(resp, pth)))
-        }
-      }
-    }
+    push_mapped_vars(&vars, entry, "returns", resp)
   }
-  extra := json.object_get(cfg, "returns")
-  if json.is_array(extra) {
-    next_row := extra.first
-    for next_row != nil {
-      row := next_row
-      next_row = next_row.next
-      nm := cs_str(row, "name")
-      pth := cs_str(row, "path")
-      if nm.len > 0 && pth.len > 0 {
-        push_var(&vars, nm, json_value_text(json_path(resp, pth)))
-      }
-    }
-  }
+  push_mapped_vars(&vars, cfg, "returns", resp)
   return vars[..]
 }

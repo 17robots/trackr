@@ -117,7 +117,7 @@ fn register_remote_token(origin: str, token: str) {
   for i in 0..rt.count {
     e := &rt.entries[i]
     if #cast(str, e.origin_buf[..e.origin_len]) == clean {
-      e.token_len = copy_fixed(e.token_buf[..], token)
+      e.token_len = slice.copy(e.token_buf[..], token)
       return
     }
   }
@@ -127,8 +127,8 @@ fn register_remote_token(origin: str, token: str) {
     rt.count += 1
   }
   e := &rt.entries[idx]
-  e.origin_len = copy_fixed(e.origin_buf[..], clean)
-  e.token_len = copy_fixed(e.token_buf[..], token)
+  e.origin_len = slice.copy(e.origin_buf[..], clean)
+  e.token_len = slice.copy(e.token_buf[..], token)
 }
 
 fn lookup_remote_token(origin: str) str in region {
@@ -677,10 +677,6 @@ fn snapshot_desktop_state_with_gen(out: *DesktopStateSnapshot) u64 {
   return atomic.load_u64(&desktop_state_gen, atomic.Acquire)
 }
 
-fn snapshot_desktop_state(out: *DesktopStateSnapshot) {
-  _ = snapshot_desktop_state_with_gen(out)
-}
-
 fn encode_desktop_state_snap(snap: *const DesktopStateSnapshot) str in region {
   last_vault := #cast(str, snap.last_vault_buf[..snap.last_vault_len])
   size: usize = 256 + last_vault.len * 6
@@ -729,9 +725,9 @@ fn load_desktop_state() in region {
       if label.len == 0 { label = url }
       token := strings.trim(json.get<str>(item, "token") catch "")
       dst := &next_servers[next_count]
-      dst.label_len = copy_fixed(dst.label_buf[..], label)
-      dst.url_len = copy_fixed(dst.url_buf[..], url)
-      dst.token_len = copy_fixed(dst.token_buf[..], token)
+      dst.label_len = slice.copy(dst.label_buf[..], label)
+      dst.url_len = slice.copy(dst.url_buf[..], url)
+      dst.token_len = slice.copy(dst.token_buf[..], token)
       next_count += 1
       if token.len > 0 {
         register_remote_token(url, token)
@@ -746,7 +742,7 @@ fn load_desktop_state() in region {
     st.servers[i] = next_servers[i]
   }
   if lv.len > 0 && lv.len <= 512 {
-    st.last_vault_len = copy_fixed(st.last_vault_buf[..], lv)
+    st.last_vault_len = slice.copy(st.last_vault_buf[..], lv)
   } else {
     st.last_vault_len = 0
   }
@@ -793,7 +789,7 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr
   if !try require_local_same_origin(res, req) { return }
   if req.method == "GET" {
     snap := #alloc(DesktopStateSnapshot)
-    snapshot_desktop_state(snap)
+    _ = snapshot_desktop_state_with_gen(snap)
     out := encode_desktop_state_snap(snap)
     try send_json(res, 200, out)
     return
@@ -826,9 +822,9 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr
       if label.len == 0 { label = url }
       token := strings.trim(json.get<str>(item, "token") catch "")
       dst := &next_servers[next_count]
-      dst.label_len = copy_fixed(dst.label_buf[..], label)
-      dst.url_len = copy_fixed(dst.url_buf[..], url)
-      dst.token_len = copy_fixed(dst.token_buf[..], token)
+      dst.label_len = slice.copy(dst.label_buf[..], label)
+      dst.url_len = slice.copy(dst.url_buf[..], url)
+      dst.token_len = slice.copy(dst.token_buf[..], token)
       next_count += 1
       if token.len > 0 {
         register_remote_token(url, token)
@@ -855,7 +851,7 @@ fn handle_desktop_state(res: *http.Response, req: *const http.Request) !io.IoErr
     }
     if has_lv {
       if next_lv.len > 0 {
-        st.last_vault_len = copy_fixed(st.last_vault_buf[..], next_lv)
+        st.last_vault_len = slice.copy(st.last_vault_buf[..], next_lv)
       } else {
         st.last_vault_len = 0
       }

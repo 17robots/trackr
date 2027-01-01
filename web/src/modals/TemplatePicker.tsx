@@ -7,8 +7,6 @@ import { formatTemplateDisplayName, type PageTemplate } from "../api";
 export function TemplatePicker(props: {
   /** templatesInContext, for the same collection. */
   templates: PageTemplate[];
-  /** The collection the new page is a row of, if any. */
-  collectionBlockId?: number | null;
   /** The chosen template's id; "" for none. */
   value: string;
   onChange: (id: string) => void;
@@ -16,8 +14,6 @@ export function TemplatePicker(props: {
   defaultId?: string;
   /** What no template is called: "No template" unless given. */
   blankLabel?: string;
-  /** Unused legacy prop kept optional for call-site compatibility. */
-  collectionTitle?: (blockId: number) => string;
   ref?: (el: HTMLSelectElement) => void;
 }) {
   const userTemplates = () => props.templates.filter((t) => !t.builtin);

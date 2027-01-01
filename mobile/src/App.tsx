@@ -168,17 +168,17 @@ import {
 import { TabBar, type MobileTab, type SaveStatus } from "./TabBar";
 import { ThemeProvider, useTheme } from "./theme";
 import { TrashModal } from "./TrashModal";
+import { ActivityFeedModal } from "./modals/ActivityFeedModal";
 import {
-  ActivityFeedModal,
   BookmarksModal,
-  CommandPaletteModal,
-  ConflictDiffModal,
   normalizeBookmarks,
-  VaultHealthModal,
-  WorkspaceAutomationsModal,
   type BookmarkItem,
   type LegacyOrTypedBookmark,
-} from "./WorkspaceToolsModals";
+} from "./modals/BookmarksModal";
+import { CommandPaletteModal } from "./modals/CommandPaletteModal";
+import { ConflictDiffModal } from "./modals/ConflictDiffModal";
+import { VaultHealthModal } from "./modals/VaultHealthModal";
+import { WorkspaceAutomationsModal } from "./modals/WorkspaceAutomationsModal";
 import {
   automationNeedsInputs,
   encodeFlatDcf,
@@ -959,21 +959,19 @@ function TrackrMobileInner() {
     [scheduleSaveRecentIds],
   );
 
-  const dismissRecent = useCallback(
-    (nodeId: number) => {
-      const srv = activeServerRef.current;
-      if (!srv) return;
-      const scopeKey = metaScopeKey(srv.id, srv.activeVault);
-      setRecentIds((prev) => {
-        const next = prev.filter((id) => id !== nodeId);
-        scheduleSaveRecentIds(scopeKey, next);
-        return next;
-      });
-    },
-    [scheduleSaveRecentIds],
-  );
-
   // Tab navigation helpers
+  const pruneTabsForRemovedIds = useCallback((excluded: Set<number>) => {
+    const fallback = nodesRef.current.find(
+      (n) =>
+        !excluded.has(n.id) &&
+        !isTrashedNode(n) &&
+        !isTemplateNode(n) &&
+        !isBackingList(n),
+    );
+    setTabs((prev) =>
+      prev.map((t) => pruneTabHistory(t, (id) => !excluded.has(id), fallback?.id ?? null)),
+    );
+  }, []);
   const isNavigableHistoryNode = useCallback(
     (id: number) => {
       const candNode = nodesById.get(id);
@@ -1888,18 +1886,7 @@ function TrackrMobileInner() {
                 if (isTrashedNode(upd)) removedOrTrashed.add(upd.id);
               }
               if (removedOrTrashed.size > 0) {
-                const fallback = nodesRef.current.find(
-                  (n) =>
-                    !removedOrTrashed.has(n.id) &&
-                    !isTrashedNode(n) &&
-                    !isTemplateNode(n) &&
-                    !isBackingList(n),
-                );
-                setTabs((prev) =>
-                  prev.map((t) =>
-                    pruneTabHistory(t, (id) => !removedOrTrashed.has(id), fallback?.id ?? null),
-                  ),
-                );
+                pruneTabsForRemovedIds(removedOrTrashed);
               }
             }
 
@@ -3227,12 +3214,7 @@ function TrackrMobileInner() {
           }
           return next;
         });
-        const fallback = nodesRef.current.find(
-          (n) => !idSet.has(n.id) && !isTrashedNode(n) && !isTemplateNode(n) && !isBackingList(n),
-        );
-        setTabs((prev) =>
-          prev.map((t) => pruneTabHistory(t, (id) => !idSet.has(id), fallback?.id ?? null)),
-        );
+        pruneTabsForRemovedIds(idSet);
         showToast(`Moved ${rowIds.length} items to Trash`, "info");
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Trash failed", "error");
@@ -4208,16 +4190,7 @@ function TrackrMobileInner() {
           }
           return next;
         });
-        const fallback = nodesRef.current.find(
-          (n) =>
-            !trashedIds.has(n.id) &&
-            !isTrashedNode(n) &&
-            !isTemplateNode(n) &&
-            !isBackingList(n),
-        );
-        setTabs((prev) =>
-          prev.map((t) => pruneTabHistory(t, (id) => !trashedIds.has(id), fallback?.id ?? null)),
-        );
+        pruneTabsForRemovedIds(trashedIds);
       };
 
       // Local-only vault trash
@@ -4270,16 +4243,7 @@ function TrackrMobileInner() {
             }
             return next;
           });
-          const fallback = nodesRef.current.find(
-            (n) =>
-              n.id !== node.id &&
-              !isTrashedNode(n) &&
-              !isTemplateNode(n) &&
-              !isBackingList(n),
-          );
-          setTabs((prev) =>
-            prev.map((t) => pruneTabHistory(t, (id) => id !== node.id, fallback?.id ?? null)),
-          );
+          pruneTabsForRemovedIds(new Set([node.id]));
           void refreshPendingCountRef.current?.();
           void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
           showToast(`Removed unsynced "${node.title || "Untitled"}"`, "info");
@@ -4965,18 +4929,7 @@ function TrackrMobileInner() {
         if (isTrashedNode(upd)) removedOrTrashedIds.add(upd.id);
       }
       if (removedOrTrashedIds.size > 0) {
-        const fallback = nodesRef.current.find(
-          (n) =>
-            !removedOrTrashedIds.has(n.id) &&
-            !isTrashedNode(n) &&
-            !isTemplateNode(n) &&
-            !isBackingList(n),
-        );
-        setTabs((prev) =>
-          prev.map((t) =>
-            pruneTabHistory(t, (id) => !removedOrTrashedIds.has(id), fallback?.id ?? null),
-          ),
-        );
+        pruneTabsForRemovedIds(removedOrTrashedIds);
       }
       const curLoadedRows = collectionRowsByBlockIdRef.current;
       const loadedBlockIds = Object.keys(curLoadedRows)
@@ -7393,7 +7346,6 @@ export default function App() {
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
-  centerWrap: { flex: 1, alignItems: "center", justifyContent: "center" },
   workspaceStage: { flex: 1, position: "relative" },
   leftEdgeSwipeCatcher: {
     position: "absolute",
@@ -7411,13 +7363,6 @@ const styles = StyleSheet.create({
     width: 14,
     zIndex: 10,
   },
-  emptyCenter: {
-    paddingVertical: 64,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-  },
-  emptySub: { fontSize: 13.5, textAlign: "center" },
   newTabScroll: {
     padding: 18,
     gap: 16,

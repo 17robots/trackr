@@ -1631,52 +1631,29 @@ export function NodePageView(props: NodePageViewProps) {
                   const t = document.documentElement.dataset.theme ?? "dark";
                   return t === "light" || t === "paper" ? ("light" as const) : ("dark" as const);
                 };
+                const exportCanvas = (kind: "canvas" | "svg" | "png") => {
+                  close();
+                  const title = titleDraft() ?? props.node.title;
+                  const raw = diagramJson();
+                  const theme = exportTheme();
+                  void import("./canvasDiagram").then((mod) => {
+                    const doc = mod.parseCanvasDocument(raw);
+                    if (kind === "canvas") mod.downloadCanvasFile(title, doc);
+                    else if (kind === "svg") mod.downloadCanvasSvg(title, doc, theme);
+                    else mod.downloadCanvasPng(title, doc, theme);
+                  });
+                };
                 return (
                   <>
-                    <button
-                      type="button"
-                      class="popover-item"
-                      onClick={() => {
-                        close();
-                        const title = titleDraft() ?? props.node.title;
-                        const raw = diagramJson();
-                        void import("./canvasDiagram").then(({ downloadCanvasFile, parseCanvasDocument }) => {
-                          downloadCanvasFile(title, parseCanvasDocument(raw));
-                        });
-                      }}
-                    >
+                    <button type="button" class="popover-item" onClick={() => exportCanvas("canvas")}>
                       <span class="base-view-icon">❖</span>
                       <span class="popover-item-label">Canvas (.canvas)</span>
                     </button>
-                    <button
-                      type="button"
-                      class="popover-item"
-                      onClick={() => {
-                        close();
-                        const title = titleDraft() ?? props.node.title;
-                        const raw = diagramJson();
-                        const theme = exportTheme();
-                        void import("./canvasDiagram").then(({ downloadCanvasSvg, parseCanvasDocument }) => {
-                          downloadCanvasSvg(title, parseCanvasDocument(raw), theme);
-                        });
-                      }}
-                    >
+                    <button type="button" class="popover-item" onClick={() => exportCanvas("svg")}>
                       <span class="base-view-icon">◇</span>
                       <span class="popover-item-label">Vector (.svg)</span>
                     </button>
-                    <button
-                      type="button"
-                      class="popover-item"
-                      onClick={() => {
-                        close();
-                        const title = titleDraft() ?? props.node.title;
-                        const raw = diagramJson();
-                        const theme = exportTheme();
-                        void import("./canvasDiagram").then(({ downloadCanvasPng, parseCanvasDocument }) => {
-                          downloadCanvasPng(title, parseCanvasDocument(raw), theme);
-                        });
-                      }}
-                    >
+                    <button type="button" class="popover-item" onClick={() => exportCanvas("png")}>
                       <span class="base-view-icon">▣</span>
                       <span class="popover-item-label">Image (.png)</span>
                     </button>

@@ -1,5 +1,5 @@
 import * as Haptics from "expo-haptics";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, FlatList, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
@@ -108,6 +108,13 @@ export function TrashModal({
   const [refreshing, setRefreshing] = useState(false);
   const [previewNode, setPreviewNode] = useState<TrackrNode | null>(null);
   const [previewBlock, setPreviewBlock] = useState<TrashedBlock | null>(null);
+  const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      loadSeqRef.current += 1;
+    };
+  }, []);
 
   const nodesById = useMemo(() => {
     const map = new Map<number, TrackrNode>();
@@ -126,17 +133,21 @@ export function TrashModal({
   };
 
   const loadBlocks = async () => {
+    const seq = ++loadSeqRef.current;
     if (!server || !wsId) {
       setBlocksError(null);
+      setLoadingBlocks(false);
       return;
     }
     setLoadingBlocks(true);
     setBlocksError(null);
     try {
       const res = await trackrApi.listTrashBlocks(server, wsId);
+      if (seq !== loadSeqRef.current) return;
       setTrashedBlocks(Array.isArray(res.blocks) ? res.blocks : []);
       setBlocksError(null);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       // Preserve existing trashedBlocks on transient/network fetch errors,
       // and surface the error clearly so we never show a false "No trashed blocks."
       const msg =
@@ -145,11 +156,15 @@ export function TrashModal({
           : "Could not load trashed blocks. Check your connection and try again.";
       setBlocksError(msg);
     } finally {
-      setLoadingBlocks(false);
+      if (seq === loadSeqRef.current) {
+        setLoadingBlocks(false);
+      }
     }
   };
 
   useEffect(() => {
+    loadSeqRef.current += 1;
+    setLoadingBlocks(false);
     setTrashedBlocks([]);
     setBlocksError(null);
     setPreviewNode(null);

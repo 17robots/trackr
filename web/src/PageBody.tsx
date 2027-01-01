@@ -83,8 +83,6 @@ import { canEdit } from "./app/access";
 import { queueOfflineBodyEdit } from "./app/offlineEdits";
 import { checklistStatsOf } from "./checklistStatsCache";
 import { swapUploadPlaceholder } from "./markdownLeaf";
-
-export { checklistStatsOf };
 import { joinCanvasBody, splitCanvasBody } from "./canvasBody";
 import { isCanvasPageNode } from "./pageView";
 const BacklinksPanel = lazy(() => import("./editor/DocPanels"), { export: "BacklinksPanel" });
@@ -459,9 +457,9 @@ export function createPageBody(props: PageBodyProps) {
       const list = await props.onListAttachments(nodeId);
       setCachedAttachments(nodeId, list);
       if (list.length > 0) markNodeHasAttachments(nodeId);
-      if (isSameLogicalNode(props.node.id, nodeId)) setAttachments(list);
+      if (!disposed && isSameLogicalNode(props.node.id, nodeId)) setAttachments(list);
     } catch {
-      if (isSameLogicalNode(props.node.id, nodeId) && !cached) setAttachments([]);
+      if (!disposed && isSameLogicalNode(props.node.id, nodeId) && !cached) setAttachments([]);
     }
   }
 
@@ -473,7 +471,7 @@ export function createPageBody(props: PageBodyProps) {
       const att = await props.onUploadFile(file, nodeId);
       if (att) {
         markNodeHasAttachments(nodeId);
-        if (isSameLogicalNode(props.node.id, nodeId)) {
+        if (!disposed && isSameLogicalNode(props.node.id, nodeId)) {
           setAttachments((prev) => {
             const next = [att, ...prev.filter((a) => a.id !== att.id)];
             setCachedAttachments(nodeId, next);
@@ -485,7 +483,7 @@ export function createPageBody(props: PageBodyProps) {
       }
       return att;
     } finally {
-      setAttUploading(false);
+      if (!disposed) setAttUploading(false);
     }
   }
 
@@ -502,13 +500,17 @@ export function createPageBody(props: PageBodyProps) {
 
   async function deleteAttachment(att: Attachment) {
     if (!props.onDeleteAttachment) return;
+    const nodeId = props.node.id;
     if (await props.onDeleteAttachment(att.id)) {
-      const nodeId = props.node.id;
-      setAttachments((prev) => {
-        const next = prev.filter((a) => a.id !== att.id);
-        setCachedAttachments(nodeId, next);
-        return next;
-      });
+      if (!disposed && isSameLogicalNode(props.node.id, nodeId)) {
+        setAttachments((prev) => {
+          const next = prev.filter((a) => a.id !== att.id);
+          setCachedAttachments(nodeId, next);
+          return next;
+        });
+      } else {
+        invalidateAttachmentCache(nodeId);
+      }
     }
   }
 
@@ -613,71 +615,41 @@ export function createPageBody(props: PageBodyProps) {
     return detail.offset === null ? {} : { at_offset: detail.offset };
   }
 
-  async function embedCollection(
-    opts?: { title?: string; model?: string; viewType?: BaseViewStyle; scope?: "local" | "global" | "subtree" },
-    place?: BlockPlace,
+  async function runEmbed<A extends unknown[]>(
+    fn: ((node: TrackrNode, ...args: A) => Promise<{ id: number } | null | undefined> | { id: number } | null | undefined) | undefined,
+    resetFilter: boolean,
+    ...args: A
   ): Promise<number | null> {
     setEmbedMenuOpen(false);
-    if (!props.onAddDocCollection) return null;
-    return (await props.onAddDocCollection(props.node, opts, place))?.id ?? null;
+    if (resetFilter) setEmbedPageFilter("");
+    if (!fn) return null;
+    return (await fn(props.node, ...args))?.id ?? null;
   }
 
-  async function embedPage(opts?: { containerId?: number; title?: string }) {
-    setEmbedMenuOpen(false);
-    setEmbedPageFilter("");
-    if (!props.onAddDocPageLink) return null;
-    return (await props.onAddDocPageLink(props.node, opts))?.id ?? null;
-  }
+  const embedCollection = (
+    opts?: { title?: string; model?: string; viewType?: BaseViewStyle; scope?: "local" | "global" | "subtree" },
+    place?: BlockPlace,
+  ) => runEmbed(props.onAddDocCollection, false, opts, place);
 
-  async function embedNode(targetNode: TrackrNode) {
-    setEmbedMenuOpen(false);
-    setEmbedPageFilter("");
-    if (!props.onAddDocNode) return null;
-    return (await props.onAddDocNode(props.node, targetNode))?.id ?? null;
-  }
+  const embedPage = (opts?: { containerId?: number; title?: string }) =>
+    runEmbed(props.onAddDocPageLink, true, opts);
 
-  async function embedNewSubPage(title?: string, place?: BlockPlace) {
-    setEmbedMenuOpen(false);
-    setEmbedPageFilter("");
-    if (!props.onCreateSubPage) return null;
-    return (await props.onCreateSubPage(props.node, title, place))?.id ?? null;
-  }
+  const embedNode = (targetNode: TrackrNode) =>
+    runEmbed(props.onAddDocNode, true, targetNode);
 
-  async function embedButton(place?: BlockPlace) {
-    setEmbedMenuOpen(false);
-    if (!props.onAddDocButton) return null;
-    return (await props.onAddDocButton(props.node, place))?.id ?? null;
-  }
+  const embedNewSubPage = (title?: string, place?: BlockPlace) =>
+    runEmbed(props.onCreateSubPage, true, title, place);
 
-  async function embedCanvas(place?: BlockPlace) {
-    setEmbedMenuOpen(false);
-    if (!props.onAddDocCanvas) return null;
-    return (await props.onAddDocCanvas(props.node, place))?.id ?? null;
-  }
-
-  async function embedMetric(opts?: Record<string, string>, place?: BlockPlace) {
-    setEmbedMenuOpen(false);
-    if (!props.onAddDocMetric) return null;
-    return (await props.onAddDocMetric(props.node, opts, place))?.id ?? null;
-  }
-
-  async function embedQuery(opts?: Record<string, string>, place?: BlockPlace) {
-    setEmbedMenuOpen(false);
-    if (!props.onAddDocQuery) return null;
-    return (await props.onAddDocQuery(props.node, opts, place))?.id ?? null;
-  }
-
-  async function embedTasks(opts?: Record<string, string>, place?: BlockPlace) {
-    setEmbedMenuOpen(false);
-    if (!props.onAddDocTasks) return null;
-    return (await props.onAddDocTasks(props.node, opts, place))?.id ?? null;
-  }
-
-  async function embedForm(opts?: Record<string, string>, place?: BlockPlace) {
-    setEmbedMenuOpen(false);
-    if (!props.onAddDocForm) return null;
-    return (await props.onAddDocForm(props.node, opts, place))?.id ?? null;
-  }
+  const embedButton = (place?: BlockPlace) => runEmbed(props.onAddDocButton, false, place);
+  const embedCanvas = (place?: BlockPlace) => runEmbed(props.onAddDocCanvas, false, place);
+  const embedMetric = (opts?: Record<string, string>, place?: BlockPlace) =>
+    runEmbed(props.onAddDocMetric, false, opts, place);
+  const embedQuery = (opts?: Record<string, string>, place?: BlockPlace) =>
+    runEmbed(props.onAddDocQuery, false, opts, place);
+  const embedTasks = (opts?: Record<string, string>, place?: BlockPlace) =>
+    runEmbed(props.onAddDocTasks, false, opts, place);
+  const embedForm = (opts?: Record<string, string>, place?: BlockPlace) =>
+    runEmbed(props.onAddDocForm, false, opts, place);
 
   /**
    * Deletes a block the way the app deletes blocks (app/deletion.ts: its row in
@@ -1446,6 +1418,9 @@ export function createPageBody(props: PageBodyProps) {
 
   function renderRow(lead: number, nav: { exitUp: () => void; exitDown: () => void }): JSX.Element {
     navs.set(lead, nav);
+    onCleanup(() => {
+      if (navs.get(lead) === nav) navs.delete(lead);
+    });
     const columns: Accessor<RowColumnSpec[]> = createMemo(
       () => rows().find((r) => r.lead === lead)?.row ?? [],
       { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
@@ -2391,7 +2366,6 @@ export function createPageBody(props: PageBodyProps) {
 
   return {
     owner: loaded.owner,
-    lastNode: loaded.last,
     displayBody,
     flush,
     focus,
@@ -2413,7 +2387,6 @@ export function createPageBody(props: PageBodyProps) {
       surface?.setBlockMenu(null);
     },
     openHistory: () => setHistoryOpen(true),
-    canAttach: () => Boolean(props.onUploadFile),
     openAttach: () => attachInputEl?.click(),
     attUploading,
     View,

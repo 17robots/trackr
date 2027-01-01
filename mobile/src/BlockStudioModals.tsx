@@ -396,6 +396,78 @@ function InlinePagePicker({
   );
 }
 
+function ChoiceChipGroup({
+  label,
+  value,
+  options,
+  onSelect,
+  emptyLabel,
+  haptic,
+  wrapStyle,
+  theme,
+}: {
+  label?: string;
+  value: string;
+  options: Array<{ key: string | number; value: string; label: string }>;
+  onSelect: (val: string) => void;
+  emptyLabel?: string;
+  haptic?: boolean;
+  wrapStyle?: object;
+  theme: ReturnType<typeof useTheme>["theme"];
+}) {
+  const select = (next: string) => {
+    if (haptic) void Haptics.selectionAsync();
+    onSelect(next);
+  };
+  const content = (
+    <View style={[styles.chipWrap, wrapStyle]}>
+      {emptyLabel !== undefined && (
+        <Pressable
+          style={[
+            styles.chip,
+            {
+              backgroundColor: !value ? theme.accentBg : theme.bgInput,
+              borderColor: !value ? theme.accentBorder : theme.border,
+            },
+          ]}
+          onPress={() => select("")}
+        >
+          <Text style={[styles.chipText, { color: !value ? theme.accent : theme.textSoft }]}>
+            {emptyLabel}
+          </Text>
+        </Pressable>
+      )}
+      {options.map((opt) => {
+        const active = value === opt.value;
+        return (
+          <Pressable
+            key={opt.key}
+            style={[
+              styles.chip,
+              {
+                backgroundColor: active ? theme.accentBg : theme.bgInput,
+                borderColor: active ? theme.accentBorder : theme.border,
+              },
+            ]}
+            onPress={() => select(opt.value)}
+          >
+            <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
+              {opt.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+  if (!label) return content;
+  return (
+    <View style={styles.fieldGroup}>
+      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>{label}</Text>
+      {content}
+    </View>
+  );
+}
+
 /* ============================================================================
    1. AddBlockSheet
    ============================================================================ */
@@ -407,7 +479,6 @@ export interface AddBlockSheetProps {
   allBlocks?: PageBlock[];
   models: Model[];
   automations?: Automation[];
-  reports?: ReportSummary[];
   currentPageId?: number;
   onClose: () => void;
   onCreateBlock: (kind: string, configDcf: string) => Promise<void> | void;
@@ -421,7 +492,6 @@ export function AddBlockSheet({
   allBlocks = [],
   models,
   automations,
-  reports,
   currentPageId,
   onClose,
   onCreateBlock,
@@ -773,51 +843,15 @@ export function AddBlockSheet({
             </View>
 
             {models.length > 0 && (
-              <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Model (Optional)</Text>
-                <View style={styles.chipWrap}>
-                  <Pressable
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: !colModel ? theme.accentBg : theme.bgInput,
-                        borderColor: !colModel ? theme.accentBorder : theme.border,
-                      },
-                    ]}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      setColModel("");
-                    }}
-                  >
-                    <Text style={[styles.chipText, { color: !colModel ? theme.accent : theme.textSoft }]}>
-                      Freeform
-                    </Text>
-                  </Pressable>
-                  {models.map((m) => {
-                    const active = colModel === m.name;
-                    return (
-                      <Pressable
-                        key={m.id}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.accentBg : theme.bgInput,
-                            borderColor: active ? theme.accentBorder : theme.border,
-                          },
-                        ]}
-                        onPress={() => {
-                          void Haptics.selectionAsync();
-                          setColModel(m.name);
-                        }}
-                      >
-                        <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
-                          {m.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
+              <ChoiceChipGroup
+                label="Model (Optional)"
+                value={colModel}
+                options={models.map((m) => ({ key: m.id, value: m.name, label: m.name }))}
+                onSelect={setColModel}
+                emptyLabel="Freeform"
+                haptic
+                theme={theme}
+              />
             )}
 
             <View style={styles.fieldGroup}>
@@ -956,45 +990,14 @@ export function AddBlockSheet({
             </View>
 
             {btnAction === "create" && models.length > 0 && (
-              <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Target Model (Optional)</Text>
-                <View style={styles.chipWrap}>
-                  <Pressable
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: !btnModel ? theme.accentBg : theme.bgInput,
-                        borderColor: !btnModel ? theme.accentBorder : theme.border,
-                      },
-                    ]}
-                    onPress={() => setBtnModel("")}
-                  >
-                    <Text style={[styles.chipText, { color: !btnModel ? theme.accent : theme.textSoft }]}>
-                      Blank Page
-                    </Text>
-                  </Pressable>
-                  {models.map((m) => {
-                    const active = btnModel === m.name;
-                    return (
-                      <Pressable
-                        key={m.id}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.accentBg : theme.bgInput,
-                            borderColor: active ? theme.accentBorder : theme.border,
-                          },
-                        ]}
-                        onPress={() => setBtnModel(m.name)}
-                      >
-                        <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
-                          {m.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
+              <ChoiceChipGroup
+                label="Target Model (Optional)"
+                value={btnModel}
+                options={models.map((m) => ({ key: m.id, value: m.name, label: m.name }))}
+                onSelect={setBtnModel}
+                emptyLabel="Blank Page"
+                theme={theme}
+              />
             )}
 
             {btnAction === "automation" && (
@@ -1194,87 +1197,25 @@ export function AddBlockSheet({
             )}
 
             {collectionSources.length > 0 && (
-              <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Collection Scope</Text>
-                <View style={styles.chipWrap}>
-                  <Pressable
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: !metricColTag ? theme.accentBg : theme.bgInput,
-                        borderColor: !metricColTag ? theme.accentBorder : theme.border,
-                      },
-                    ]}
-                    onPress={() => setMetricColTag("")}
-                  >
-                    <Text style={[styles.chipText, { color: !metricColTag ? theme.accent : theme.textSoft }]}>
-                      All Collections
-                    </Text>
-                  </Pressable>
-                  {collectionSources.map((src) => {
-                    const active = metricColTag === src.tag;
-                    return (
-                      <Pressable
-                        key={src.tag}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.accentBg : theme.bgInput,
-                            borderColor: active ? theme.accentBorder : theme.border,
-                          },
-                        ]}
-                        onPress={() => setMetricColTag(src.tag)}
-                      >
-                        <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
-                          {src.title}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
+              <ChoiceChipGroup
+                label="Collection Scope"
+                value={metricColTag}
+                options={collectionSources.map((src) => ({ key: src.tag, value: src.tag, label: src.title }))}
+                onSelect={setMetricColTag}
+                emptyLabel="All Collections"
+                theme={theme}
+              />
             )}
 
             {models.length > 0 && (
-              <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Model Scope</Text>
-                <View style={styles.chipWrap}>
-                  <Pressable
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: !metricModel ? theme.accentBg : theme.bgInput,
-                        borderColor: !metricModel ? theme.accentBorder : theme.border,
-                      },
-                    ]}
-                    onPress={() => setMetricModel("")}
-                  >
-                    <Text style={[styles.chipText, { color: !metricModel ? theme.accent : theme.textSoft }]}>
-                      Any Model
-                    </Text>
-                  </Pressable>
-                  {models.map((m) => {
-                    const active = metricModel === m.name;
-                    return (
-                      <Pressable
-                        key={m.id}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.accentBg : theme.bgInput,
-                            borderColor: active ? theme.accentBorder : theme.border,
-                          },
-                        ]}
-                        onPress={() => setMetricModel(m.name)}
-                      >
-                        <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
-                          {m.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
+              <ChoiceChipGroup
+                label="Model Scope"
+                value={metricModel}
+                options={models.map((m) => ({ key: m.id, value: m.name, label: m.name }))}
+                onSelect={setMetricModel}
+                emptyLabel="Any Model"
+                theme={theme}
+              />
             )}
 
             <View style={styles.twoColRow}>
@@ -1403,45 +1344,14 @@ export function AddBlockSheet({
             </View>
 
             {models.length > 0 && (
-              <View style={styles.fieldGroup}>
-                <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Model Scope</Text>
-                <View style={styles.chipWrap}>
-                  <Pressable
-                    style={[
-                      styles.chip,
-                      {
-                        backgroundColor: !queryModel ? theme.accentBg : theme.bgInput,
-                        borderColor: !queryModel ? theme.accentBorder : theme.border,
-                      },
-                    ]}
-                    onPress={() => setQueryModel("")}
-                  >
-                    <Text style={[styles.chipText, { color: !queryModel ? theme.accent : theme.textSoft }]}>
-                      Any Model
-                    </Text>
-                  </Pressable>
-                  {models.map((m) => {
-                    const active = queryModel === m.name;
-                    return (
-                      <Pressable
-                        key={m.id}
-                        style={[
-                          styles.chip,
-                          {
-                            backgroundColor: active ? theme.accentBg : theme.bgInput,
-                            borderColor: active ? theme.accentBorder : theme.border,
-                          },
-                        ]}
-                        onPress={() => setQueryModel(m.name)}
-                      >
-                        <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
-                          {m.name}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              </View>
+              <ChoiceChipGroup
+                label="Model Scope"
+                value={queryModel}
+                options={models.map((m) => ({ key: m.id, value: m.name, label: m.name }))}
+                onSelect={setQueryModel}
+                emptyLabel="Any Model"
+                theme={theme}
+              />
             )}
           </View>
         )}
@@ -2445,45 +2355,14 @@ export function BlockSettingsModal({
               </View>
 
               {btnAction === "create" && models.length > 0 && (
-                <View style={styles.fieldGroup}>
-                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Model</Text>
-                  <View style={styles.chipWrap}>
-                    <Pressable
-                      style={[
-                        styles.chip,
-                        {
-                          backgroundColor: selectedModels.length === 0 ? theme.accentBg : theme.bgInput,
-                          borderColor: selectedModels.length === 0 ? theme.accentBorder : theme.border,
-                        },
-                      ]}
-                      onPress={() => setSelectedModels([])}
-                    >
-                      <Text style={[styles.chipText, { color: selectedModels.length === 0 ? theme.accent : theme.textSoft }]}>
-                        None
-                      </Text>
-                    </Pressable>
-                    {models.map((m) => {
-                      const active = selectedModels[0] === m.name;
-                      return (
-                        <Pressable
-                          key={m.id}
-                          style={[
-                            styles.chip,
-                            {
-                              backgroundColor: active ? theme.accentBg : theme.bgInput,
-                              borderColor: active ? theme.accentBorder : theme.border,
-                            },
-                          ]}
-                          onPress={() => setSelectedModels([m.name])}
-                        >
-                          <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
-                            {m.name}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
+                <ChoiceChipGroup
+                  label="Model"
+                  value={selectedModels[0] ?? ""}
+                  options={models.map((m) => ({ key: m.id, value: m.name, label: m.name }))}
+                  onSelect={(val) => setSelectedModels(val ? [val] : [])}
+                  emptyLabel="None"
+                  theme={theme}
+                />
               )}
 
               {btnAction === "automation" && (
@@ -2672,42 +2551,14 @@ export function BlockSettingsModal({
               <View style={styles.fieldGroup}>
                 <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Collection Tag Scope</Text>
                 {collectionSources.length > 0 && (
-                  <View style={[styles.chipWrap, { marginBottom: 4 }]}>
-                    <Pressable
-                      style={[
-                        styles.chip,
-                        {
-                          backgroundColor: !widgetColTag ? theme.accentBg : theme.bgInput,
-                          borderColor: !widgetColTag ? theme.accentBorder : theme.border,
-                        },
-                      ]}
-                      onPress={() => setWidgetColTag("")}
-                    >
-                      <Text style={[styles.chipText, { color: !widgetColTag ? theme.accent : theme.textSoft }]}>
-                        All
-                      </Text>
-                    </Pressable>
-                    {collectionSources.map((src) => {
-                      const active = widgetColTag === src.tag;
-                      return (
-                        <Pressable
-                          key={src.tag}
-                          style={[
-                            styles.chip,
-                            {
-                              backgroundColor: active ? theme.accentBg : theme.bgInput,
-                              borderColor: active ? theme.accentBorder : theme.border,
-                            },
-                          ]}
-                          onPress={() => setWidgetColTag(src.tag)}
-                        >
-                          <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
-                            {src.title}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
+                  <ChoiceChipGroup
+                    value={widgetColTag}
+                    options={collectionSources.map((src) => ({ key: src.tag, value: src.tag, label: src.title }))}
+                    onSelect={setWidgetColTag}
+                    emptyLabel="All"
+                    wrapStyle={{ marginBottom: 4 }}
+                    theme={theme}
+                  />
                 )}
                 <TextInput
                   style={[styles.textInput, { backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text }]}
@@ -2721,45 +2572,14 @@ export function BlockSettingsModal({
               </View>
 
               {models.length > 0 && (
-                <View style={styles.fieldGroup}>
-                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Model Scope</Text>
-                  <View style={styles.chipWrap}>
-                    <Pressable
-                      style={[
-                        styles.chip,
-                        {
-                          backgroundColor: !widgetModel ? theme.accentBg : theme.bgInput,
-                          borderColor: !widgetModel ? theme.accentBorder : theme.border,
-                        },
-                      ]}
-                      onPress={() => setWidgetModel("")}
-                    >
-                      <Text style={[styles.chipText, { color: !widgetModel ? theme.accent : theme.textSoft }]}>
-                        Any
-                      </Text>
-                    </Pressable>
-                    {models.map((m) => {
-                      const active = widgetModel === m.name;
-                      return (
-                        <Pressable
-                          key={m.id}
-                          style={[
-                            styles.chip,
-                            {
-                              backgroundColor: active ? theme.accentBg : theme.bgInput,
-                              borderColor: active ? theme.accentBorder : theme.border,
-                            },
-                          ]}
-                          onPress={() => setWidgetModel(m.name)}
-                        >
-                          <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
-                            {m.name}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
+                <ChoiceChipGroup
+                  label="Model Scope"
+                  value={widgetModel}
+                  options={models.map((m) => ({ key: m.id, value: m.name, label: m.name }))}
+                  onSelect={setWidgetModel}
+                  emptyLabel="Any"
+                  theme={theme}
+                />
               )}
 
               {/* Structured Filter */}
@@ -2893,87 +2713,25 @@ export function BlockSettingsModal({
               </View>
 
               {collectionSources.length > 0 && (
-                <View style={styles.fieldGroup}>
-                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Collection Scope</Text>
-                  <View style={styles.chipWrap}>
-                    <Pressable
-                      style={[
-                        styles.chip,
-                        {
-                          backgroundColor: !widgetColTag ? theme.accentBg : theme.bgInput,
-                          borderColor: !widgetColTag ? theme.accentBorder : theme.border,
-                        },
-                      ]}
-                      onPress={() => setWidgetColTag("")}
-                    >
-                      <Text style={[styles.chipText, { color: !widgetColTag ? theme.accent : theme.textSoft }]}>
-                        Entire Workspace
-                      </Text>
-                    </Pressable>
-                    {collectionSources.map((src) => {
-                      const active = widgetColTag === src.tag;
-                      return (
-                        <Pressable
-                          key={src.tag}
-                          style={[
-                            styles.chip,
-                            {
-                              backgroundColor: active ? theme.accentBg : theme.bgInput,
-                              borderColor: active ? theme.accentBorder : theme.border,
-                            },
-                          ]}
-                          onPress={() => setWidgetColTag(src.tag)}
-                        >
-                          <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
-                            {src.title}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
+                <ChoiceChipGroup
+                  label="Collection Scope"
+                  value={widgetColTag}
+                  options={collectionSources.map((src) => ({ key: src.tag, value: src.tag, label: src.title }))}
+                  onSelect={setWidgetColTag}
+                  emptyLabel="Entire Workspace"
+                  theme={theme}
+                />
               )}
 
               {models.length > 0 && (
-                <View style={styles.fieldGroup}>
-                  <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Model Scope</Text>
-                  <View style={styles.chipWrap}>
-                    <Pressable
-                      style={[
-                        styles.chip,
-                        {
-                          backgroundColor: !widgetModel ? theme.accentBg : theme.bgInput,
-                          borderColor: !widgetModel ? theme.accentBorder : theme.border,
-                        },
-                      ]}
-                      onPress={() => setWidgetModel("")}
-                    >
-                      <Text style={[styles.chipText, { color: !widgetModel ? theme.accent : theme.textSoft }]}>
-                        Any Model
-                      </Text>
-                    </Pressable>
-                    {models.map((m) => {
-                      const active = widgetModel === m.name;
-                      return (
-                        <Pressable
-                          key={m.id}
-                          style={[
-                            styles.chip,
-                            {
-                              backgroundColor: active ? theme.accentBg : theme.bgInput,
-                              borderColor: active ? theme.accentBorder : theme.border,
-                            },
-                          ]}
-                          onPress={() => setWidgetModel(m.name)}
-                        >
-                          <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
-                            {m.name}
-                          </Text>
-                        </Pressable>
-                      );
-                    })}
-                  </View>
-                </View>
+                <ChoiceChipGroup
+                  label="Model Scope"
+                  value={widgetModel}
+                  options={models.map((m) => ({ key: m.id, value: m.name, label: m.name }))}
+                  onSelect={setWidgetModel}
+                  emptyLabel="Any Model"
+                  theme={theme}
+                />
               )}
 
               <View style={styles.twoColRow}>
@@ -3134,79 +2892,30 @@ export function BlockSettingsModal({
               {formTargetKind === "collection" ? (
                 <>
                   {collectionSources.length > 0 && (
-                    <View style={styles.fieldGroup}>
-                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Target Collection</Text>
-                      <View style={styles.chipWrap}>
-                        {collectionSources.map((src) => {
-                          const active = formColBlockId === String(src.blockId);
-                          return (
-                            <Pressable
-                              key={src.blockId}
-                              style={[
-                                styles.chip,
-                                {
-                                  backgroundColor: active ? theme.accentBg : theme.bgInput,
-                                  borderColor: active ? theme.accentBorder : theme.border,
-                                },
-                              ]}
-                              onPress={() => {
-                                void Haptics.selectionAsync();
-                                setFormColBlockId(active ? "" : String(src.blockId));
-                              }}
-                            >
-                              <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
-                                {src.title}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                    </View>
+                    <ChoiceChipGroup
+                      label="Target Collection"
+                      value={formColBlockId}
+                      options={collectionSources.map((src) => ({
+                        key: src.blockId,
+                        value: String(src.blockId),
+                        label: src.title,
+                      }))}
+                      onSelect={(val) => setFormColBlockId(formColBlockId === val ? "" : val)}
+                      haptic
+                      theme={theme}
+                    />
                   )}
 
                   {models.length > 0 && (
-                    <View style={styles.fieldGroup}>
-                      <Text style={[styles.fieldLabel, { color: theme.textMuted }]}>Target Model (Optional)</Text>
-                      <View style={styles.chipWrap}>
-                        <Pressable
-                          style={[
-                            styles.chip,
-                            {
-                              backgroundColor: !formModel ? theme.accentBg : theme.bgInput,
-                              borderColor: !formModel ? theme.accentBorder : theme.border,
-                            },
-                          ]}
-                          onPress={() => setFormModel("")}
-                        >
-                          <Text style={[styles.chipText, { color: !formModel ? theme.accent : theme.textSoft }]}>
-                            From Collection
-                          </Text>
-                        </Pressable>
-                        {models.map((m) => {
-                          const active = formModel === m.name;
-                          return (
-                            <Pressable
-                              key={m.id}
-                              style={[
-                                styles.chip,
-                                {
-                                  backgroundColor: active ? theme.accentBg : theme.bgInput,
-                                  borderColor: active ? theme.accentBorder : theme.border,
-                                },
-                              ]}
-                              onPress={() => {
-                                void Haptics.selectionAsync();
-                                setFormModel(m.name);
-                              }}
-                            >
-                              <Text style={[styles.chipText, { color: active ? theme.accent : theme.textSoft }]}>
-                                {m.name}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                    </View>
+                    <ChoiceChipGroup
+                      label="Target Model (Optional)"
+                      value={formModel}
+                      options={models.map((m) => ({ key: m.id, value: m.name, label: m.name }))}
+                      onSelect={setFormModel}
+                      emptyLabel="From Collection"
+                      haptic
+                      theme={theme}
+                    />
                   )}
 
                   <View style={[styles.sectionCard, { backgroundColor: theme.bgElevated, borderColor: theme.border }]}>

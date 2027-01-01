@@ -50,7 +50,6 @@ import {
   linkUnlinkedMentionInBody,
   type NestedTagNode,
 } from "./vaultGraph";
-export { buildNestedTagTree, type NestedTagNode } from "./vaultGraph";
 import {
   bookmarkMatchesKey,
   BOOKMARKS_CHANGE_EVENT,

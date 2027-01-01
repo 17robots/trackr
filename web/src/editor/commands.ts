@@ -197,10 +197,6 @@ export function indentListLine(view: EditorView, outdent: boolean): boolean {
   return true;
 }
 
-export function outdentListLine(view: EditorView): boolean {
-  return indentListLine(view, true);
-}
-
 export function wrapAsLink(view: EditorView): boolean {
   const { from, to } = view.state.selection.main;
   const selected = view.state.sliceDoc(from, to);

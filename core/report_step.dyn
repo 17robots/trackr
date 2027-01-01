@@ -162,10 +162,6 @@ struct BunLookup {
   problem: str,
 }
 
-fn find_bun() BunLookup in region {
-  return find_js_runtime(false)
-}
-
 fn find_js_runtime(allow_node: bool) BunLookup in region {
   custom_bun := get_report_bun_path()
   if custom_bun.len > 0 {
@@ -243,10 +239,6 @@ fn write_temp_file(prefix: str, ext: str, data: str) str in region {
     return ""
   }
   return ""
-}
-
-fn write_temp_input(data: str) str in region {
-  return write_temp_file("trackr-report", "json", data)
 }
 
 struct ReportWorkspaceSnapshot {
@@ -394,7 +386,7 @@ pub fn run_report_renderer(input: str) RenderedReport in region out {
   } else if !has_disk_script {
     return render_failed(strings.format("the report renderer ({}) is missing: run the server from the Trackr folder", ReportScript))
   }
-  path := write_temp_input(input)
+  path := write_temp_file("trackr-report", "json", input)
   if path.len == 0 { return render_failed("could not write the report's input file") }
   defer {
     fs.remove(path) catch {}

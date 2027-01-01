@@ -563,6 +563,53 @@ export function createE2eHelpers(env: E2eEnv) {
 
   const confirmShown = () => safeEval(`document.querySelector('.modal-backdrop .modal')?.textContent ?? ''`, "");
 
+  // Evaluates an async browser snippet with `files` (Blob[]) and `names` (string[]) captured from
+  // URL.createObjectURL + anchor.click downloads, restoring the real globals in finally.
+  const evalWithDownloads = (body: string) =>
+    cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      ${captureDownloadsSnippet(body)}
+    })()`);
+
+  // Dispatches a DataTransfer dragstart -> dragover -> drop -> dragend sequence between two selectors.
+  const dragAndDrop = (
+    fromSel: string,
+    toSel: string,
+    opts: {
+      xFrac?: number;
+      yFrac?: number;
+      maxYOffset?: number;
+      waitForFrom?: boolean;
+      delayMs?: number;
+      includeEnter?: boolean;
+      returnTargetClass?: boolean;
+    } = {},
+  ) =>
+    cdp.eval(`(async () => {
+      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+      let from = document.querySelector(${JSON.stringify(fromSel)});
+      if (${Boolean(opts.waitForFrom)}) {
+        for (let i = 0; i < 40 && !from; i++) { await sleep(100); from = document.querySelector(${JSON.stringify(fromSel)}); }
+      }
+      const to = document.querySelector(${JSON.stringify(toSel)});
+      if (!from || !to) return 'missing ' + (from ? 'target' : 'row');
+      const dt = new DataTransfer();
+      from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      await sleep(${opts.delayMs ?? 50});
+      const r = to.getBoundingClientRect();
+      const dy = ${opts.maxYOffset !== undefined ? `Math.min(${opts.maxYOffset}, r.height * ${opts.yFrac ?? 0.5})` : `r.height * ${opts.yFrac ?? 0.5}`};
+      const at = { clientX: r.left + r.width * ${opts.xFrac ?? 0.95}, clientY: r.top + dy };
+      if (${Boolean(opts.includeEnter)}) {
+        to.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+      }
+      to.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+      await sleep(${opts.delayMs ?? 50});
+      const hint = to.className;
+      to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+      from.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+      return ${opts.returnTargetClass ? "hint" : "'ok'"};
+    })()`);
+
   return {
     ...env,
     getNode,
@@ -607,7 +654,26 @@ export function createE2eHelpers(env: E2eEnv) {
     pressDelete,
     pressUndo,
     confirmShown,
+    evalWithDownloads,
+    dragAndDrop,
   };
+}
+
+/** Browser-side JS snippet that intercepts URL.createObjectURL + anchor downloads around `body`. */
+export function captureDownloadsSnippet(body: string): string {
+  return `
+      const files = [];
+      const names = [];
+      const realCreate = URL.createObjectURL;
+      URL.createObjectURL = (blob) => { files.push(blob); return realCreate.call(URL, blob); };
+      const realClick = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () { if (this.download) { names.push(this.download); return; } return realClick.call(this); };
+      try {
+        ${body}
+      } finally {
+        URL.createObjectURL = realCreate;
+        HTMLAnchorElement.prototype.click = realClick;
+      }`;
 }
 
 export type E2eFullCtx = ReturnType<typeof createE2eHelpers>;

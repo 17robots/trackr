@@ -507,40 +507,30 @@ export function PageHoverPreview(props: PageHoverPreviewProps) {
     return () => window.removeEventListener(HOVER_PREVIEW_CHANGE_EVENT, onModeChange);
   });
 
-  // Trigger lazy body hydration whenever the hovered page's body was omitted on bootstrap.
+  // Trigger lazy body hydration whenever a hovered page's body was omitted on bootstrap.
   // Delay showing the "Loading preview…" label by 90ms so fast local hydrations never flash it.
-  createEffect(
-    () => {
-      const cur = active();
-      if (!cur) return null;
-      const node = props.nodesById().get(cur.nodeId);
-      return node && isNodeBodyOmitted(node) ? node.id : null;
-    },
-    (nodeId) => {
-      setShowLoadingHint(false);
-      if (nodeId === null) return;
-      props.onHydrateNode?.(nodeId);
-      const t = window.setTimeout(() => setShowLoadingHint(true), 90);
-      return () => window.clearTimeout(t);
-    },
-  );
-
-  // Trigger lazy body hydration for nested hover preview inside a pinned card.
-  createEffect(
-    () => {
-      const cur = nested();
-      if (!cur) return null;
-      const node = props.nodesById().get(cur.nodeId);
-      return node && isNodeBodyOmitted(node) ? node.id : null;
-    },
-    (nodeId) => {
-      setShowNestedLoadingHint(false);
-      if (nodeId === null) return;
-      props.onHydrateNode?.(nodeId);
-      const t = window.setTimeout(() => setShowNestedLoadingHint(true), 90);
-      return () => window.clearTimeout(t);
-    },
-  );
+  function watchOmittedHydration(
+    getPreview: () => { nodeId: number } | null,
+    setHint: (show: boolean) => void,
+  ) {
+    createEffect(
+      () => {
+        const cur = getPreview();
+        if (!cur) return null;
+        const node = props.nodesById().get(cur.nodeId);
+        return node && isNodeBodyOmitted(node) ? node.id : null;
+      },
+      (nodeId) => {
+        setHint(false);
+        if (nodeId === null) return;
+        props.onHydrateNode?.(nodeId);
+        const t = window.setTimeout(() => setHint(true), 90);
+        return () => window.clearTimeout(t);
+      },
+    );
+  }
+  watchOmittedHydration(active, setShowLoadingHint);
+  watchOmittedHydration(nested, setShowNestedLoadingHint);
 
   // Global delegated hover / dismiss listeners.
   onSettled(() => {

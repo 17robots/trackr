@@ -441,10 +441,6 @@ export function createEmbedSlots(
     }
   }
 
-  function enterEmbedSlot(blockId: number, edge: "start" | "end", cellId?: number) {
-    selectEmbedSlot(blockId, edge, cellId);
-  }
-
   function focusAroundEmbed(blockId: number, side: "above" | "below") {
     const cmView = getView();
     intentionalEmbedExit = true;
@@ -463,7 +459,7 @@ export function createEmbedSlots(
         const prevLine = doc.line(span.first - 1);
         const prevRow = rowEndingAt(rows, span.first - 1);
         if (prevRow !== null) {
-          enterEmbedSlot(prevRow.lead, "end");
+          selectEmbedSlot(prevRow.lead, "end");
           return;
         }
         leaveVimInsert(cmView);
@@ -480,7 +476,7 @@ export function createEmbedSlots(
         const nextLine = doc.line(span.last + 1);
         const nextRow = rowStartingAt(rows, span.last + 1);
         if (nextRow !== null) {
-          enterEmbedSlot(nextRow.lead, "start");
+          selectEmbedSlot(nextRow.lead, "start");
           return;
         }
         leaveVimInsert(cmView);
@@ -535,7 +531,7 @@ export function createEmbedSlots(
     getOrCreateEmbedHost,
     syncEmbedMounts,
     clearEmbedDomCache,
-    enterEmbedSlot,
+    enterEmbedSlot: selectEmbedSlot,
     focusAroundEmbed,
     focusAtBottomOfEditor,
     handleDocPointerDown,

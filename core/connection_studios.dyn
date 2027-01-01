@@ -633,20 +633,23 @@ pub fn extract_input_variables(event_kind: str, cfg: *const json.Value, item: *c
   }
 
   // User-configured extra field mappings: [{ name: "Custom Var", path: "nested.field" }]
-  extra := json.object_get(cfg, "variables")
-  if json.is_array(extra) {
-    next_row := extra.first
-    for next_row != nil {
-      row := next_row
-      next_row = next_row.next
-      nm := cs_str(row, "name")
-      pth := cs_str(row, "path")
-      if nm.len > 0 && pth.len > 0 {
-        push_var(&vars, nm, json_value_text(json_path(item, pth)))
-      }
+  push_mapped_vars(&vars, cfg, "variables", item)
+  return vars[..]
+}
+
+fn push_mapped_vars(vars: *[..]VarPair, cfg: *const json.Value, list_key: str, src: *const json.Value) in region {
+  list := json.object_get(cfg, list_key)
+  if !json.is_array(list) { return }
+  next_row := list.first
+  for next_row != nil {
+    row := next_row
+    next_row = next_row.next
+    nm := cs_str(row, "name")
+    pth := cs_str(row, "path")
+    if nm.len > 0 && pth.len > 0 {
+      push_var(vars, nm, json_value_text(json_path(src, pth)))
     }
   }
-  return vars[..]
 }
 
 pub fn enrich_input_item_json_with_vars(vars: []VarPair, raw_json: str) str in region {
@@ -1172,19 +1175,7 @@ pub fn extract_output_returns(action_kind: str, cfg: *const json.Value, status: 
     push_var(&vars, "Timestamp", json_value_text(json_path(resp, "ts")))
     push_var(&vars, "Channel", json_value_text(json_path(resp, "channel")))
   }
-  extra := json.object_get(cfg, "returns")
-  if json.is_array(extra) {
-    next_row := extra.first
-    for next_row != nil {
-      row := next_row
-      next_row = next_row.next
-      nm := cs_str(row, "name")
-      pth := cs_str(row, "path")
-      if nm.len > 0 && pth.len > 0 {
-        push_var(&vars, nm, json_value_text(json_path(resp, pth)))
-      }
-    }
-  }
+  push_mapped_vars(&vars, cfg, "returns", resp)
   return vars[..]
 }
 

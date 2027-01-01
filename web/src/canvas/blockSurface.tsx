@@ -268,9 +268,7 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
     isFullPageDb,
     openBlockMenuAt,
     openBlockMenuFromButton,
-    beginBlockDrag: rows.beginBlockDrag,
     beginBlockPointerDrag: rows.beginBlockPointerDrag,
-    endBlockDrag: rows.clearDragState,
     collections,
     blockExit: deps.blockExit,
     pageKeys: deps.pageKeys,
@@ -332,9 +330,7 @@ export function createBlockSurface(deps: BlockSurfaceDeps) {
     renderExpandedBlock,
     renderRow: rows.renderRow,
     draggingBlockId: rows.draggingBlockId,
-    beginBlockDrag: rows.beginBlockDrag,
     beginBlockPointerDrag: rows.beginBlockPointerDrag,
-    endBlockDrag: rows.clearDragState,
     Menu,
   };
 }

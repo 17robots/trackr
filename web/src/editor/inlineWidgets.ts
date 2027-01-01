@@ -22,7 +22,6 @@ import { safeMediaUrl, safeUrl } from "../urlSafety";
 export class CheckboxWidget extends WidgetType {
   constructor(
     readonly checked: boolean,
-    readonly bracketPos: number,
     readonly onAfterToggle: (nextDoc: string) => void,
   ) {
     super();
@@ -177,7 +176,6 @@ export class WikilinkWidget extends WidgetType {
     readonly target: string,
     readonly label: string,
     readonly exists: boolean,
-    readonly from: number,
     readonly onOpen: (target: string, inNewTab?: boolean) => void,
   ) {
     super();
@@ -233,7 +231,6 @@ export class ExternalLinkWidget extends WidgetType {
   constructor(
     readonly label: string,
     readonly href: string,
-    readonly from: number,
   ) {
     super();
   }
@@ -295,7 +292,6 @@ export class ImageWidget extends WidgetType {
     readonly rawAlt: string,
     readonly rawSrc: string,
     readonly resolvedSrc: string,
-    readonly from: number,
     readonly onOpenLightbox: (src: string, alt: string) => void,
     readonly onAfterResize?: (nextDoc: string) => void,
   ) {
@@ -645,8 +641,6 @@ export class CalloutHeaderWidget extends WidgetType {
     readonly tone: CalloutTone,
     readonly fold: CalloutFold,
     readonly hasBody: boolean,
-    readonly lineFrom: number,
-    readonly lineTo: number,
     readonly onAfterToggle: (nextDoc: string) => void,
   ) {
     super();
@@ -703,10 +697,7 @@ export class CalloutHeaderWidget extends WidgetType {
 }
 
 export class MathInlineWidget extends WidgetType {
-  constructor(
-    readonly expr: string,
-    readonly from: number,
-  ) {
+  constructor(readonly expr: string) {
     super();
   }
   eq(other: MathInlineWidget) {
@@ -736,7 +727,6 @@ export class FootnoteRefWidget extends WidgetType {
     readonly id: string,
     readonly defText: string,
     readonly defLineIdx: number | null,
-    readonly from: number,
   ) {
     super();
   }
@@ -781,7 +771,6 @@ export class FootnoteRefWidget extends WidgetType {
 export class TagWidget extends WidgetType {
   constructor(
     readonly tag: string,
-    readonly from: number,
     readonly onClickTag: (tag: string) => void,
   ) {
     super();

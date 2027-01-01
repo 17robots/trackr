@@ -2131,10 +2131,25 @@ export function renderExportOutput(
         bodyParts.push(`<section class="doc-calc-block">${heading}<div class="totals-box">${rowsHtml}</div></section>`);
       }
     } else if (blk.kind === "equation") {
+      const evalSuffix =
+        blk.showEvaluated && blk.evalExpr
+          ? (() => {
+              const ev = evalExpression(
+                blk.evalExpr,
+                ctx.vars,
+                ctx.sourcesByName,
+                undefined,
+                ctx.currencySymbol,
+              );
+              return ev.ok
+                ? ` = ${formatVal(ev.value, blk.format ?? "number", ctx.currencySymbol)}`
+                : "";
+            })()
+          : "";
       bodyParts.push(
         `<blockquote class="doc-equation"><strong>${escapeHtml(
           blk.label || "Formula",
-        )}:</strong> <code>${escapeHtml(blk.math)}</code></blockquote>`,
+        )}:</strong> <code>${escapeHtml(`${blk.math}${evalSuffix}`)}</code></blockquote>`,
       );
     } else if (blk.kind === "divider") {
       if (blk.style === "space") {

@@ -706,9 +706,7 @@ interface CollectionBaseDeps {
   isFullPageDb: () => boolean;
   openBlockMenuAt: (block: PageBlock, left: number, top: number) => void;
   openBlockMenuFromButton: (block: PageBlock, ev: MouseEvent) => void;
-  beginBlockDrag: (blockId: number, e: DragEvent) => void;
   beginBlockPointerDrag: (blockId: number, e: PointerEvent, label?: string) => void;
-  endBlockDrag: () => void;
   collections: CollectionBlockActions;
   /**
    * Where j past a collection's last row (dir 1) or k past its first (dir -1) goes on

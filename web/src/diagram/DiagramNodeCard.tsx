@@ -473,6 +473,7 @@ export function DiagramNodeCard(props: DiagramNodeCardProps) {
           style={{ display: "flex", "align-items": "center", gap: "6px" }}
           onDblClick={(e) => {
             e.stopPropagation();
+            if (s.isReadOnly()) return;
             s.setEditingNodeId(node.id);
           }}
         >

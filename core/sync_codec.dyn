@@ -826,15 +826,6 @@ fn write_mirror_manifest_with_nodes(
   _ = try safe_write_text_under(root_dir, mpath, strings.text(&b))
 }
 
-fn write_mirror_manifest(
-  root_dir: str,
-  file_order: []const str,
-  file_hashes: *const map[str]str,
-  dir_order: []const str,
-) !io.IoErr in region {
-  try write_mirror_manifest_with_nodes(root_dir, 0, file_order, file_hashes, dir_order, [], nil)
-}
-
 struct CanvasBodyParts {
   prose: str,
   diagram: str,

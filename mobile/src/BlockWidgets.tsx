@@ -1202,7 +1202,7 @@ export function AutomationInputsSheet({
           contentContainerStyle={styles.autoSheetScroll}
           keyboardShouldPersistTaps="handled"
         >
-          {itemCount && itemCount > 1 ? (
+          {(itemCount ?? 0) > 1 ? (
             <View
               style={{
                 alignSelf: "flex-start",
@@ -1357,6 +1357,10 @@ export function TasksBlockCard({
   const [showCompleted, setShowCompleted] = useState(cfg.show_completed === "true");
   const [newTask, setNewTask] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setShowCompleted(cfg.show_completed === "true");
+  }, [cfg.show_completed]);
 
   const res = useMemo(
     () =>
@@ -1660,7 +1664,7 @@ export function FormBlockCard({
       return merged.filter((f) => want.has(f.name.toLowerCase()));
     }
     return merged.slice(0, 8);
-  }, [mode, targetAuto, targetColBlock, formsByModel, cfg.fields]);
+  }, [mode, targetAuto, targetColBlock, formsByModel, cfg.include_fields, cfg.fields]);
 
   const parsedDefaults = useMemo(() => {
     const out: Record<string, string> = {};

@@ -2074,7 +2074,7 @@ export interface CollectionPropertiesSheetProps {
     spec: CollectionFieldSpec,
     previousName?: string,
     choiceRenames?: Record<string, string>,
-  ) => void;
+  ) => boolean | void;
   onDeleteFieldSpec: (name: string) => void;
   onSaveSchemaAsModel?: (name: string, schemaDcf: string) => Promise<void> | void;
 }
@@ -2502,7 +2502,7 @@ export function CollectionPropertiesSheet({
             currentCollectionTitle={currentCollectionTitle}
             onDirtyChange={setFormDirty}
             onSubmit={(spec) => {
-              onSaveFieldSpec(spec);
+              if (onSaveFieldSpec(spec) === false) return;
               setFormDirty(false);
               setScreen("list");
             }}
@@ -2521,7 +2521,7 @@ export function CollectionPropertiesSheet({
             currentCollectionTitle={currentCollectionTitle}
             onDirtyChange={setFormDirty}
             onSubmit={(spec, prevName, choiceRenames) => {
-              onSaveFieldSpec(spec, prevName, choiceRenames);
+              if (onSaveFieldSpec(spec, prevName, choiceRenames) === false) return;
               setFormDirty(false);
               setScreen("list");
             }}
@@ -2838,10 +2838,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  glyphBadgeTxt: {
-    fontSize: 10.5,
-    fontWeight: "700",
-  },
   propRowName: {
     fontSize: 13.5,
     fontWeight: "600",
@@ -2928,10 +2924,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     gap: 3,
-  },
-  typeGlyph: {
-    fontSize: 11.5,
-    fontWeight: "700",
   },
   typeLabel: {
     fontSize: 11.5,

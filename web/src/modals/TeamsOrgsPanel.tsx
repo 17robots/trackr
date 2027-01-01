@@ -3,7 +3,7 @@
 // for all team members), and generate/email team invite links.
 
 import { createSignal, For, onSettled, Show } from "solid-js";
-import { serverCall, type ServerVault } from "../servers";
+import { foreignBearerFor, serverCall, type ServerVault } from "../servers";
 import { IconLink, IconMail, IconX } from "../Icons";
 import { ConfirmModal } from "./ConfirmModal";
 
@@ -54,7 +54,7 @@ export function TeamsOrgsPanel(props: TeamsOrgsPanelProps) {
   const [pendingDeleteOrg, setPendingDeleteOrg] = createSignal<TeamOrgSummary | null>(null);
 
   const call = <T,>(method: string, path: string, body?: unknown) =>
-    serverCall<T>(props.origin, method, path, { body });
+    serverCall<T>(props.origin, method, path, { token: foreignBearerFor(props.origin) || undefined, body });
 
   async function refreshOrgs(pickSlug?: string) {
     setLoading(true);

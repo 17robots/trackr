@@ -38,13 +38,9 @@ export function bodySaveKey(baseUrl: string, wsId: number, nodeId: number): stri
 
 function parseBodySaveKey(key: string): { baseUrl: string; wsId: number; nodeId: number } {
   const parts = key.split("|");
-  if (parts.length >= 3) {
-    const nodeId = Number(parts.pop());
-    const wsId = Number(parts.pop());
-    return { baseUrl: parts.join("|"), wsId, nodeId };
-  }
-  const [wsId, nodeId] = key.split(":").map(Number);
-  return { baseUrl: "", wsId, nodeId };
+  const nodeId = Number(parts.pop());
+  const wsId = Number(parts.pop());
+  return { baseUrl: parts.join("|"), wsId, nodeId };
 }
 
 function shouldPersistFailedSave(err: unknown): boolean {
@@ -135,15 +131,7 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       if (shouldPersistFailedSave(err)) {
         const latest = bodySaves.latestBody(key);
         if (latest !== undefined) {
-          const baseNode = sameTarget ? nodesById().get(nodeId) : undefined;
-          queueOfflineBodyEdit(
-            baseUrl,
-            wsId,
-            nodeId,
-            latest,
-            baseNode?.updated_at,
-            baseBodyByKey.get(key) ?? baseNode?.body_md,
-          );
+          queueOfflineBody(key, baseUrl, wsId, nodeId, latest);
         }
       }
       if (attempt > 1 || !sameTarget) return;
@@ -161,19 +149,22 @@ export function createPageBodyActions(deps: PageBodyDeps) {
     onDrop: (key, body, err) => {
       if (!shouldPersistFailedSave(err)) return;
       const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
-      const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
-      const baseNode = sameTarget ? nodesById().get(nodeId) : undefined;
-      queueOfflineBodyEdit(
-        baseUrl,
-        wsId,
-        nodeId,
-        body,
-        baseNode?.updated_at,
-        baseBodyByKey.get(key) ?? baseNode?.body_md,
-      );
+      queueOfflineBody(key, baseUrl, wsId, nodeId, body);
     },
   });
   activeBodySaveQueues.add(bodySaves);
+
+  function queueOfflineBody(key: string, baseUrl: string, wsId: number, nodeId: number, body: string) {
+    const baseNode = isSameVaultWorkspace(baseUrl, wsId) ? nodesById().get(nodeId) : undefined;
+    queueOfflineBodyEdit(
+      baseUrl,
+      wsId,
+      nodeId,
+      body,
+      baseNode?.updated_at,
+      baseBodyByKey.get(key) ?? baseNode?.body_md,
+    );
+  }
 
   function saveBody(wsId: number, nodeId: number, body: string) {
     const c = client();
@@ -333,16 +324,7 @@ export function createPageBodyActions(deps: PageBodyDeps) {
     for (const { key, body } of bodySaves.dirtyEntries()) {
       const { baseUrl, wsId, nodeId } = parseBodySaveKey(key);
       if (!baseUrl || !Number.isFinite(wsId) || !Number.isFinite(nodeId)) continue;
-      const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
-      const baseNode = sameTarget ? nodesById().get(nodeId) : undefined;
-      queueOfflineBodyEdit(
-        baseUrl,
-        wsId,
-        nodeId,
-        body,
-        baseNode?.updated_at,
-        baseBodyByKey.get(key) ?? baseNode?.body_md,
-      );
+      queueOfflineBody(key, baseUrl, wsId, nodeId, body);
       seen.add(key);
       persisted += 1;
     }
@@ -351,16 +333,7 @@ export function createPageBodyActions(deps: PageBodyDeps) {
       const baseUrl = normBaseUrl(client().baseUrl);
       if (wsId && baseUrl) {
         const key = bodySaveKey(baseUrl, wsId, extra.nodeId);
-        const sameTarget = isSameVaultWorkspace(baseUrl, wsId);
-        const baseNode = sameTarget ? nodesById().get(extra.nodeId) : undefined;
-        queueOfflineBodyEdit(
-          baseUrl,
-          wsId,
-          extra.nodeId,
-          extra.body,
-          baseNode?.updated_at,
-          baseBodyByKey.get(key) ?? baseNode?.body_md,
-        );
+        queueOfflineBody(key, baseUrl, wsId, extra.nodeId, extra.body);
         if (!seen.has(key)) persisted += 1;
       }
     }

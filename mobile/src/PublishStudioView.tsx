@@ -591,9 +591,6 @@ export function MobilePublishPageStudio({
                   onChangeText={setSlug}
                   editable={canEdit}
                   returnKeyType="done"
-                  onSubmitEditing={() => {
-                    if (slugDirty) void savePatch({ slug: slug.trim() }, "Slug saved");
-                  }}
                   onEndEditing={() => {
                     if (slugDirty) void savePatch({ slug: slug.trim() }, "Slug saved");
                   }}
@@ -737,9 +734,6 @@ export function MobilePublishPageStudio({
                 onChangeText={setSiteTitle}
                 editable={canEdit}
                 returnKeyType="done"
-                onSubmitEditing={() => {
-                  if (titleDirty) void savePatch({ site_title: siteTitle.trim() }, "Title saved");
-                }}
                 onEndEditing={() => {
                   if (titleDirty) void savePatch({ site_title: siteTitle.trim() }, "Title saved");
                 }}
@@ -766,9 +760,6 @@ export function MobilePublishPageStudio({
                 onChangeText={setSiteDesc}
                 editable={canEdit}
                 returnKeyType="done"
-                onSubmitEditing={() => {
-                  if (descDirty) void savePatch({ site_description: siteDesc.trim() }, "Description saved");
-                }}
                 onEndEditing={() => {
                   if (descDirty) void savePatch({ site_description: siteDesc.trim() }, "Description saved");
                 }}
@@ -1233,7 +1224,8 @@ export function MobilePublishedSitesHub({
   }, [load]);
 
   const confirmUnpublish = (s: PageShareConfig) => {
-    if (typeof s.node_id !== "number") return;
+    const nodeId = s.node_id;
+    if (typeof nodeId !== "number") return;
     Alert.alert(
       `Unpublish "${s.site_title || s.node_title || "Untitled"}"?`,
       "Public access will stop immediately. Your notes remain intact.",
@@ -1244,9 +1236,16 @@ export function MobilePublishedSitesHub({
           style: "destructive",
           onPress: () => {
             void (async () => {
-              await trackrApi.revokePageShare(server, workspaceId, s.node_id!);
-              void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
-              load();
+              try {
+                await trackrApi.revokePageShare(server, workspaceId, nodeId);
+                void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+                load();
+              } catch (err) {
+                Alert.alert(
+                  "Unpublish Failed",
+                  err instanceof Error ? err.message : String(err),
+                );
+              }
             })();
           },
         },

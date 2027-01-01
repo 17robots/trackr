@@ -416,6 +416,23 @@ export function flattenGroupedTableItems(
   return out;
 }
 
+/** Returns the index of the focused item in a virtualized list, or -1 if none. */
+export function findFocusedIndex<T>(
+  items: readonly T[],
+  focusedNodeId: number | null | undefined,
+  isRowFocused: (id: number) => boolean,
+  getId: (item: T) => number | null,
+): number {
+  if (focusedNodeId !== undefined) {
+    if (focusedNodeId === null) return -1;
+    return items.findIndex((item) => getId(item) === focusedNodeId);
+  }
+  return items.findIndex((item) => {
+    const id = getId(item);
+    return id !== null && isRowFocused(id);
+  });
+}
+
 // Generic row windowing helper shared by flat/grouped tables, lists, trees, cards, and board columns.
 export function virtualSliceWindow<T>(
   rows: T[],

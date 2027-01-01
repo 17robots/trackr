@@ -88,12 +88,12 @@ fn store_conn_oauth_state(
   slot.used = true
   slot.ws_id = ws_id
   slot.user_id = user_id
-  slot.vault_len = copy_fixed(slot.vault_buf[..], vault_name)
-  slot.state_len = copy_fixed(slot.state_buf[..], state)
-  slot.name_len = copy_fixed(slot.name_buf[..], name)
-  slot.verifier_len = copy_fixed(slot.verifier_buf[..], verifier)
-  slot.redirect_uri_len = copy_fixed(slot.redirect_uri_buf[..], redirect_uri)
-  slot.return_to_len = copy_fixed(slot.return_to_buf[..], return_to)
+  slot.vault_len = slice.copy(slot.vault_buf[..], vault_name)
+  slot.state_len = slice.copy(slot.state_buf[..], state)
+  slot.name_len = slice.copy(slot.name_buf[..], name)
+  slot.verifier_len = slice.copy(slot.verifier_buf[..], verifier)
+  slot.redirect_uri_len = slice.copy(slot.redirect_uri_buf[..], redirect_uri)
+  slot.return_to_len = slice.copy(slot.return_to_buf[..], return_to)
   slot.expires_at = now + ConnOAuthTtlSec
   return true
 }
@@ -113,7 +113,7 @@ fn take_conn_oauth_state(state: str, expect_vault: str, expect_user: i64, check_
         continue
       }
       stored := #cast(str, slot.state_buf[..slot.state_len])
-      if core.constant_time_equal(stored, state) {
+      if crypto_core.equal_constant_time(stored, state) {
         sv := #cast(str, slot.vault_buf[..slot.vault_len])
         if check_vault && sv != expect_vault {
           // Do not consume another vault's pending OAuth state (API-SEC-11).
@@ -230,7 +230,7 @@ fn handle_upsert_connection(res: *http.Response, req: *const http.Request, app: 
       return
     }
     name := http.param(req, "name") catch ""
-    if !core.valid_connection_name(name) {
+    if !core.valid_secret_name(name) {
       try send_json(res, 400, encode_error("connection names use letters, digits, _ - and ."))
       return
     }
@@ -315,16 +315,12 @@ fn handle_refresh_connection(res: *http.Response, req: *const http.Request, app:
       return
     }
     name := http.param(req, "name") catch ""
-    // Force refresh check by passing far-future now when refresh_token exists,
-    // or verify current token otherwise.
-    tok := core.resolve_connection_token(app.engine, &app.db_gate, ws_id, name, time.realtime_now().seconds + 360000)
+    // Force refresh when refresh_token + token_url exist (surfacing refresh errors
+    // directly), or verify the current access token otherwise.
+    tok := core.refresh_connection_token(app.engine, &app.db_gate, ws_id, name, time.realtime_now().seconds)
     if !tok.ok {
-      // Fallback: if no refresh token exists, check if current access token is still valid.
-      cur := core.resolve_connection_token(app.engine, &app.db_gate, ws_id, name, time.realtime_now().seconds)
-      if !cur.ok {
-        try send_json(res, 400, encode_error(cur.error))
-        return
-      }
+      try send_json(res, 400, encode_error(tok.error))
+      return
     }
     info: core.ConnectionInfo
     {

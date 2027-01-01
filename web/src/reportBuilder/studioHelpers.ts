@@ -230,3 +230,22 @@ export interface StudioEditor {
   patchParam: (paramId: string, patch: Partial<ReportParamDef>) => void;
   removeParam: (paramId: string) => void;
 }
+
+/** Inserts `snippet` at a textarea's current selection, commits via `onChange`, and restores focus/caret. */
+export function insertAtTextareaCursor(
+  el: HTMLTextAreaElement | undefined,
+  current: string,
+  snippet: string,
+  onChange: (next: string) => void,
+): void {
+  const start = el?.selectionStart ?? current.length;
+  const end = el?.selectionEnd ?? current.length;
+  onChange(current.slice(0, start) + snippet + current.slice(end));
+  queueMicrotask(() => {
+    if (el) {
+      el.focus();
+      const pos = start + snippet.length;
+      el.setSelectionRange(pos, pos);
+    }
+  });
+}

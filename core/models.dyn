@@ -275,6 +275,12 @@ pub fn list_models(eng: *const Engine, workspace_id: i64) []Model!io.IoErr in re
   )
 }
 
+fn delete_model_row(eng: *Engine, workspace_id: i64, model_id: i64) !io.IoErr in region {
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE model_id = {}", model_id)
+  _ = try orm.exec_sql(&eng.db, "DELETE FROM models WHERE id = {} AND workspace_id = {}", model_id, workspace_id)
+  invalidate_model_form_cache(eng)
+}
+
 pub fn delete_model_by_id(eng: *Engine, workspace_id: i64, model_id: i64) !io.IoErr in region {
   clear_last_error(eng)
   m := orm.one_sql<Model>(
@@ -286,9 +292,7 @@ pub fn delete_model_by_id(eng: *Engine, workspace_id: i64, model_id: i64) !io.Io
     set_last_error(eng, "model not found")
     fail .NotFound
   }
-  _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE model_id = {}", m.id)
-  _ = try orm.exec_sql(&eng.db, "DELETE FROM models WHERE id = {} AND workspace_id = {}", m.id, workspace_id)
-  invalidate_model_form_cache(eng)
+  try delete_model_row(eng, workspace_id, m.id)
 }
 
 pub fn delete_model_scoped(
@@ -302,9 +306,7 @@ pub fn delete_model_scoped(
     set_last_error(eng, "model not found")
     fail .NotFound
   }
-  _ = try orm.exec_sql(&eng.db, "DELETE FROM node_models WHERE model_id = {}", m.id)
-  _ = try orm.exec_sql(&eng.db, "DELETE FROM models WHERE id = {} AND workspace_id = {}", m.id, workspace_id)
-  invalidate_model_form_cache(eng)
+  try delete_model_row(eng, workspace_id, m.id)
 }
 
 pub fn delete_model(eng: *Engine, workspace_id: i64, name: str) !io.IoErr in region {
@@ -313,18 +315,7 @@ pub fn delete_model(eng: *Engine, workspace_id: i64, name: str) !io.IoErr in reg
     set_last_error(eng, "model not found")
     fail .NotFound
   }
-  _ = try orm.exec_sql(
-    &eng.db,
-    "DELETE FROM node_models WHERE model_id = {}",
-    m.id,
-  )
-  _ = try orm.exec_sql(
-    &eng.db,
-    "DELETE FROM models WHERE id = {} AND workspace_id = {}",
-    m.id,
-    workspace_id,
-  )
-  invalidate_model_form_cache(eng)
+  try delete_model_row(eng, workspace_id, m.id)
 }
 
 // --- DCF Value <-> PropInput conversion ---
@@ -563,10 +554,6 @@ fn validate_props_and_model_ids(
     } else {
       merged = dcf.clone_value(dcf.merge(merged, resolved))
     }
-  }
-  if merged == nil {
-    merged = #alloc(dcf.Value)
-    merged.* = .{ kind: .Table, line: 1, column: 1 }
   }
 
   // 2. Preserve every ad-hoc property not declared by any attached Model.

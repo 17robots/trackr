@@ -34,7 +34,6 @@ export function createSelectOptionActions(deps: CollectionState) {
   function currentOptionsForCol(col: string): {
     type: "select" | "multiselect";
     choices: string[];
-    manualChoices: string[];
     colors: Record<string, TagColor>;
     sourceCollectionId: number | null;
     sourceTitle: string;
@@ -68,7 +67,6 @@ export function createSelectOptionActions(deps: CollectionState) {
       return {
         type: isMulti ? "multiselect" : "select",
         choices: merged,
-        manualChoices: [...defined],
         colors,
         sourceCollectionId,
         sourceTitle: dyn.sourceTitle,
@@ -81,7 +79,6 @@ export function createSelectOptionActions(deps: CollectionState) {
       return {
         type: isMulti ? "multiselect" : "select",
         choices: [...defined],
-        manualChoices: [...defined],
         colors,
         sourceCollectionId: null,
         sourceTitle: "",
@@ -98,7 +95,6 @@ export function createSelectOptionActions(deps: CollectionState) {
     return {
       type: isMulti ? "multiselect" : "select",
       choices: merged,
-      manualChoices: [...defined],
       colors,
       sourceCollectionId: null,
       sourceTitle: "",

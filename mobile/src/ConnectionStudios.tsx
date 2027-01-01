@@ -356,7 +356,7 @@ export function MobileInputStudio({
     return vars.length > 0 ? { ...config, variables: vars } : { ...config };
   };
 
-  const runTest = async (live: boolean) => {
+  const runTest = async () => {
     setTesting(true);
     setStatusMsg("");
     try {
@@ -364,16 +364,12 @@ export function MobileInputStudio({
         connection_name: connName,
         event_kind: kindId,
         config: fullConfig(),
-        live,
+        live: true,
       });
       setTestResult(res);
       if (res?.ok) {
         const n = res.samples?.length ?? 0;
-        setStatusMsg(
-          live
-            ? `Fetched ${n} matching sample${n === 1 ? "" : "s"} (read-only).`
-            : `Compiled URL: ${res.url}`,
-        );
+        setStatusMsg(`Fetched ${n} matching sample${n === 1 ? "" : "s"} (read-only).`);
       } else if (res?.error) {
         setStatusMsg(res.error);
       }
@@ -460,7 +456,7 @@ export function MobileInputStudio({
           <Pressable
             style={[styles.obsBtn, { backgroundColor: theme.bgInput, borderColor: theme.border }]}
             disabled={testing}
-            onPress={() => void runTest(true)}
+            onPress={() => void runTest()}
           >
             {testing ? (
               <ActivityIndicator size={12} color={theme.accent} />

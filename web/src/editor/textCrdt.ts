@@ -55,10 +55,6 @@ interface RgaRun {
   deleted: boolean;
 }
 
-export function crdtIdKey(clock: number, site: string): string {
-  return `${clock}:${site}`;
-}
-
 /** Deterministic total order on IDs: higher clock wins; on tie, lexicographically higher site wins. */
 export function compareCrdtId(aClock: number, aSite: string, bClock: number, bSite: string): number {
   if (aClock !== bClock) return aClock - bClock;
@@ -108,10 +104,6 @@ export class TextCrdt {
 
   getBaseHash(): string {
     return this.baseHash;
-  }
-
-  getClock(): number {
-    return this.clock;
   }
 
   /** Number of internal RGA runs (useful for perf diagnostics & tests). */

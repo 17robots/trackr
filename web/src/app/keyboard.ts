@@ -197,6 +197,24 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     return true;
   }
 
+  function closeFocusedPaneOrTab(tabId?: string) {
+    if (splitTabId() && activePane() === "split") {
+      closeSplitPane();
+    } else if (tabId !== undefined) {
+      closeTab(tabId);
+    } else {
+      const curTab = activeTab();
+      if (curTab) closeTab(curTab.id);
+    }
+  }
+
+  function togglePalette(mode: PaletteMode) {
+    setShortcutsOpen(false);
+    setNewItemOpen(false);
+    setMoveNodeTarget(null);
+    setPaletteMode(paletteMode() === mode ? null : mode);
+  }
+
   function runExCommand(cmd: string) {
     const clean = cmd.trim();
     if (clean === "") return;
@@ -206,22 +224,12 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       return;
     }
     if (clean === "q" || clean === "quit") {
-      if (splitTabId() && activePane() === "split") {
-        closeSplitPane();
-      } else {
-        const curTab = activeTab();
-        if (curTab) closeTab(curTab.id);
-      }
+      closeFocusedPaneOrTab();
       return;
     }
     if (clean === "wq" || clean === "x") {
       runVimWrite();
-      if (splitTabId() && activePane() === "split") {
-        closeSplitPane();
-      } else {
-        const curTab = activeTab();
-        if (curTab) closeTab(curTab.id);
-      }
+      closeFocusedPaneOrTab();
       return;
     }
     if (clean === "sp" || clean === "split" || clean === "vsp" || clean === "vsplit") {
@@ -241,16 +249,10 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
   function runHotkeyAction(action: HotkeyActionId): boolean {
     switch (action) {
       case "quickOpen":
-        setShortcutsOpen(false);
-        setNewItemOpen(false);
-        setMoveNodeTarget(null);
-        setPaletteMode(paletteMode() === "open" ? null : "open");
+        togglePalette("open");
         return true;
       case "commandPalette":
-        setShortcutsOpen(false);
-        setNewItemOpen(false);
-        setMoveNodeTarget(null);
-        setPaletteMode(paletteMode() === "commands" ? null : "commands");
+        togglePalette("commands");
         return true;
       case "dailyNote":
         if (dailyNotesEnabled && !dailyNotesEnabled()) return false;
@@ -313,12 +315,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
         openBlankTab();
         return true;
       case "closeTab":
-        if (splitTabId() && activePane() === "split") {
-          closeSplitPane();
-        } else {
-          const curTab = activeTab();
-          if (curTab) closeTab(curTab.id);
-        }
+        closeFocusedPaneOrTab();
         return true;
       case "reopenTab":
         handleReopenClosedTab();
@@ -424,20 +421,14 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     if (mod && !e.altKey && !e.shiftKey && (low === "o" || e.code === "KeyO")) {
       e.preventDefault();
       e.stopPropagation();
-      setShortcutsOpen(false);
-      setNewItemOpen(false);
-      setMoveNodeTarget(null);
-      setPaletteMode(paletteMode() === "open" ? null : "open");
+      togglePalette("open");
       return;
     }
     // Ctrl/⌘+P (and Ctrl/⌘+Shift+P alias) -> Command Palette (overrides browser Print)
     if (mod && !e.altKey && (low === "p" || e.code === "KeyP")) {
       e.preventDefault();
       e.stopPropagation();
-      setShortcutsOpen(false);
-      setNewItemOpen(false);
-      setMoveNodeTarget(null);
-      setPaletteMode(paletteMode() === "commands" ? null : "commands");
+      togglePalette("commands");
       return;
     }
     // Ctrl/⌘+K -> Command Palette alias alongside Ctrl/⌘+P (matches 17robots/duet muscle memory)
@@ -451,10 +442,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       if (!inEditorText) {
         e.preventDefault();
         e.stopPropagation();
-        setShortcutsOpen(false);
-        setNewItemOpen(false);
-        setMoveNodeTarget(null);
-        setPaletteMode(paletteMode() === "commands" ? null : "commands");
+        togglePalette("commands");
         return;
       }
     }
@@ -674,12 +662,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
       if (!vimUsesCtrlW) {
         e.preventDefault();
         e.stopPropagation();
-        if (splitTabId() && activePane() === "split") {
-          closeSplitPane();
-        } else {
-          const curTab = activeTab();
-          if (curTab) closeTab(curTab.id);
-        }
+        closeFocusedPaneOrTab();
         return;
       }
     }
@@ -1169,11 +1152,7 @@ export function createAppKeyHandler(deps: AppKeyDeps) {
     if (!e.shiftKey && low === "w") {
       e.preventDefault();
       e.stopPropagation();
-      if (splitTabId() && activePane() === "split") {
-        closeSplitPane();
-      } else {
-        closeTab(activeTabId());
-      }
+      closeFocusedPaneOrTab(activeTabId());
       return;
     }
     if (!e.shiftKey && low === "t" && !inCollection) {

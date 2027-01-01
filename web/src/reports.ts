@@ -41,11 +41,6 @@ export function isReportBlock(block: PageBlock): boolean {
   return block.kind === "report";
 }
 
-/** A report block's stored JSON. */
-export function reportJsonOf(cfg: Record<string, string>): string {
-  return cfg.report_json || "";
-}
-
 /** The report a button runs, or 0. */
 export function reportIdOfButton(cfg: Record<string, string>): number {
   if (cfg.action !== "report") return 0;
@@ -58,7 +53,7 @@ const FORBIDDEN_PROP_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 export function parseReportBlock(block: PageBlock): ReportDef | null {
   if (!isReportBlock(block)) return null;
   const cfg = parseFlatDcf(block.config_dcf);
-  const raw = reportJsonOf(cfg);
+  const raw = cfg.report_json || "";
   if (!raw) return null;
   try {
     const p = JSON.parse(raw) as Partial<ReportDef>;

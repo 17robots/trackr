@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { withMemoryLocalStorage } from "./memoryStorage";
 import {
   parseSinglePastedUrl,
   parseStandaloneExternalEmbedLine,
@@ -86,14 +87,7 @@ describe("Rebindable hotkeys & appearance preferences", () => {
     const conflicts = findHotkeyConflicts({ splitView: "Mod+O" });
     expect(conflicts.get("Mod+O")).toEqual(["quickOpen", "splitView"]);
 
-    const store = new Map<string, string>();
-    const origLS = globalThis.localStorage;
-    (globalThis as Record<string, unknown>).localStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => store.set(k, v),
-      removeItem: (k: string) => store.delete(k),
-    };
-    try {
+    withMemoryLocalStorage(() => {
       saveCustomHotkeys({ splitView: "Alt+2" });
       expect(loadCustomHotkeys()).toEqual({ splitView: "Alt+2" });
       saveCustomHotkeys({});
@@ -111,8 +105,6 @@ describe("Rebindable hotkeys & appearance preferences", () => {
         customCssEnabled: true,
         customCss: ".page-title-input { font-weight: 700; }",
       });
-    } finally {
-      (globalThis as Record<string, unknown>).localStorage = origLS;
-    }
+    });
   });
 });

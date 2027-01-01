@@ -28,9 +28,7 @@ import {
 import type { InlineAiMode } from "./AiPromptPopover";
 import type { MarkdownEditorProps } from "./types";
 import { createPointerHoverGuard } from "../pointerHoverGuard";
-import { computeWikiMatches, type WikiMatchItem } from "./wikiMatch";
-
-export { computeWikiMatches, type WikiMatchItem };
+import { computeWikiMatches } from "./wikiMatch";
 
 /**
  * Caret-anchored popups that follow typing: the `[[wikilink]]` suggestions,
@@ -62,6 +60,17 @@ export function createEditorAutocomplete(
   },
 ) {
   const { triggerFileUploadPicker } = deps;
+  function createGuardedIndexSignal() {
+    const [idx, setIdxRaw] = createSignal(0);
+    const hoverGuard = createPointerHoverGuard();
+    const setIdx: typeof setIdxRaw = ((v: Parameters<typeof setIdxRaw>[0]) => {
+      hoverGuard.lock();
+      return setIdxRaw(v);
+    }) as typeof setIdxRaw;
+    const onHoverMove = (e: MouseEvent, i: number) => hoverGuard.onMove(e, () => setIdxRaw(i));
+    return [idx, setIdx, onHoverMove] as const;
+  }
+
   // Floating `[[wikilink]]` autocomplete state (anchored to cursor coordinates!)
   const [wikiSuggest, setWikiSuggest] = createSignal<{
     startIdx: number;
@@ -73,12 +82,7 @@ export function createEditorAutocomplete(
     maxHeight?: number;
     hasCoords?: boolean;
   } | null>(null);
-  const [wikiIdx, setWikiIdxRaw] = createSignal(0);
-  const wikiHoverGuard = createPointerHoverGuard();
-  const setWikiIdx: typeof setWikiIdxRaw = ((v: Parameters<typeof setWikiIdxRaw>[0]) => {
-    wikiHoverGuard.lock();
-    return setWikiIdxRaw(v);
-  }) as typeof setWikiIdxRaw;
+  const [wikiIdx, setWikiIdx, onWikiHoverMove] = createGuardedIndexSignal();
 
   // Floating `/` slash command menu (anchored to cursor coordinates!)
   const [slashSuggest, setSlashSuggest] = createSignal<{
@@ -91,12 +95,7 @@ export function createEditorAutocomplete(
     maxHeight?: number;
     hasCoords?: boolean;
   } | null>(null);
-  const [slashIdx, setSlashIdxRaw] = createSignal(0);
-  const slashHoverGuard = createPointerHoverGuard();
-  const setSlashIdx: typeof setSlashIdxRaw = ((v: Parameters<typeof setSlashIdxRaw>[0]) => {
-    slashHoverGuard.lock();
-    return setSlashIdxRaw(v);
-  }) as typeof setSlashIdxRaw;
+  const [slashIdx, setSlashIdx, onSlashHoverMove] = createGuardedIndexSignal();
   let slashMenuEl: HTMLDivElement | undefined;
   let wikiMenuEl: HTMLDivElement | undefined;
   let tokenMenuEl: HTMLDivElement | undefined;
@@ -136,12 +135,7 @@ export function createEditorAutocomplete(
     maxHeight?: number;
     hasCoords?: boolean;
   } | null>(null);
-  const [tokenIdx, setTokenIdxRaw] = createSignal(0);
-  const tokenHoverGuard = createPointerHoverGuard();
-  const setTokenIdx: typeof setTokenIdxRaw = ((v: Parameters<typeof setTokenIdxRaw>[0]) => {
-    tokenHoverGuard.lock();
-    return setTokenIdxRaw(v);
-  }) as typeof setTokenIdxRaw;
+  const [tokenIdx, setTokenIdx, onTokenHoverMove] = createGuardedIndexSignal();
 
   const tagAutocompleteOpen = createMemo(() => tokenSuggest()?.kind === "tag");
   const vaultTags = createMemo(() => {
@@ -751,6 +745,35 @@ export function createEditorAutocomplete(
     focusViewWithoutScroll(view);
   }
 
+  function openAnchoredSuggest<T extends { left: number; top: number; bottom?: number; maxHeight?: number; hasCoords?: boolean }>(
+    view: EditorView,
+    anchorPos: number,
+    cursorPos: number,
+    preferredHeight: number,
+    getCurrent: () => T | null,
+    setCurrent: (val: T) => void,
+    build: (box: { left: number; top: number; bottom?: number; maxHeight: number; hasCoords: boolean }) => T,
+    isSame: (cur: T) => boolean,
+  ) {
+    const coords = view.coordsAtPos(anchorPos) ?? view.coordsAtPos(cursorPos);
+    setCurrent(build({ ...computePopupPlacement(coords, preferredHeight), hasCoords: coords !== null }));
+    // Re-measure right after CodeMirror finishes DOM layout so newly typed lines
+    // never stay stuck at fallback coordinates or cover the trigger line.
+    view.requestMeasure({
+      read: (v) => v.coordsAtPos(anchorPos) ?? v.coordsAtPos(Math.min(cursorPos, v.state.doc.length)),
+      write: (measured) => {
+        if (!measured) return;
+        const cur = getCurrent();
+        if (!cur || !isSame(cur)) return;
+        setCurrent({
+          ...cur,
+          ...computePopupPlacement(measured, preferredHeight),
+          hasCoords: true,
+        });
+      },
+    });
+  }
+
   function detectAutocompleteInView(view: EditorView) {
     const { main } = view.state.selection;
     if (!main.empty) {
@@ -801,30 +824,16 @@ export function createEditorAutocomplete(
           // Keep placement stable while typing query characters on the same `[[` trigger.
           setWikiSuggest({ ...prev, cursorIdx: pos, query: between });
         } else {
-          const coords = view.coordsAtPos(startIdx) ?? view.coordsAtPos(pos);
-          const posBox = computePopupPlacement(coords, 260);
-          setWikiSuggest({
+          openAnchoredSuggest(
+            view,
             startIdx,
-            cursorIdx: pos,
-            query: between,
-            ...posBox,
-            hasCoords: coords !== null,
-          });
-          // Re-measure right after CodeMirror finishes DOM layout so newly typed lines
-          // never stay stuck at fallback coordinates or cover the `[[` line.
-          view.requestMeasure({
-            read: (v) => v.coordsAtPos(startIdx) ?? v.coordsAtPos(Math.min(pos, v.state.doc.length)),
-            write: (measured) => {
-              if (!measured) return;
-              const cur = wikiSuggest();
-              if (!cur || cur.startIdx !== startIdx) return;
-              setWikiSuggest({
-                ...cur,
-                ...computePopupPlacement(measured, 260),
-                hasCoords: true,
-              });
-            },
-          });
+            pos,
+            260,
+            wikiSuggest,
+            setWikiSuggest,
+            (box) => ({ startIdx, cursorIdx: pos, query: between, ...box }),
+            (cur) => cur.startIdx === startIdx,
+          );
         }
         setWikiIdx(0);
         return;
@@ -850,30 +859,16 @@ export function createEditorAutocomplete(
         // Keep placement stable while filtering `/query` so the menu never jumps mid-typing.
         setSlashSuggest({ ...prev, cursorIdx: pos, query: slashMatch[2] });
       } else {
-        const coords = view.coordsAtPos(anchorPos) ?? view.coordsAtPos(pos);
-        const posBox = computePopupPlacement(coords, 300);
-        setSlashSuggest({
-          startIdx: anchorPos,
-          cursorIdx: pos,
-          query: slashMatch[2],
-          ...posBox,
-          hasCoords: coords !== null,
-        });
-        // Re-measure right after CodeMirror finishes DOM layout so newly typed `/` lines
-        // always anchor cleanly above or below the caret instead of covering it.
-        view.requestMeasure({
-          read: (v) => v.coordsAtPos(anchorPos) ?? v.coordsAtPos(Math.min(pos, v.state.doc.length)),
-          write: (measured) => {
-            if (!measured) return;
-            const cur = slashSuggest();
-            if (!cur || cur.startIdx !== anchorPos) return;
-            setSlashSuggest({
-              ...cur,
-              ...computePopupPlacement(measured, 300),
-              hasCoords: true,
-            });
-          },
-        });
+        openAnchoredSuggest(
+          view,
+          anchorPos,
+          pos,
+          300,
+          slashSuggest,
+          setSlashSuggest,
+          (box) => ({ startIdx: anchorPos, cursorIdx: pos, query: slashMatch[2], ...box }),
+          (cur) => cur.startIdx === anchorPos,
+        );
       }
       setSlashIdx(0);
       return;
@@ -897,26 +892,16 @@ export function createEditorAutocomplete(
       if (prev && prev.kind === tok.kind && prev.startIdx === tok.startIdx && prev.hasCoords) {
         setTokenSuggest({ ...prev, cursorIdx: tok.cursorIdx, query: tok.query });
       } else {
-        const coords = view.coordsAtPos(tok.startIdx) ?? view.coordsAtPos(pos);
-        const posBox = computePopupPlacement(coords, 260);
-        setTokenSuggest({
-          ...tok,
-          ...posBox,
-          hasCoords: coords !== null,
-        });
-        view.requestMeasure({
-          read: (v) => v.coordsAtPos(tok.startIdx) ?? v.coordsAtPos(Math.min(pos, v.state.doc.length)),
-          write: (measured) => {
-            if (!measured) return;
-            const cur = tokenSuggest();
-            if (!cur || cur.startIdx !== tok.startIdx || cur.kind !== tok.kind) return;
-            setTokenSuggest({
-              ...cur,
-              ...computePopupPlacement(measured, 260),
-              hasCoords: true,
-            });
-          },
-        });
+        openAnchoredSuggest(
+          view,
+          tok.startIdx,
+          pos,
+          260,
+          tokenSuggest,
+          setTokenSuggest,
+          (box) => ({ ...tok, ...box }),
+          (cur) => cur.startIdx === tok.startIdx && cur.kind === tok.kind,
+        );
       }
       setTokenIdx(0);
       return;
@@ -1007,17 +992,17 @@ export function createEditorAutocomplete(
     setWikiSuggest,
     wikiIdx,
     setWikiIdx,
-    onWikiHoverMove: (e: MouseEvent, idx: number) => wikiHoverGuard.onMove(e, () => setWikiIdxRaw(idx)),
+    onWikiHoverMove,
     slashSuggest,
     setSlashSuggest,
     slashIdx,
     setSlashIdx,
-    onSlashHoverMove: (e: MouseEvent, idx: number) => slashHoverGuard.onMove(e, () => setSlashIdxRaw(idx)),
+    onSlashHoverMove,
     tokenSuggest,
     setTokenSuggest,
     tokenIdx,
     setTokenIdx,
-    onTokenHoverMove: (e: MouseEvent, idx: number) => tokenHoverGuard.onMove(e, () => setTokenIdxRaw(idx)),
+    onTokenHoverMove,
     selectionBar,
     setSelectionBar,
     setSlashMenuEl: (el: HTMLDivElement) => {

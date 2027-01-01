@@ -141,3 +141,72 @@ fn test_nested_input_and_step_http_response_templates() {
     )
   }
 }
+
+fn test_refresh_connection_token_surfaces_refresh_failure() {
+  region {
+    eng := open_memory() catch {
+      testing.expect(false, "open_memory failed")
+      return
+    }
+    defer close_engine(eng)
+    lock := sq.gate()
+    ws := ensure_workspace(eng, "conn_ref_ws", "Conn Refresh WS") catch {
+      testing.expect(false, "ensure_workspace failed")
+      return
+    }
+
+    now: i64 = 1900000000
+    // OAuth2 connection with an unexpired access token AND a refresh token whose
+    // token_url is blocked by SSRF guard (deterministically fails without network).
+    _ = upsert_connection(eng, ws.id, .{
+      name: "OAuthFail",
+      provider: "custom",
+      auth_kind: "oauth2",
+      client_id: "cid",
+      token_url: "http://127.0.0.1:1/token",
+      access_token: "still-valid-access",
+      refresh_token: "revoked-refresh",
+      expires_at: now + 3600,
+    }) catch {
+      testing.expect(false, "upsert OAuthFail failed")
+      return
+    }
+
+    // Normal resolution still returns the unexpired cached token.
+    cached := resolve_connection_token(eng, &lock, ws.id, "OAuthFail", now)
+    testing.expect(cached.ok && cached.token == "still-valid-access", "resolve returns cached unexpired token")
+
+    // Forced refresh MUST attempt refresh and return ok=false rather than masking
+    // the refresh failure with the unexpired access token.
+    ref := refresh_connection_token(eng, &lock, ws.id, "OAuthFail", now)
+    testing.expect(!ref.ok && ref.error.len > 0, "refresh_connection_token surfaces failed OAuth refresh")
+
+    // Bearer connection without refresh_token still verifies unexpired token.
+    _ = upsert_connection(eng, ws.id, .{
+      name: "StaticOk",
+      provider: "custom",
+      auth_kind: "bearer",
+      access_token: "static-tok",
+      expires_at: now + 3600,
+    }) catch {
+      testing.expect(false, "upsert StaticOk failed")
+      return
+    }
+    st_ok := refresh_connection_token(eng, &lock, ws.id, "StaticOk", now)
+    testing.expect(st_ok.ok && st_ok.token == "static-tok", "non-refresh connection verifies unexpired token")
+
+    // Expired bearer connection without refresh_token fails cleanly.
+    _ = upsert_connection(eng, ws.id, .{
+      name: "StaticExp",
+      provider: "custom",
+      auth_kind: "bearer",
+      access_token: "old-tok",
+      expires_at: now - 10,
+    }) catch {
+      testing.expect(false, "upsert StaticExp failed")
+      return
+    }
+    st_exp := refresh_connection_token(eng, &lock, ws.id, "StaticExp", now)
+    testing.expect(!st_exp.ok, "expired non-refresh connection fails verification")
+  }
+}

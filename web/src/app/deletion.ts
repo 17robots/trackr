@@ -205,7 +205,10 @@ export function createDeletionActions(deps: DeletionDeps) {
       let resolvedReq = req;
       if (needsResolve && req.nodeIds) {
         const resolvedNodeIds = await resolveServerIds(req.nodeIds);
-        if (resolvedNodeIds.length === 0 && !req.blockIds?.length) return null;
+        if (resolvedNodeIds.length === 0 && !req.blockIds?.length) {
+          rollback();
+          return null;
+        }
         resolvedReq = { ...req, nodeIds: resolvedNodeIds };
       }
       const step = await client().trashItems(wsId, resolvedReq);
@@ -217,9 +220,12 @@ export function createDeletionActions(deps: DeletionDeps) {
       return step;
     } catch (e) {
       if (isNetworkLikeError(e) && req.nodeIds && req.nodeIds.length > 0 && !req.blockIds?.length) {
-        for (const id of req.nodeIds) queueOfflineDelete(client().baseUrl, wsId, id);
-        showToast("Moved to trash offline — will sync when reconnected");
-        return null;
+        const offlineIds = req.nodeIds.map((id) => resolveNodeId(id)).filter((id) => id > 0);
+        if (offlineIds.length > 0) {
+          for (const id of offlineIds) queueOfflineDelete(client().baseUrl, wsId, id);
+          showToast("Moved to trash offline — will sync when reconnected");
+          return null;
+        }
       }
       rollback();
       setGlobalError(e instanceof Error ? e.message : String(e));

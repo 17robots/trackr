@@ -46,30 +46,7 @@ import {
   relayPillState,
   type SyncStatus,
 } from "../src/syncStatus";
-
-function makeMemoryStorage(): Storage {
-  const map = new Map<string, string>();
-  return {
-    get length() {
-      return map.size;
-    },
-    clear() {
-      map.clear();
-    },
-    getItem(k: string) {
-      return map.has(k) ? map.get(k)! : null;
-    },
-    key(i: number) {
-      return Array.from(map.keys())[i] ?? null;
-    },
-    removeItem(k: string) {
-      map.delete(k);
-    },
-    setItem(k: string, v: string) {
-      map.set(k, String(v));
-    },
-  };
-}
+import { makeMemoryStorage } from "./memoryStorage";
 
 function makeNode(overrides: Partial<TrackrNode> & { id: number }): TrackrNode {
   return {

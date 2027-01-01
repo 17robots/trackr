@@ -53,7 +53,6 @@ export function VaultsServersTab(props: VaultsServersTabProps) {
   const [confirmDeleteWsId, setConfirmDeleteWsId] = createSignal<number | null>(null);
   const [newWorkspaceName, setNewWorkspaceName] = createSignal("");
   const [highlightVaults, setHighlightVaults] = createSignal(Boolean(props.initialHighlight));
-  const [, setTokenTick] = createSignal(0);
   const [currentUser, setCurrentUser] = createSignal<ServerUser | null>(null);
   let vaultsSectionEl: HTMLDivElement | undefined;
 
@@ -167,7 +166,6 @@ export function VaultsServersTab(props: VaultsServersTabProps) {
                       props.onConnectTo(currentOrigin());
                     }
                     props.onRemoveServer(srv.origin);
-                    setTokenTick((n) => n + 1);
                   }}
                   onLoggedOut={() => {
                     if (serverOrigin(props.activeUrl) === srv.origin && currentOrigin()) {
@@ -177,7 +175,6 @@ export function VaultsServersTab(props: VaultsServersTabProps) {
                       props.onConnectTo(currentOrigin());
                     }
                   }}
-                  onTokenChanged={() => setTokenTick((n) => n + 1)}
                 />
               )}
             </For>

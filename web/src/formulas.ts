@@ -569,21 +569,15 @@ interface EvalBudget {
 function isSafeQuantifiedAlternation(inner: string): boolean {
   const branches: string[] = [];
   let cur = "";
-  let depth = 0;
-  let inClass = false;
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
     if (ch === "\\") {
       // Any escape shorthand (\w, \d, \s, etc.) or escape inside quantified alternation -> reject
       return false;
     }
-    if (inClass) {
-      if (ch === "]") inClass = false;
-      return false;
-    }
     if (ch === "[") return false;
     if (ch === "(" || ch === ")") return false;
-    if (ch === "|" && depth === 0) {
+    if (ch === "|") {
       branches.push(cur);
       cur = "";
       continue;

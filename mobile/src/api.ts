@@ -1938,20 +1938,4 @@ export const trackrApi = {
       { method: "DELETE", token: server.token },
     );
   },
-
-  hybridSearch(
-    server: SavedServer,
-    wsId: number,
-    query: string,
-    limit = 30,
-  ): Promise<{
-    nodes: TrackrNode[];
-    mode?: string;
-    scores?: Record<number, number>;
-  }> {
-    return jsonRequest(
-      `${vaultApiBase(server)}/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(query)}&mode=hybrid&limit=${limit}`,
-      { token: server.token },
-    );
-  },
 };

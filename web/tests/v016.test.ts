@@ -23,30 +23,11 @@ import {
 } from "../src/app/offlineEdits";
 import { oauthStartUrl, takeAuthFeedbackFromHash } from "../src/servers";
 import type { TrackrClient, TrackrNode } from "../src/api";
+import { makeMemoryStorage } from "./memoryStorage";
 
 // Simple in-memory localStorage polyfill for Bun unit tests
-const memStore = new Map<string, string>();
 if (typeof globalThis.localStorage === "undefined") {
-  (globalThis as unknown as { localStorage: Storage }).localStorage = {
-    get length() {
-      return memStore.size;
-    },
-    clear() {
-      memStore.clear();
-    },
-    getItem(k: string) {
-      return memStore.has(k) ? memStore.get(k)! : null;
-    },
-    key(i: number) {
-      return Array.from(memStore.keys())[i] ?? null;
-    },
-    removeItem(k: string) {
-      memStore.delete(k);
-    },
-    setItem(k: string, v: string) {
-      memStore.set(k, String(v));
-    },
-  };
+  (globalThis as unknown as { localStorage: Storage }).localStorage = makeMemoryStorage();
 }
 
 beforeEach(() => {
@@ -72,6 +53,28 @@ describe("QR code generator (web/src/qr.ts)", () => {
     expect(uri).not.toBeNull();
     expect(uri!.startsWith("data:image/svg+xml;utf8,")).toBe(true);
     expect(decodeURIComponent(uri!)).toContain("<svg");
+  });
+
+  it("places both copies of ISO/IEC 18004 format bits identically (including bottom-left)", () => {
+    for (const payload of ["hello", "https://example-host.tail000000.ts.net", "https://cloud.trackr.app/#invite=abc1234567"]) {
+      const m = encodeQrMatrix(payload);
+      expect(m).not.toBeNull();
+      const { size: n, modules } = m!;
+      // Copy 1 (top-left): bits 14..0
+      const copy1: number[] = [];
+      for (let i = 0; i <= 5; i++) copy1.push(modules[8 * n + i]);
+      copy1.push(modules[8 * n + 7]);
+      copy1.push(modules[8 * n + 8]);
+      copy1.push(modules[7 * n + 8]);
+      for (let i = 5; i >= 0; i--) copy1.push(modules[i * n + 8]);
+      // Copy 2 (bottom-left bits 14..8 from row n-1 upward, then top-right bits 7..0 from col n-8 rightward)
+      const copy2: number[] = [];
+      for (let i = 0; i < 7; i++) copy2.push(modules[(n - 1 - i) * n + 8]);
+      for (let i = 7; i >= 0; i--) copy2.push(modules[8 * n + (n - 1 - i)]);
+      expect(copy2).toEqual(copy1);
+      // Dark module at (n - 8, 8)
+      expect(modules[(n - 8) * n + 8]).toBe(1);
+    }
   });
 
   it("returns null gracefully when payload exceeds Version 10 capacity", () => {

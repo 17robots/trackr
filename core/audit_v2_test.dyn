@@ -688,7 +688,10 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
       testing.expect(false, "create_redacted_backup_kind failed")
       return
     }
-    rbk := open_sqlite(redacted.path) catch { return }
+    rbk := open_sqlite(redacted.path) catch {
+      testing.expect(false, "open_sqlite on redacted backup failed")
+      return
+    }
     defer close_engine(rbk)
     r_runs := orm.one_sql<V2CountRow>(&rbk.db, "SELECT COUNT(*) AS n FROM automation_runs") catch .{}
     r_secs := orm.one_sql<V2CountRow>(&rbk.db, "SELECT COUNT(*) AS n FROM secrets") catch .{}
@@ -726,7 +729,10 @@ pub fn test_v2_bug05_bug06_bug07_bug14_perf02_core_integrity() {
     }
     bad_update_json := "{\"version\":2,\"name\":\"BadUpd\",\"enabled\":true,\"trigger\":{\"kind\":\"manual\"},\"steps\":[{\"kind\":\"update_item\",\"target\":\"item\",\"props\":{\"priority\":\"high\",\"status\":\"bogus\"}}]}"
     bad_blk := upsert_block(eng, .{ workspace_id: ws.id, container_id: host_auto.id, kind: "automation", config_dcf: strings.format("automation_json = {}", dcf_str_lit(bad_update_json)) }, "owner") catch .{}
-    bad_def := parse_automation(bad_blk) catch { return }
+    bad_def := parse_automation(bad_blk) catch {
+      testing.expect(false, "parse_automation failed")
+      return
+    }
     bad_run := run_automation(eng, &gate, .{ workspace_id: ws.id, def: bad_def, trigger_kind: "manual", item_id: strict_node.id })
     testing.expect(bad_run.status == "error", "invalid multi-prop update fails cleanly")
     testing.expect(strings.contains(bad_run.summary, "status"), "diagnostic identifies exact failing field 'status' without SAVEPOINT tx error")

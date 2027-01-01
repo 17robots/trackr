@@ -1165,17 +1165,6 @@ export function GlobalSearchModal(props: GlobalSearchModalProps) {
                   );
                 }}
               </For>
-              <Show when={remainingHitCount() > 0}>
-                <div style="padding: 10px 12px; text-align: center">
-                  <button
-                    type="button"
-                    class="btn compact"
-                    onClick={() => setResultsLimit((n) => n + SEARCH_RESULTS_PAGE_SIZE)}
-                  >
-                    Show more results ({remainingHitCount()} remaining)
-                  </button>
-                </div>
-              </Show>
             </Show>
           </div>
         </Show>

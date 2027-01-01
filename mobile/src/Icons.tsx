@@ -273,15 +273,6 @@ export const IconX = memo(function IconX(p: IconProps) {
   );
 });
 
-export const IconCamera = memo(function IconCamera(p: IconProps) {
-  return (
-    <Svg {...baseProps(p)}>
-      <Path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-      <Circle cx="12" cy="13" r="4" />
-    </Svg>
-  );
-});
-
 export const IconImage = memo(function IconImage(p: IconProps) {
   return (
     <Svg {...baseProps(p)}>
@@ -425,24 +416,6 @@ export const IconChevronsUpDown = memo(function IconChevronsUpDown(p: IconProps)
   return (
     <Svg {...baseProps(p, 15)}>
       <Path d="M7 15l5 5 5-5M7 9l5-5 5 5" />
-    </Svg>
-  );
-});
-
-export const IconPagesNav = memo(function IconPagesNav(p: IconProps) {
-  return (
-    <Svg {...baseProps(p, 19)}>
-      <Path d="M4 6.5h16M4 12h16M4 17.5h11" />
-    </Svg>
-  );
-});
-
-export const IconDailyNav = memo(function IconDailyNav(p: IconProps) {
-  return (
-    <Svg {...baseProps(p, 19)}>
-      <Rect x="3.5" y="5" width="17" height="15.5" rx="2.5" />
-      <Path d="M8 3v3.5M16 3v3.5M3.5 10h17" />
-      <Circle cx="12" cy="15" r="1.4" fill={p.color ?? "#f1f1f3"} stroke="none" />
     </Svg>
   );
 });

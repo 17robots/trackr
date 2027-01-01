@@ -1,7 +1,5 @@
 import * as Clipboard from "expo-clipboard";
-import type { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
-import * as Sharing from "expo-sharing";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -21,7 +19,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { trackrApi } from "./api";
 import { BottomSheet } from "./BottomSheet";
-import { cleanupTempExportFile, writeTempExportFile } from "./cache";
+import { shareTempExportFile } from "./shareTempExport";
 import {
   IconAlertCircle,
   IconArrowLeft,
@@ -447,7 +445,6 @@ export function ReportStudioModal({
     if (!server || !workspaceId || !existingBlock || renderingServer) return;
     setRenderingServer(true);
     setError("");
-    let out: File | null = null;
     try {
       if (saveFirst) {
         const cleanName = name.trim();
@@ -468,7 +465,6 @@ export function ReportStudioModal({
         params: expandedParams,
       });
       const filename = res.filename || `${name || "report"}.${kind}`;
-      out = await writeTempExportFile("studio", filename, res.bytes);
       const ext = (filename.split(".").pop() || kind || "").toLowerCase();
       const mimeType =
         ext === "pdf"
@@ -482,18 +478,10 @@ export function ReportStudioModal({
                 : ext === "json"
                   ? "application/json"
                   : "application/octet-stream";
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(out.uri, {
-          mimeType,
-          dialogTitle: filename,
-        });
-      } else {
-        await Share.share({ url: out.uri, title: filename });
-      }
+      await shareTempExportFile({ prefix: "studio", filename, bytes: res.bytes, mimeType });
     } catch (e) {
       setError(e instanceof Error ? e.message : "Server render failed");
     } finally {
-      cleanupTempExportFile(out);
       setRenderingServer(false);
     }
   };

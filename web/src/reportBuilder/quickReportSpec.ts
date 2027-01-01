@@ -17,7 +17,6 @@ export interface QuickReportTemplateMeta {
   icon: string;
   label: string;
   description: string;
-  defaultName: string;
   defaultKind: ReportKind;
   blueprint: ReportBlueprintId;
 }
@@ -28,7 +27,6 @@ export const QUICK_REPORT_TEMPLATES: QuickReportTemplateMeta[] = [
     icon: "Σ",
     label: "Summary Table",
     description: "Clean data table with automatic counts and totals",
-    defaultName: "Summary Report",
     defaultKind: "pdf",
     blueprint: "report",
   },
@@ -37,7 +35,6 @@ export const QUICK_REPORT_TEMPLATES: QuickReportTemplateMeta[] = [
     icon: "▣",
     label: "Invoice",
     description: "Line items, subtotal, tax & grand total",
-    defaultName: "Invoice",
     defaultKind: "pdf",
     blueprint: "invoice",
   },
@@ -46,7 +43,6 @@ export const QUICK_REPORT_TEMPLATES: QuickReportTemplateMeta[] = [
     icon: "⊞",
     label: "Work Log",
     description: "Date-filtered entries with total hours or counts",
-    defaultName: "Work Log",
     defaultKind: "pdf",
     blueprint: "timesheet",
   },
@@ -55,7 +51,6 @@ export const QUICK_REPORT_TEMPLATES: QuickReportTemplateMeta[] = [
     icon: "☰",
     label: "Notes Digest",
     description: "Readable list of pages with optional full note bodies",
-    defaultName: "Notes Digest",
     defaultKind: "pdf",
     blueprint: "blank",
   },
@@ -132,13 +127,6 @@ export function buildQuickReportSpec(
     const ff = (opts.filterField || "").trim();
     const fv = (opts.filterValue || "").trim();
     let nextRules = Array.isArray(primarySource.filterRules) ? [...primarySource.filterRules] : [];
-    // Clear legacy single-field properties so everything lives cleanly in filterRules.
-    primarySource.dateField = undefined;
-    primarySource.startDateParam = undefined;
-    primarySource.endDateParam = undefined;
-    primarySource.filterField = undefined;
-    primarySource.filterValue = undefined;
-    primarySource.filterParam = undefined;
 
     if (ff && fv) {
       nextRules = nextRules.filter((r) => !(r.field === ff && r.op === "is"));

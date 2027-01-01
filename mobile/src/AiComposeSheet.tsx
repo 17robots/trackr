@@ -126,6 +126,7 @@ export function AiComposeSheet({
     } else {
       abortRef.current?.abort();
       abortRef.current = null;
+      setBusy(false);
     }
   }, [visible, selectedText]);
 
@@ -208,7 +209,7 @@ export function AiComposeSheet({
         },
         { signal: controller.signal },
       );
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || abortRef.current !== controller) return;
       if (!res.ok) {
         setError(res.error || "AI request failed.");
       } else {
@@ -218,6 +219,7 @@ export function AiComposeSheet({
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       }
     } catch (err) {
+      if (abortRef.current !== controller) return;
       if (controller.signal.aborted || isAbortError(err)) {
         setError("Generation cancelled.");
       } else {
@@ -226,8 +228,8 @@ export function AiComposeSheet({
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
+        setBusy(false);
       }
-      setBusy(false);
     }
   };
 

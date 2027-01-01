@@ -118,12 +118,6 @@ export function PageModalsGroup() {
     handleMergeIntoPage,
   } = ctx;
 
-  // A collection's title, for labelling its row templates in a template picker.
-  const collectionTitle = (id: number): string => {
-    const blk = allBlocks().find((b) => b.id === id);
-    return blk ? parseFlatDcf(blk.config_dcf).title || "a collection" : "a collection";
-  };
-
   const peekView = (n: TrackrNode): PageView => {
     if (isCanvasPageNode(n)) return "canvas";
     if (isCollectionPage(n)) return "collection";
@@ -232,7 +226,6 @@ export function PageModalsGroup() {
               fromTemplate={cm().fromTemplate}
               models={models()}
               pageTemplates={pageTemplates()}
-              collectionTitle={collectionTitle}
               error={modalError()}
               onClose={() => setNewPageModal(null)}
               onSubmit={(title, choice) => submitNewPageModal(cm, title, choice)}
@@ -263,8 +256,6 @@ export function PageModalsGroup() {
                 extraFields={cm().extraFields}
                 initialProps={cm().initialProps}
                 itemTemplates={templates()}
-                collectionBlockId={cm().collectionBlockId ?? null}
-                collectionTitle={collectionTitle}
                 defaultTemplateId={cm().defaultTemplateId}
                 startBlank={cm().startBlank}
                 initialView={cm().initialView}

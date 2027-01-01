@@ -154,12 +154,6 @@ export function NoteComposerModal(props: NoteComposerModalProps) {
         aria-modal="true"
         aria-label={isExtract() ? "Extract to new page" : "Merge page into another"}
         onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            props.onClose();
-          }
-        }}
       >
         <Show
           when={props.state.mode === "extract" ? props.state : null}

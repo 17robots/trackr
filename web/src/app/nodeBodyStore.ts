@@ -10,7 +10,6 @@ import {
   bumpBodyLinksRev,
   bumpBodyMutationRev,
   peekBodyLinksRev,
-  peekBodyMutationRev as peekSharedBodyMutationRev,
   shallowArrayEqual,
   shallowRecordEqual,
 } from "../reactive";
@@ -90,16 +89,6 @@ export function peekBodyLinksVersion(): number {
 /** Reactive lightweight version counter (never bumped on keystrokes). */
 export function bodyVersion(): number {
   return bodyVersionSignal();
-}
-
-/** Non-reactive read of `bodyVersion`. */
-export function peekBodyVersion(): number {
-  return bodyVersionNum;
-}
-
-/** Non-reactive monotonic revision incremented on any body mutation in the store. */
-export function peekBodyMutationRev(): number {
-  return peekSharedBodyMutationRev();
 }
 
 function ensureSignal(

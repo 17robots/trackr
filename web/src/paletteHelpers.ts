@@ -2,8 +2,6 @@ import { isTemplateNode, isTrashedNode, parseNodeAliases, type PageBlock, type F
 import { addDays, isoDate } from "./dates";
 import { loadVaultItem, saveVaultItem } from "./workspacePrefs";
 
-export type CaptureCreateKind = "page" | "canvas" | "collection" | "item";
-
 export interface CaptureCollectionTarget {
   block: PageBlock;
   title: string;

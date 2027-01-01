@@ -91,8 +91,8 @@ export const BASE_SLASH_COMMANDS: SlashCommandItem[] = [
   { id: "table", category: "Blocks", label: "Markdown table", hint: "| col |", icon: "⊞", keywords: "table grid markdown", block: true, insert: () => ({ text: "| Column 1 | Column 2 |\n| :--- | :--- |\n|  |  |", cursorOffset: 2 }) },
   { id: "footnote", category: "Blocks", label: "Footnote", hint: "[^1]", icon: "¹", keywords: "footnote reference note citation", insert: () => ({ text: "[^1]\n\n[^1]: " }) },
   { id: "comment", category: "Blocks", label: "Hidden comment", hint: "%%", icon: "◌", keywords: "comment hidden author note", insert: () => ({ text: "%%  %%", cursorOffset: 3 }) },
-  { id: "today", category: "Blocks", label: "Today's date", hint: todayIso(), icon: "◷", keywords: "today date now", insert: () => ({ text: todayIso() }) },
-  { id: "time", category: "Blocks", label: "Current time", hint: currentTimeFormatted(), icon: "◷", keywords: "time clock now hour minute timestamp", insert: () => ({ text: currentTimeFormatted() }) },
+  { id: "today", category: "Blocks", label: "Today's date", get hint() { return todayIso(); }, icon: "◷", keywords: "today date now", insert: () => ({ text: todayIso() }) },
+  { id: "time", category: "Blocks", label: "Current time", get hint() { return currentTimeFormatted(); }, icon: "◷", keywords: "time clock now hour minute timestamp", insert: () => ({ text: currentTimeFormatted() }) },
 ];
 
 /**

@@ -23,10 +23,9 @@ import { createKeySelector, createSetSelector, shallowArrayEqual } from "../reac
 import { groupValueForColumn, UNASSIGNED_GROUP } from "../collectionEngine";
 import { BLOCK_DRAG_TYPE, isDragLeavingElement, readDraggedNodeIds } from "../dragTransfer";
 import type { Automation } from "../automations/model";
-import { virtualSliceWindow } from "./collectionHelpers";
+import { findFocusedIndex, virtualSliceWindow } from "./collectionHelpers";
 import { createElementScrollWindow } from "./tableVirtualization";
-import { rowActionNeedsIcon } from "./rowActions";
-import { IconPlay } from "../Icons";
+import { RowActionsStrip } from "./RowActionsStrip";
 
 const VIRTUAL_BOARD_COL_MIN = 80;
 const SWIMLANE_CELL_PAGE_SIZE = 24;
@@ -620,28 +619,12 @@ export function BoardView(props: BoardViewProps) {
             </Show>
           </div>
         </Show>
-        <Show when={rowActions().length > 0}>
-          <div class="row-actions-strip card-row-actions" onClick={(e) => e.stopPropagation()}>
-            <For each={rowActions()}>
-              {(a) => (
-                <button
-                  type="button"
-                  class="row-action-btn"
-                  title={a.description || `Run “${a.name}” on ${n.title}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    props.onRunRowAction?.(a, n);
-                  }}
-                >
-                  <Show when={rowActionNeedsIcon(a.name)}>
-                    <span class="row-action-glyph"><IconPlay size={10} /></span>
-                  </Show>
-                  <span>{a.name}</span>
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
+        <RowActionsStrip
+          actions={rowActions()}
+          node={n}
+          class="card-row-actions"
+          onRun={props.onRunRowAction}
+        />
       </div>
     );
   }
@@ -749,13 +732,12 @@ export function BoardView(props: BoardViewProps) {
                             const all = cellItems();
                             const baseLimit = swimlaneCellLimits()[cellKey()] ?? SWIMLANE_CELL_PAGE_SIZE;
                             if (all.length <= baseLimit) return all;
-                            const fid = props.focusedNodeId;
-                            const focusIdx =
-                              fid !== undefined
-                                ? fid !== null
-                                  ? all.findIndex((n) => n.id === fid)
-                                  : -1
-                                : all.findIndex((n) => props.isRowFocused(n.id));
+                            const focusIdx = findFocusedIndex(
+                              all,
+                              props.focusedNodeId,
+                              props.isRowFocused,
+                              (n) => n.id,
+                            );
                             const effLimit =
                               focusIdx >= baseLimit ? Math.min(all.length, focusIdx + 4) : baseLimit;
                             return all.slice(0, effLimit);
@@ -918,13 +900,12 @@ export function BoardView(props: BoardViewProps) {
               if (list.length < VIRTUAL_BOARD_COL_MIN) {
                 return { items: list, topPad: 0, bottomPad: 0 };
               }
-              const fid = props.focusedNodeId;
-              const focusIdx =
-                fid !== undefined
-                  ? fid !== null
-                    ? list.findIndex((n) => n.id === fid)
-                    : -1
-                  : list.findIndex((n) => props.isRowFocused(n.id));
+              const focusIdx = findFocusedIndex(
+                list,
+                props.focusedNodeId,
+                props.isRowFocused,
+                (n) => n.id,
+              );
               return virtualSliceWindow(
                 list,
                 colScroll.viewportHeight(),

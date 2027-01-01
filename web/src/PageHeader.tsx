@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
 import { computeAnchoredPopoverStyle } from "./anchoredPopover";
 import { MobileSheetPortal } from "./MobileSheetPortal";
@@ -141,48 +141,31 @@ export function PageHeader(props: PageHeaderProps) {
   let coverFileInput: HTMLInputElement | undefined;
   let descInputEl: HTMLInputElement | undefined;
 
-  let lastModelTick = props.modelPickerTick ?? 0;
-  createEffect(
-    () => props.modelPickerTick ?? 0,
-    (tick) => {
-      if (tick === lastModelTick) return;
-      lastModelTick = tick;
-      setModelPickerOpen(!modelPickerOpen());
-    },
-  );
+  function watchTick(getTick: () => number | undefined, onTick: () => void) {
+    let last = getTick() ?? 0;
+    createEffect(
+      () => getTick() ?? 0,
+      (tick) => {
+        if (tick === last) return;
+        last = tick;
+        onTick();
+      },
+    );
+  }
 
-  let lastCoverTick = props.coverPickerTick ?? 0;
-  createEffect(
-    () => props.coverPickerTick ?? 0,
-    (tick) => {
-      if (tick === lastCoverTick) return;
-      lastCoverTick = tick;
-      setCoverUrlDraft(typeof props.node.props.cover === "string" && !props.node.props.cover.startsWith("gradient:") ? props.node.props.cover : "");
-      setCoverPickerOpen(true);
-    },
-  );
-
-  let lastIconTick = props.iconPickerTick ?? 0;
-  createEffect(
-    () => props.iconPickerTick ?? 0,
-    (tick) => {
-      if (tick === lastIconTick) return;
-      lastIconTick = tick;
-      setCustomIconDraft("");
-      setIconPickerOpen(true);
-    },
-  );
-
-  let lastDescTick = props.descEditTick ?? 0;
-  createEffect(
-    () => props.descEditTick ?? 0,
-    (tick) => {
-      if (tick === lastDescTick) return;
-      lastDescTick = tick;
-      setDescDraft(description());
-      queueMicrotask(() => descInputEl?.focus());
-    },
-  );
+  watchTick(() => props.modelPickerTick, () => setModelPickerOpen(!modelPickerOpen()));
+  watchTick(() => props.coverPickerTick, () => {
+    setCoverUrlDraft(typeof props.node.props.cover === "string" && !props.node.props.cover.startsWith("gradient:") ? props.node.props.cover : "");
+    setCoverPickerOpen(true);
+  });
+  watchTick(() => props.iconPickerTick, () => {
+    setCustomIconDraft("");
+    setIconPickerOpen(true);
+  });
+  watchTick(() => props.descEditTick, () => {
+    setDescDraft(description());
+    queueMicrotask(() => descInputEl?.focus());
+  });
 
   let lastNodeId = props.node.id;
   createEffect(
@@ -618,10 +601,16 @@ export function PageHeader(props: PageHeaderProps) {
               const [dragPos, setDragPos] = createSignal(savedCoverPos());
               let dragStartY = 0;
               let dragStartPos = 50;
+              let detachDrag: (() => void) | null = null;
+              onCleanup(() => {
+                detachDrag?.();
+                detachDrag = null;
+              });
 
               function onCoverPointerDown(e: PointerEvent) {
                 if (!repositioning()) return;
                 e.preventDefault();
+                detachDrag?.();
                 dragStartY = e.clientY;
                 dragStartPos = dragPos();
                 const onMove = (ev: PointerEvent) => {
@@ -629,12 +618,16 @@ export function PageHeader(props: PageHeaderProps) {
                   const next = Math.max(0, Math.min(100, Math.round(dragStartPos - dy * 0.45)));
                   setDragPos(next);
                 };
-                const onUp = () => {
+                const detach = () => {
                   window.removeEventListener("pointermove", onMove);
-                  window.removeEventListener("pointerup", onUp);
+                  window.removeEventListener("pointerup", detach);
+                  window.removeEventListener("pointercancel", detach);
+                  if (detachDrag === detach) detachDrag = null;
                 };
+                detachDrag = detach;
                 window.addEventListener("pointermove", onMove);
-                window.addEventListener("pointerup", onUp);
+                window.addEventListener("pointerup", detach);
+                window.addEventListener("pointercancel", detach);
               }
 
               return (

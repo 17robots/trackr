@@ -131,10 +131,6 @@ pub fn ensure_connection_tables(db: *const orm.Db) !io.IoErr in region {
   try ensure_integration_tables(db)
 }
 
-pub fn valid_connection_name(name: str) bool {
-  return valid_secret_name(name)
-}
-
 pub fn provider_defaults(provider: str) ProviderDefaults {
   case provider {
     "outlook" => {
@@ -227,7 +223,7 @@ pub fn get_connection_by_id(eng: *const Engine, workspace_id: i64, id: i64) Conn
 
 pub fn upsert_connection(eng: *Engine, workspace_id: i64, input: UpsertConnection) ConnectionInfo!io.IoErr in region {
   clean_name := strings.trim(input.name)
-  if !valid_connection_name(clean_name) { fail .InvalidInput }
+  if !valid_secret_name(clean_name) { fail .InvalidInput }
   prov := strings.trim(input.provider)
   if prov.len == 0 { prov = "custom" }
   auth := strings.trim(input.auth_kind)
@@ -357,6 +353,31 @@ pub fn resolve_connection_token(
   name: str,
   now_unix: i64,
 ) TokenResolution in region out {
+  return resolve_connection_token_impl(eng, gate, workspace_id, name, now_unix, false)
+}
+
+// Forces an OAuth2 refresh when refresh_token + token_url are configured,
+// returning the refresh error directly rather than falling back to an unexpired
+// access token. For connections without refresh capability, verifies the
+// current access token at now_unix. Caller must NOT hold lock.
+pub fn refresh_connection_token(
+  eng: *Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  name: str,
+  now_unix: i64,
+) TokenResolution in region out {
+  return resolve_connection_token_impl(eng, gate, workspace_id, name, now_unix, true)
+}
+
+fn resolve_connection_token_impl(
+  eng: *Engine,
+  gate: *sq.Gate,
+  workspace_id: i64,
+  name: str,
+  now_unix: i64,
+  force_refresh: bool,
+) TokenResolution in region out {
   clean := strings.trim(name)
   if clean.len == 0 { return .{ ok: false, error: "No connection named" } }
   sq.checkout(gate)
@@ -369,11 +390,12 @@ pub fn resolve_connection_token(
   if conn.auth_kind == "none" || (conn.provider == "ollama" && conn.access_token.len == 0) {
     return .{ ok: true, token: "", auth_kind: "none" }
   }
-  if conn.access_token.len > 0 && (conn.expires_at == 0 || conn.expires_at > now_unix + 60) {
+  has_refresh := conn.refresh_token.len > 0 && conn.token_url.len > 0
+  if (!force_refresh || !has_refresh) && conn.access_token.len > 0 && (conn.expires_at == 0 || conn.expires_at > now_unix + 60) {
     return .{ ok: true, token: conn.access_token, auth_kind: conn.auth_kind }
   }
 
-  if conn.refresh_token.len == 0 || conn.token_url.len == 0 {
+  if !has_refresh {
     if conn.access_token.len == 0 {
       return .{ ok: false, error: strings.format("Connection \"{}\" is not connected yet", clean) }
     }

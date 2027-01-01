@@ -272,9 +272,6 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
     const cursorTouches = (from: number, to: number) =>
       ranges.some((r) => r.from <= to && r.to >= from);
 
-    const cursorOnLine = (from: number, to: number) =>
-      ranges.some((r) => r.from <= to && r.to >= from);
-
     // Focus Mode (Active Paragraph Spotlight): find contiguous non-blank lines around main cursor
     const focusMode = Boolean(opts.isFocusMode?.());
     let focusStartLine = -1;
@@ -316,7 +313,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
       const out = inView ? decos : offscreen;
       offscreen.length = 0;
       const focusActive = focusMode && ln >= focusStartLine && ln <= focusEndLine;
-      const onLine = cursorOnLine(line.from, line.to);
+      const onLine = cursorTouches(line.from, line.to);
       // Fast per-line reuse for unchanged non-cursor lines (pure selectionSet / viewport scroll):
       // avoids re-running INLINE_TOKEN_RE / highlightCodeLine on every non-cursor line in viewport.
       const trimmed = text.trim();
@@ -572,8 +569,6 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
                     calloutParsed.tone,
                     calloutParsed.fold,
                     hasBody,
-                    line.from,
-                    line.to,
                     opts.onDocMutateSave,
                   ),
                 }).range(line.from, line.to),
@@ -636,7 +631,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
               if (!cursorTouches(markerFrom, markerTo)) {
                 out.push(
                   Decoration.replace({
-                    widget: new CheckboxWidget(checked, bracketPos, opts.onDocMutateSave),
+                    widget: new CheckboxWidget(checked, opts.onDocMutateSave),
                   }).range(markerFrom, markerTo),
                 );
               } else {
@@ -779,7 +774,6 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
                     target,
                     `¶ ${label}`,
                     targetExists(target),
-                    from,
                     openLinkOrHeading,
                   ),
                 }).range(from, to),
@@ -802,7 +796,6 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
                   target,
                   label,
                   targetExists(target),
-                  from,
                   openLinkOrHeading,
                 ),
               }).range(from, to),
@@ -826,7 +819,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
           if (!active) {
             out.push(
               Decoration.replace({
-                widget: new MathInlineWidget(expr, from),
+                widget: new MathInlineWidget(expr),
               }).range(from, to),
             );
           } else {
@@ -840,7 +833,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
           if (!active) {
             out.push(
               Decoration.replace({
-                widget: new FootnoteRefWidget(id, def?.text ?? "", def?.lineIdx ?? null, from),
+                widget: new FootnoteRefWidget(id, def?.text ?? "", def?.lineIdx ?? null),
               }).range(from, to),
             );
           } else {
@@ -915,7 +908,6 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
                     alt,
                     rawSrc,
                     resolvedSrc,
-                    from,
                     opts.onOpenLightbox,
                     opts.onDocMutateSave,
                   ),
@@ -938,7 +930,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
             if (!active) {
               out.push(
                 Decoration.replace({
-                  widget: new ExternalLinkWidget(label, resolvedHref, from),
+                  widget: new ExternalLinkWidget(label, resolvedHref),
                 }).range(from, to),
               );
             } else {
@@ -954,7 +946,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
             const label = href.replace(/^https?:\/\/(?:www\.)?/i, "").replace(/\/+$/, "");
             out.push(
               Decoration.replace({
-                widget: new ExternalLinkWidget(label || href, href, from),
+                widget: new ExternalLinkWidget(label || href, href),
               }).range(from, urlTo),
             );
           } else {
@@ -976,7 +968,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
           if (!active) {
             out.push(
               Decoration.replace({
-                widget: new TagWidget(tag, from, opts.onClickTag),
+                widget: new TagWidget(tag, opts.onClickTag),
               }).range(from, to),
             );
           } else {
@@ -1132,16 +1124,7 @@ export function createLivePreviewPlugin(opts: LivePreviewCallbacks): Extension {
         }
 
         this.lastDoc = update.state.doc;
-        if (
-          update.docChanged ||
-          update.selectionSet ||
-          update.viewportChanged ||
-          commentsChanged ||
-          focusChanged ||
-          externalChanged
-        ) {
-          this.decorations = buildDecorations(update.view, this.points, this.lineCache);
-        }
+        this.decorations = buildDecorations(update.view, this.points, this.lineCache);
       }
     },
     { decorations: (v) => v.decorations },

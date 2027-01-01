@@ -15,7 +15,7 @@ import {
 } from "../api";
 import type { BlockSurfaceProps } from "./blockSurface";
 import { isCollectionPage, type PageView } from "../pageView";
-import { isPageTile, pageTileDisplay, pageTileTargetId } from "../pageTile";
+import { isPageTile, pageTileTargetId } from "../pageTile";
 
 // Collection-block helpers: row templates, the Create form options, paste
 // targets and collapse.
@@ -118,31 +118,6 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     );
   }
 
-  function triggerAddNewForCollectionBlock(b: PageBlock): boolean {
-    let colBlk: PageBlock | null = null;
-    if (b.kind === "collection") {
-      colBlk = props.allBlocks.find((x) => x.id === b.id) ?? b;
-    } else if (isPageTile(b)) {
-      const target = linkedPageForBlock(cfgOf(b));
-      if (target && isCollectionPage(target)) {
-        colBlk = collectionBlockForPage(target.id) ?? null;
-      }
-    }
-    if (!colBlk) return false;
-    openCreateFormForCollection(colBlk);
-    return true;
-  }
-
-  function isCollapsibleCollectionBlock(b: PageBlock): boolean {
-    if (b.kind === "collection") return true;
-    if (isPageTile(b)) {
-      const c = cfgOf(b);
-      const linked = linkedPageForBlock(c);
-      return Boolean(linked && isCollectionPage(linked) && pageTileDisplay(c) !== "link");
-    }
-    return false;
-  }
-
   /** The current copy of a block: callers may hold an object from before a later commit. */
   function freshBlock(b: PageBlock): PageBlock {
     return props.allBlocks.find((x) => x.id === b.id) ?? b;
@@ -171,8 +146,6 @@ export function createCollectionBlockActions(deps: CollectionBlockDeps) {
     pasteIntoCollectionBlock,
     collectionTemplatesFor,
     openCreateFormForCollection,
-    triggerAddNewForCollectionBlock,
-    isCollapsibleCollectionBlock,
     toggleBlockCollapsed,
     updateBlockViews,
   };

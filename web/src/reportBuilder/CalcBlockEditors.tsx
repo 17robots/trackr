@@ -8,7 +8,7 @@ import {
   type ReportDocBlock,
   type ReportValueFormat,
 } from "../reportStudio";
-import type { StudioEditor } from "./studioHelpers";
+import { insertAtTextareaCursor, type StudioEditor } from "./studioHelpers";
 import { IconAlertTriangle } from "../Icons";
 
 export function CalculationsBlockEditor(props: { studio: StudioEditor; blk: Accessor<ReportDocBlock> }) {
@@ -72,20 +72,10 @@ export function CalculationsBlockEditor(props: { studio: StudioEditor; blk: Acce
               {(row) => {
                 const live = () => evaluated().calcResults[row().id];
                 let exprEl: HTMLTextAreaElement | undefined;
-                const insertExpr = (snippet: string) => {
-                  const cur = row().expr ?? "";
-                  const start = exprEl?.selectionStart ?? cur.length;
-                  const end = exprEl?.selectionEnd ?? cur.length;
-                  const next = cur.slice(0, start) + snippet + cur.slice(end);
-                  patchRow(row().id, { expr: next });
-                  queueMicrotask(() => {
-                    if (exprEl) {
-                      exprEl.focus();
-                      const pos = start + snippet.length;
-                      exprEl.setSelectionRange(pos, pos);
-                    }
-                  });
-                };
+                const insertExpr = (snippet: string) =>
+                  insertAtTextareaCursor(exprEl, row().expr ?? "", snippet, (expr) =>
+                    patchRow(row().id, { expr }),
+                  );
                 const availVars = () => {
                   const out: string[] = [];
                   for (const p of spec().params) {

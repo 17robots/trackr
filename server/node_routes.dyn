@@ -1224,16 +1224,17 @@ fn handle_list_all_blocks(res: *http.Response, req: *const http.Request, app: *S
       try send_json(res, 400, encode_error("invalid workspace id"))
       return
     }
-    blocks: []const core.ContainerBlock
+    blocks: []core.ContainerBlock
     ok := true
     {
       rlease := acquire_reader(app)
       defer release_reader(rlease)
       for _ in 0..1 {
-        blocks = core.list_all_blocks(rlease.engine, ws_id) catch {
+        raw_blocks := core.list_all_blocks(rlease.engine, ws_id) catch {
           ok = false
           break
         }
+        blocks = filter_blocks_by_acl(rlease.engine, ws_id, raw_blocks)
       }
     }
     if !ok {
@@ -1256,15 +1257,24 @@ fn handle_list_blocks(res: *http.Response, req: *const http.Request, app: *Serve
     }
     blocks: []const core.ContainerBlock
     ok := true
+    denied := false
     {
       rlease := acquire_reader(app)
       defer release_reader(rlease)
-      for _ in 0..1 {
-        blocks = core.list_blocks(rlease.engine, ws_id, cid) catch {
-          ok = false
-          break
+      if !caller_has_unrestricted_read() && !core.can_user_read_node(rlease.engine, ws_id, cid, current_vault_username(), false) {
+        denied = true
+      } else {
+        for _ in 0..1 {
+          blocks = core.list_blocks(rlease.engine, ws_id, cid) catch {
+            ok = false
+            break
+          }
         }
       }
+    }
+    if denied {
+      try send_json(res, 403, encode_error("access denied to this page"))
+      return
     }
     if !ok {
       try send_json(res, 500, encode_error("failed to list blocks"))

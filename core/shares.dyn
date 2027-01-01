@@ -248,10 +248,6 @@ pub fn verify_share_password(encoded: str, pw: str) bool {
   }
 }
 
-pub fn constant_time_str_eq(a: str, b: str) bool {
-  return crypto_core.equal_constant_time(a, b)
-}
-
 pub fn sign_share_unlock_cookie(site_key: str, password_hash: str) str in region {
   mac: [32]u8
   defer crypto_core.zeroize(mac[..])
@@ -263,7 +259,7 @@ pub fn verify_share_unlock_cookie(site_key: str, password_hash: str, cookie_val:
   if password_hash.len == 0 { return true }
   if cookie_val.len != 64 { return false }
   expected := sign_share_unlock_cookie(site_key, password_hash)
-  return constant_time_str_eq(expected, cookie_val)
+  return crypto_core.equal_constant_time(expected, cookie_val)
 }
 
 pub fn publish_now_iso() str in region {

@@ -172,8 +172,6 @@ function applyStructuredFilter(
   ) {
     return [];
   }
-  const nodesById = new Map<number, TrackrNode>();
-  for (const n of allNodes) nodesById.set(n.id, n);
 
   return nodes.filter((n) => {
     const propVal = n.props[field];

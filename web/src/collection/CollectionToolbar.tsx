@@ -284,10 +284,9 @@ export function CollectionToolbar(p: { ctx: CollectionCtx }) {
                   setOpenMenu("viewOptions");
                 }}
                 onClose={() => {
-                  const fromKeyboard = openMenu() === "newView" || openMenu() === "views";
                   setViewsEditPinned(false);
                   setOpenMenu(null);
-                  if (fromKeyboard) refocusCollection();
+                  refocusCollection();
                 }}
               />
             </MobileToolbarPopover>

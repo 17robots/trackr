@@ -198,28 +198,8 @@ export function TimelineView(props: TimelineViewProps) {
         e.preventDefault();
         e.stopPropagation();
         const delta = e.key === "ArrowLeft" ? -1 : 1;
-        const newStart = isoDate(addDays(curItem.start, delta));
         const finalEnd = addDays(curItem.end, delta);
-        const inlineRange = parseDateRange(curItem.node.props[props.startDateField]);
-        if (inlineRange?.end) {
-          const newEnd = isoDate(finalEnd);
-          applyProps(curItem.node, {
-            [props.startDateField]: formatDateRangeValue(
-              newStart,
-              newEnd,
-              inlineRange.startTime,
-              inlineRange.endTime,
-            ),
-          });
-        } else {
-          const patch: Record<string, PropValue> = {
-            [props.startDateField]: formatDateRangeValue(newStart, "", inlineRange?.startTime),
-          };
-          if (hasSeparateEndField() && nodeDate(curItem.node, props.endDateField)) {
-            patch[props.endDateField] = isoDate(finalEnd);
-          }
-          applyProps(curItem.node, patch);
-        }
+        applyShiftedDateRange(curItem.node, isoDate(addDays(curItem.start, delta)), isoDate(finalEnd));
         if (autoShiftOn() && activeDepField() && delta > 0) {
           applyCascadeShifts(curItem.node.id, finalEnd);
         }
@@ -518,23 +498,8 @@ export function TimelineView(props: TimelineViewProps) {
       }
 
       if (mode === "move" && final.deltaStart !== 0) {
-        const newStart = isoDate(addDays(item.start, final.deltaStart));
         const finalEnd = addDays(item.end, final.deltaEnd);
-        const inlineRange = parseDateRange(item.node.props[props.startDateField]);
-        if (inlineRange?.end) {
-          const newEnd = isoDate(finalEnd);
-          applyProps(item.node, {
-            [props.startDateField]: formatDateRangeValue(newStart, newEnd, inlineRange.startTime, inlineRange.endTime),
-          });
-        } else {
-          const patch: Record<string, PropValue> = {
-            [props.startDateField]: formatDateRangeValue(newStart, "", inlineRange?.startTime),
-          };
-          if (hasSeparateEndField() && nodeDate(item.node, props.endDateField)) {
-            patch[props.endDateField] = isoDate(finalEnd);
-          }
-          applyProps(item.node, patch);
-        }
+        applyShiftedDateRange(item.node, isoDate(addDays(item.start, final.deltaStart)), isoDate(finalEnd));
         if (autoShiftOn() && activeDepField() && final.deltaEnd > 0) {
           applyCascadeShifts(item.node.id, finalEnd);
         }
@@ -590,27 +555,29 @@ export function TimelineView(props: TimelineViewProps) {
     computeTimelineDependencies(partitioned().scheduled, activeDepField()),
   );
 
+  function applyShiftedDateRange(node: TrackrNode, newStart: string, newEnd: string) {
+    const inlineRange = parseDateRange(node.props[props.startDateField]);
+    if (inlineRange?.end) {
+      applyProps(node, {
+        [props.startDateField]: formatDateRangeValue(newStart, newEnd, inlineRange.startTime, inlineRange.endTime),
+      });
+    } else {
+      const patch: Record<string, PropValue> = {
+        [props.startDateField]: formatDateRangeValue(newStart, "", inlineRange?.startTime),
+      };
+      if (hasSeparateEndField() && nodeDate(node, props.endDateField)) {
+        patch[props.endDateField] = newEnd;
+      }
+      applyProps(node, patch);
+    }
+  }
+
   function applyCascadeShifts(movedId: number, newEnd: Date) {
     const field = activeDepField();
     if (!field) return;
     const shifts = computeDependencyCascadeShifts(partitioned().scheduled, movedId, newEnd, field);
     for (const s of shifts) {
-      const inlineRange = parseDateRange(s.node.props[props.startDateField]);
-      const ns = isoDate(s.nextStart);
-      const ne = isoDate(s.nextEnd);
-      if (inlineRange?.end) {
-        applyProps(s.node, {
-          [props.startDateField]: formatDateRangeValue(ns, ne, inlineRange.startTime, inlineRange.endTime),
-        });
-      } else {
-        const patch: Record<string, PropValue> = {
-          [props.startDateField]: formatDateRangeValue(ns, "", inlineRange?.startTime),
-        };
-        if (hasSeparateEndField() && nodeDate(s.node, props.endDateField)) {
-          patch[props.endDateField] = ne;
-        }
-        applyProps(s.node, patch);
-      }
+      applyShiftedDateRange(s.node, isoDate(s.nextStart), isoDate(s.nextEnd));
     }
   }
 

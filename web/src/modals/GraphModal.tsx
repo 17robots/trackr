@@ -81,13 +81,6 @@ import {
   isEdgeInViewport,
   isNodeInViewport,
 } from "../collectionViewsEngine";
-export {
-  computeGraphSpatialCellSize,
-  computeGraphSpread,
-  computeGraphViewportBounds,
-  isEdgeInViewport,
-  isNodeInViewport,
-};
 
 function clampNum(v: unknown, fallback: number, min: number, max: number): number {
   if (typeof v !== "number" || !Number.isFinite(v)) return fallback;

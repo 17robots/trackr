@@ -6,11 +6,8 @@ import {
   formatDatePreviewMeta,
   getQuickDatePresets,
   parseNaturalDateInput,
-  type QuickDatePreset,
 } from "./collection/naturalDate";
 import { WikilinkInput } from "./WikilinkText";
-
-export { getQuickDatePresets, parseNaturalDateInput, type QuickDatePreset };
 
 export function InlineTextEditor(p: {
   initialValue: string;

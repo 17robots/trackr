@@ -12,14 +12,14 @@ import {
 } from "../pageCovers";
 import { createSetSelector, shallowArrayEqual } from "../reactive";
 import {
+  findFocusedIndex,
   VIRTUAL_TABLE_MIN_ROWS,
   virtualSliceWindow,
   type CardPreviewSource,
   type ExtendedCardSize,
 } from "./collectionHelpers";
 import { createElementScrollWindow } from "./tableVirtualization";
-import { rowActionNeedsIcon } from "./rowActions";
-import { IconPlay } from "../Icons";
+import { RowActionsStrip } from "./RowActionsStrip";
 
 export interface CardsViewProps {
   visibleNodes: TrackrNode[];
@@ -75,13 +75,12 @@ export function CardsView(props: CardsViewProps) {
       const minCardW = props.cardSize === "lg" ? 290 : props.cardSize === "sm" ? 168 : 220;
       const cols = Math.max(1, Math.floor((cardsScroll.containerWidth() + 12) / (minCardW + 12)));
       const rowH = props.cardSize === "lg" ? 240 : props.cardSize === "sm" ? 150 : 185;
-      const fid = props.focusedNodeId;
-      const focusIdx =
-        fid !== undefined
-          ? fid !== null
-            ? nodes.findIndex((n) => n.id === fid)
-            : -1
-          : nodes.findIndex((n) => props.isRowFocused(n.id));
+      const focusIdx = findFocusedIndex(
+        nodes,
+        props.focusedNodeId,
+        props.isRowFocused,
+        (n) => n.id,
+      );
       return virtualSliceWindow(
         nodes,
         cardsScroll.viewportHeight(),
@@ -299,28 +298,12 @@ export function CardsView(props: CardsViewProps) {
                   </For>
                 </div>
               </Show>
-              <Show when={rowActions().length > 0}>
-                <div class="row-actions-strip card-row-actions" onClick={(e) => e.stopPropagation()}>
-                  <For each={rowActions()}>
-                    {(a) => (
-                      <button
-                        type="button"
-                        class="row-action-btn"
-                        title={a.description || `Run “${a.name}” on ${n.title}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          props.onRunRowAction?.(a, n);
-                        }}
-                      >
-                        <Show when={rowActionNeedsIcon(a.name)}>
-                          <span class="row-action-glyph"><IconPlay size={10} /></span>
-                        </Show>
-                        <span>{a.name}</span>
-                      </button>
-                    )}
-                  </For>
-                </div>
-              </Show>
+              <RowActionsStrip
+                actions={rowActions()}
+                node={n}
+                class="card-row-actions"
+                onRun={props.onRunRowAction}
+              />
             </div>
           );
         }}

@@ -809,6 +809,94 @@ export function AutomationEditorModal({
     </View>
   );
 
+  const numericDraftProps = (
+    key: string,
+    currentValue: number | undefined,
+    onCommit: (next: number | undefined) => void,
+    opts: { fallback: number; minBlur?: number; max?: number },
+  ) => ({
+    value: numDrafts[key] ?? String(currentValue ?? opts.fallback),
+    onChangeText: (v: string) => {
+      setNumDrafts((prev) => ({ ...prev, [key]: v }));
+      const trimmed = v.trim();
+      const parsed = Number(trimmed);
+      const rounded = Math.round(parsed);
+      onCommit(
+        trimmed === "" || !Number.isFinite(parsed) || parsed < 1
+          ? undefined
+          : opts.max !== undefined
+            ? Math.min(opts.max, rounded)
+            : rounded,
+      );
+    },
+    onBlur: () => {
+      const raw = numDrafts[key];
+      if (raw === undefined) return;
+      const parsed = Number(raw.trim());
+      let next = opts.fallback;
+      if (Number.isFinite(parsed) && parsed >= 1) {
+        next = Math.round(parsed);
+        if (opts.minBlur !== undefined) next = Math.max(opts.minBlur, next);
+        if (opts.max !== undefined) next = Math.min(opts.max, next);
+      }
+      onCommit(next);
+      setNumDrafts((prev) => {
+        const copy = { ...prev };
+        delete copy[key];
+        return copy;
+      });
+    },
+  });
+
+  const renderConnectionPicker = (opts: {
+    value: string | undefined;
+    onChange: (next: string | undefined) => void;
+    pickerTitle: string;
+    emptyLabel: string;
+    placeholder: string;
+    noneOptionLabel?: string;
+    singleLine?: boolean;
+  }) =>
+    connectionNames.length > 0 ? (
+      <Pressable
+        style={[
+          styles.selectRow,
+          { backgroundColor: theme.bgInput, borderColor: theme.border },
+        ]}
+        onPress={() =>
+          openPicker(
+            opts.pickerTitle,
+            [
+              ...(opts.noneOptionLabel ? [{ value: "", label: opts.noneOptionLabel }] : []),
+              ...connectionNames.map((n) => ({ value: n, label: n })),
+            ],
+            opts.value ?? "",
+            (val) => opts.onChange(val || undefined),
+          )
+        }
+      >
+        <Text
+          style={[styles.selectTxt, { color: theme.text }]}
+          numberOfLines={opts.singleLine ? 1 : undefined}
+        >
+          {opts.value || opts.emptyLabel}
+        </Text>
+        <IconChevronDown size={14} color={theme.textMuted} />
+      </Pressable>
+    ) : (
+      <TextInput
+        keyboardAppearance={theme.mode}
+        style={[
+          styles.input,
+          { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
+        ]}
+        value={opts.value ?? ""}
+        onChangeText={(v) => opts.onChange(v || undefined)}
+        placeholder={opts.placeholder}
+        placeholderTextColor={theme.textDim}
+      />
+    );
+
   /* ---- Reusable Key-Value Pairs Editor ---- */
   const renderPairsEditor = (
     pairs: Pair[],
@@ -1030,40 +1118,12 @@ export function AutomationEditorModal({
                   { width: 84, backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
                 ]}
                 keyboardType="numeric"
-                value={numDrafts[`match_limit:${st.uid}`] ?? String(st.match?.limit ?? 100)}
-                onChangeText={(v) => {
-                  const key = `match_limit:${st.uid}`;
-                  setNumDrafts((prev) => ({ ...prev, [key]: v }));
-                  const trimmed = v.trim();
-                  const parsed = Number(trimmed);
-                  updateStep(st.uid, {
-                    match: {
-                      ...(st.match ?? {}),
-                      limit:
-                        trimmed === "" || !Number.isFinite(parsed) || parsed < 1
-                          ? undefined
-                          : Math.min(1000, Math.round(parsed)),
-                    },
-                  });
-                }}
-                onBlur={() => {
-                  const key = `match_limit:${st.uid}`;
-                  const raw = numDrafts[key];
-                  if (raw === undefined) return;
-                  const parsed = Number(raw.trim());
-                  const clamped =
-                    Number.isFinite(parsed) && parsed >= 1
-                      ? Math.min(1000, Math.round(parsed))
-                      : 100;
-                  updateStep(st.uid, {
-                    match: { ...(st.match ?? {}), limit: clamped },
-                  });
-                  setNumDrafts((prev) => {
-                    const next = { ...prev };
-                    delete next[key];
-                    return next;
-                  });
-                }}
+                {...numericDraftProps(
+                  `match_limit:${st.uid}`,
+                  st.match?.limit,
+                  (limit) => updateStep(st.uid, { match: { ...(st.match ?? {}), limit } }),
+                  { fallback: 100, max: 1000 },
+                )}
               />
             </View>
 
@@ -1439,39 +1499,14 @@ export function AutomationEditorModal({
                           <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
                             CONNECTION
                           </Text>
-                          {connectionNames.length > 0 ? (
-                            <Pressable
-                              style={[
-                                styles.selectRow,
-                                { backgroundColor: theme.bgInput, borderColor: theme.border },
-                              ]}
-                              onPress={() =>
-                                openPicker(
-                                  "Choose Connection",
-                                  connectionNames.map((n) => ({ value: n, label: n })),
-                                  trigger.connection ?? "",
-                                  (val) => updateTrigger({ connection: val || undefined }),
-                                )
-                              }
-                            >
-                              <Text style={[styles.selectTxt, { color: theme.text }]} numberOfLines={1}>
-                                {trigger.connection || "Select a managed connection..."}
-                              </Text>
-                              <IconChevronDown size={14} color={theme.textMuted} />
-                            </Pressable>
-                          ) : (
-                            <TextInput
-                              keyboardAppearance={theme.mode}
-                              style={[
-                                styles.input,
-                                { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
-                              ]}
-                              value={trigger.connection ?? ""}
-                              onChangeText={(v) => updateTrigger({ connection: v || undefined })}
-                              placeholder="Connection name (e.g. Outlook)"
-                              placeholderTextColor={theme.textDim}
-                            />
-                          )}
+                          {renderConnectionPicker({
+                            value: trigger.connection,
+                            onChange: (connection) => updateTrigger({ connection }),
+                            pickerTitle: "Choose Connection",
+                            emptyLabel: "Select a managed connection...",
+                            placeholder: "Connection name (e.g. Outlook)",
+                            singleLine: true,
+                          })}
                         </>
                       )}
 
@@ -1485,31 +1520,12 @@ export function AutomationEditorModal({
                           { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
                         ]}
                         keyboardType="numeric"
-                        value={numDrafts.pollInterval ?? String(trigger.pollInterval ?? 15)}
-                        onChangeText={(v) => {
-                          setNumDrafts((prev) => ({ ...prev, pollInterval: v }));
-                          const trimmed = v.trim();
-                          const parsed = Number(trimmed);
-                          updateTrigger({
-                            pollInterval:
-                              trimmed === "" || !Number.isFinite(parsed) || parsed < 1
-                                ? undefined
-                                : Math.round(parsed),
-                          });
-                        }}
-                        onBlur={() => {
-                          const raw = numDrafts.pollInterval;
-                          if (raw === undefined) return;
-                          const parsed = Number(raw.trim());
-                          updateTrigger({
-                            pollInterval: Number.isFinite(parsed) && parsed >= 1 ? Math.round(parsed) : 15,
-                          });
-                          setNumDrafts((prev) => {
-                            const next = { ...prev };
-                            delete next.pollInterval;
-                            return next;
-                          });
-                        }}
+                        {...numericDraftProps(
+                          "pollInterval",
+                          trigger.pollInterval,
+                          (pollInterval) => updateTrigger({ pollInterval }),
+                          { fallback: 15 },
+                        )}
                         placeholder="15"
                         placeholderTextColor={theme.textDim}
                       />
@@ -1851,31 +1867,12 @@ export function AutomationEditorModal({
                               { width: 80, backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
                             ]}
                             keyboardType="numeric"
-                            value={numDrafts.scheduleInterval ?? String(trigger.interval ?? 60)}
-                            onChangeText={(v) => {
-                              setNumDrafts((prev) => ({ ...prev, scheduleInterval: v }));
-                              const trimmed = v.trim();
-                              const parsed = Number(trimmed);
-                              updateTrigger({
-                                interval:
-                                  trimmed === "" || !Number.isFinite(parsed) || parsed < 1
-                                    ? undefined
-                                    : Math.round(parsed),
-                              });
-                            }}
-                            onBlur={() => {
-                              const raw = numDrafts.scheduleInterval;
-                              if (raw === undefined) return;
-                              const parsed = Number(raw.trim());
-                              updateTrigger({
-                                interval: Number.isFinite(parsed) && parsed >= 1 ? Math.max(5, Math.round(parsed)) : 60,
-                              });
-                              setNumDrafts((prev) => {
-                                const next = { ...prev };
-                                delete next.scheduleInterval;
-                                return next;
-                              });
-                            }}
+                            {...numericDraftProps(
+                              "scheduleInterval",
+                              trigger.interval,
+                              (interval) => updateTrigger({ interval }),
+                              { fallback: 60, minBlur: 5 },
+                            )}
                           />
                           <Text style={[styles.switchLabel, { color: theme.textSoft }]}>
                             minutes (min 5)
@@ -3005,44 +3002,14 @@ export function AutomationEditorModal({
                                     <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
                                       MANAGED CONNECTION (OPTIONAL AUTO-AUTH)
                                     </Text>
-                                    {connectionNames.length > 0 ? (
-                                      <Pressable
-                                        style={[
-                                          styles.selectRow,
-                                          { backgroundColor: theme.bgInput, borderColor: theme.border },
-                                        ]}
-                                        onPress={() =>
-                                          openPicker(
-                                            "Managed Connection",
-                                            [
-                                              { value: "", label: "None (use headers / secrets)" },
-                                              ...connectionNames.map((n) => ({ value: n, label: n })),
-                                            ],
-                                            st.connection ?? "",
-                                            (val) => updateStep(st.uid, { connection: val || undefined }),
-                                          )
-                                        }
-                                      >
-                                        <Text style={[styles.selectTxt, { color: theme.text }]}>
-                                          {st.connection || "None (manual headers)"}
-                                        </Text>
-                                        <IconChevronDown size={14} color={theme.textMuted} />
-                                      </Pressable>
-                                    ) : (
-                                      <TextInput
-                                        keyboardAppearance={theme.mode}
-                                        style={[
-                                          styles.input,
-                                          { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
-                                        ]}
-                                        value={st.connection ?? ""}
-                                        onChangeText={(v) =>
-                                          updateStep(st.uid, { connection: v || undefined })
-                                        }
-                                        placeholder="Optional connection name (e.g. Outlook)"
-                                        placeholderTextColor={theme.textDim}
-                                      />
-                                    )}
+                                    {renderConnectionPicker({
+                                      value: st.connection,
+                                      onChange: (connection) => updateStep(st.uid, { connection }),
+                                      pickerTitle: "Managed Connection",
+                                      emptyLabel: "None (manual headers)",
+                                      noneOptionLabel: "None (use headers / secrets)",
+                                      placeholder: "Optional connection name (e.g. Outlook)",
+                                    })}
                                   </>
                                 ) : null}
 
@@ -3220,44 +3187,14 @@ export function AutomationEditorModal({
                                 <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
                                   MANAGED CONNECTION (OPTIONAL AUTO-AUTH)
                                 </Text>
-                                {connectionNames.length > 0 ? (
-                                  <Pressable
-                                    style={[
-                                      styles.selectRow,
-                                      { backgroundColor: theme.bgInput, borderColor: theme.border },
-                                    ]}
-                                    onPress={() =>
-                                      openPicker(
-                                        "Managed Connection",
-                                        [
-                                          { value: "", label: "None (use headers / secrets)" },
-                                          ...connectionNames.map((n) => ({ value: n, label: n })),
-                                        ],
-                                        st.connection ?? "",
-                                        (val) => updateStep(st.uid, { connection: val || undefined }),
-                                      )
-                                    }
-                                  >
-                                    <Text style={[styles.selectTxt, { color: theme.text }]}>
-                                      {st.connection || "None (manual headers)"}
-                                    </Text>
-                                    <IconChevronDown size={14} color={theme.textMuted} />
-                                  </Pressable>
-                                ) : (
-                                  <TextInput
-                                    keyboardAppearance={theme.mode}
-                                    style={[
-                                      styles.input,
-                                      { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
-                                    ]}
-                                    value={st.connection ?? ""}
-                                    onChangeText={(v) =>
-                                      updateStep(st.uid, { connection: v || undefined })
-                                    }
-                                    placeholder="Optional connection name (e.g. Outlook)"
-                                    placeholderTextColor={theme.textDim}
-                                  />
-                                )}
+                                {renderConnectionPicker({
+                                  value: st.connection,
+                                  onChange: (connection) => updateStep(st.uid, { connection }),
+                                  pickerTitle: "Managed Connection",
+                                  emptyLabel: "None (manual headers)",
+                                  noneOptionLabel: "None (use headers / secrets)",
+                                  placeholder: "Optional connection name (e.g. Outlook)",
+                                })}
 
                                 <Text style={[styles.label, { color: theme.textMuted, marginBottom: 0 }]}>
                                   JSON ENDPOINT URL
@@ -3311,33 +3248,12 @@ export function AutomationEditorModal({
                                         { backgroundColor: theme.bgInput, borderColor: theme.border, color: theme.text },
                                       ]}
                                       keyboardType="numeric"
-                                      value={numDrafts[`step_limit:${st.uid}`] ?? String(st.limit ?? 100)}
-                                      onChangeText={(v) => {
-                                        const key = `step_limit:${st.uid}`;
-                                        setNumDrafts((prev) => ({ ...prev, [key]: v }));
-                                        const trimmed = v.trim();
-                                        const parsed = Number(trimmed);
-                                        updateStep(st.uid, {
-                                          limit:
-                                            trimmed === "" || !Number.isFinite(parsed) || parsed < 1
-                                              ? undefined
-                                              : Math.round(parsed),
-                                        });
-                                      }}
-                                      onBlur={() => {
-                                        const key = `step_limit:${st.uid}`;
-                                        const raw = numDrafts[key];
-                                        if (raw === undefined) return;
-                                        const parsed = Number(raw.trim());
-                                        updateStep(st.uid, {
-                                          limit: Number.isFinite(parsed) && parsed >= 1 ? Math.round(parsed) : 100,
-                                        });
-                                        setNumDrafts((prev) => {
-                                          const next = { ...prev };
-                                          delete next[key];
-                                          return next;
-                                        });
-                                      }}
+                                      {...numericDraftProps(
+                                        `step_limit:${st.uid}`,
+                                        st.limit,
+                                        (limit) => updateStep(st.uid, { limit }),
+                                        { fallback: 100 },
+                                      )}
                                     />
                                   </View>
                                 </View>

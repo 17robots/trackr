@@ -564,6 +564,7 @@ export function CommandPaletteModal({
     onClose,
     onNewPage,
     onDailyNote,
+    onOpenTasks,
     onOpenBookmarks,
     onPageSettings,
     onAddBlock,

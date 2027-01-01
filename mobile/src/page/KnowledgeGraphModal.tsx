@@ -51,12 +51,9 @@ interface MobileNodeAliasCacheEntry {
 }
 interface MobileBaseGraphCache {
   bodyVersion: number;
-  activeItems: GraphNodeItem[];
-  activeItemById: Map<number, GraphNodeItem>;
-  baseEdges: GraphEdge[];
-  allItemsWithUnresolved: GraphNodeItem[];
-  allItemByIdWithUnresolved: Map<number, GraphNodeItem>;
-  allEdgesWithUnresolved: GraphEdge[];
+  items: GraphNodeItem[];
+  itemById: Map<number, GraphNodeItem>;
+  edges: GraphEdge[];
 }
 
 const mobileNodeLinkCache = new WeakMap<TrackrNode, MobileNodeLinkCacheEntry>();
@@ -153,17 +150,11 @@ function getOrBuildBaseGraph(
   let slot = mobileBaseGraphCache.get(allNodes);
   const existing = includeUnresolved ? slot?.unresolved : slot?.resolved;
   if (existing && existing.bodyVersion === bodyVersion) {
-    return includeUnresolved
-      ? {
-          items: existing.allItemsWithUnresolved,
-          itemById: existing.allItemByIdWithUnresolved,
-          edges: existing.allEdgesWithUnresolved,
-        }
-      : {
-          items: existing.activeItems,
-          itemById: existing.activeItemById,
-          edges: existing.baseEdges,
-        };
+    return {
+      items: existing.items,
+      itemById: existing.itemById,
+      edges: existing.edges,
+    };
   }
 
   const activeNodes = allNodes.filter(
@@ -235,12 +226,9 @@ function getOrBuildBaseGraph(
 
   const built: MobileBaseGraphCache = {
     bodyVersion,
-    activeItems: items,
-    activeItemById: itemById,
-    baseEdges: allEdges,
-    allItemsWithUnresolved: items,
-    allItemByIdWithUnresolved: itemById,
-    allEdgesWithUnresolved: allEdges,
+    items,
+    itemById,
+    edges: allEdges,
   };
   if (!slot) {
     slot = {};
@@ -678,7 +666,6 @@ const GraphSvgScene = React.memo(function GraphSvgScene({
 });
 
 interface InteractiveGraphStageProps {
-  visibleNodes: GraphNodeItem[];
   visibleEdges: GraphEdge[];
   layoutMap: Map<number, GraphNodePos>;
   currentNodeId?: number | null;
@@ -1118,7 +1105,6 @@ export function LocalGraphCanvas({
       </View>
 
       <InteractiveGraphStage
-        visibleNodes={visibleNodes}
         visibleEdges={visibleEdges}
         layoutMap={layoutMap}
         currentNodeId={currentNodeId}
@@ -1445,7 +1431,6 @@ export function KnowledgeGraphModal({
 
         {/* Interactive Pinch-to-Zoom SVG Graph Stage */}
         <InteractiveGraphStage
-          visibleNodes={visibleNodes}
           visibleEdges={visibleEdges}
           layoutMap={layoutMap}
           currentNodeId={currentNodeId}

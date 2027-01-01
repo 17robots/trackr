@@ -536,7 +536,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
           const resolved = resolveThemeId(savedLegacy);
           setThemeIdState(resolved);
           try {
-            f.write(
+            await f.write(
               JSON.stringify({
                 themeId: resolved,
                 uiScale: "comfortable",
@@ -566,7 +566,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       dailyNotesEnabled: boolean;
     }) => {
       try {
-        prefsFile().write(JSON.stringify(next));
+        void Promise.resolve(prefsFile().write(JSON.stringify(next))).catch(() => {
+          // ignore
+        });
       } catch {
         // ignore
       }
@@ -667,15 +669,4 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
 
 export function useTheme(): ThemeCtxValue {
   return useContext(ThemeCtx);
-}
-
-export type NamedStyles<T> = {
-  [P in keyof T]: RN.ViewStyle | RN.TextStyle | RN.ImageStyle;
-};
-
-export function useThemedStyles<T extends NamedStyles<T>>(
-  factory: (theme: ThemePalette) => T,
-): Readonly<T> {
-  const { theme } = useTheme();
-  return useMemo(() => RN.StyleSheet.create(factory(theme)), [theme, factory]);
 }

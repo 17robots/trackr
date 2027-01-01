@@ -42,8 +42,6 @@ export function NewPageModal(props: {
   fromTemplate?: boolean;
   models?: Model[];
   pageTemplates?: PageTemplate[];
-  /** A collection's title, for labelling its row templates. */
-  collectionTitle?: (blockId: number) => string;
   error: string;
   onClose: () => void;
   onSubmit: (title: string, choice: NewPageChoice) => Promise<void>;
@@ -174,7 +172,6 @@ export function NewPageModal(props: {
             <TemplatePicker
               templates={templates()}
               value={templates().some((t) => t.id === template()) ? template() : ""}
-              collectionTitle={props.collectionTitle}
               onChange={(id) => {
                 setTemplate(id);
                 setStarterAutoTitle("");

@@ -189,16 +189,6 @@ export function extractImageUrl(
   return null;
 }
 
-export function extractSnippet(body: string, limit = 120): string {
-  return (body || "")
-    .replace(/:::trackr-[^:\n]+:::/g, " ")
-    .replace(/[#*_`>\[\]]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, limit);
-}
-
-
 export const styles = StyleSheet.create({
   chipRow: { flexDirection: "row", gap: 6, paddingVertical: 2 },
   splitTabChip: {

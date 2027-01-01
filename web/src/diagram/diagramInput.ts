@@ -725,7 +725,7 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
       return;
     }
 
-    if (e.key === "Backspace" || e.key === "Delete" || e.key === "x") {
+    if (e.key === "Backspace" || e.key === "Delete" || (e.key === "x" && !mod && !e.altKey)) {
       if (selectedNodeIds().size > 0 || selectedEdgeId()) {
         e.preventDefault();
         actions.deleteSelection();
@@ -733,30 +733,30 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
       return;
     }
 
-    if (e.key === "f" || e.key === "0" || (e.shiftKey && e.key === "!")) {
+    if (!mod && !e.altKey && (e.key === "f" || e.key === "0" || (e.shiftKey && e.key === "!"))) {
       e.preventDefault();
       zoomToFit();
       return;
     }
 
-    if (e.key === "+" || e.key === "=") {
+    if (!mod && !e.altKey && (e.key === "+" || e.key === "=")) {
       e.preventDefault();
       zoomByFactor(1.2);
       return;
     }
-    if (e.key === "-") {
+    if (!mod && !e.altKey && e.key === "-") {
       e.preventDefault();
       zoomByFactor(1 / 1.2);
       return;
     }
 
-    if (e.key === "n" || e.key === "a") {
+    if (!mod && !e.altKey && (e.key === "n" || e.key === "a")) {
       e.preventDefault();
       actions.addTextCard(undefined, undefined, true);
       return;
     }
 
-    if (e.key === "g") {
+    if (!mod && !e.altKey && e.key === "g") {
       e.preventDefault();
       actions.addOrWrapGroup();
       return;
@@ -801,21 +801,22 @@ export function createDiagramKeyHandler(state: DiagramState, actions: DiagramAct
       }
     }
 
-    if (e.key === "Enter" || e.key === "i") {
+    if (e.key === "Enter" || (e.key === "i" && !mod && !e.altKey)) {
       const selIds = Array.from(selectedNodeIds());
       if (selIds.length === 1) {
         const node = nodeById().get(selIds[0]);
         if (node) {
-          e.preventDefault();
           if (node.type === "file" && node.file) {
+            e.preventDefault();
             deps().onOpenWikilink(canvasFileDisplayTitle(node.file), e.metaKey || e.ctrlKey);
-          } else {
+          } else if (!isReadOnly()) {
+            e.preventDefault();
             setEditingNodeId(node.id);
           }
           return;
         }
       }
-      if (selectedEdgeId()) {
+      if (selectedEdgeId() && !isReadOnly()) {
         const edge = doc().edges.find((ed) => ed.id === selectedEdgeId());
         if (edge) {
           e.preventDefault();

@@ -215,7 +215,7 @@ export function buildIcsCalendar(
     }
     if (!startIso) continue;
 
-    const time = extractNodeTime(n);
+    const time = extractNodeTime(n, dateField);
     lines.push("BEGIN:VEVENT");
     lines.push(`UID:trackr-node-${n.id}@trackr.local`);
     lines.push(`DTSTAMP:${nowStamp}`);

@@ -42,6 +42,7 @@ export async function runSyncAuthRowsSuite(ctx: E2eFullCtx) {
     pressDelete,
     pressUndo,
     confirmShown,
+    dragAndDrop,
   } = ctx;
 
   await test("91. [Login] A server open to other computers asks for an access token before showing the app", async () => {
@@ -888,23 +889,11 @@ export async function runSyncAuthRowsSuite(ctx: E2eFullCtx) {
     await until("the cell draws after a reload", cellText, (t) => t === "G141 para");
     await shot("g5-5-after-reload");
     // A text cell drags like a block: dropped on the right edge of A.
-    const dragged = await cdp.eval(`(async () => {
-      const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-      const grip = document.querySelector('.cm-embed-slot [data-block-id="-1"] > .doc-gutter-grip');
-      const target = document.querySelector('.cm-embed-slot [data-block-id="${a}"]');
-      if (!grip || !target) return 'missing';
-      const dt = new DataTransfer();
-      grip.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
-      await sleep(50);
-      const r = target.getBoundingClientRect();
-      const at = { clientX: r.left + r.width * 0.95, clientY: r.top + r.height / 2 };
-      target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
-      await sleep(50);
-      const hint = target.className;
-      target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
-      grip.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
-      return hint;
-    })()`);
+    const dragged = await dragAndDrop(
+      '.cm-embed-slot [data-block-id="-1"] > .doc-gutter-grip',
+      `.cm-embed-slot [data-block-id="${a}"]`,
+      { returnTargetClass: true },
+    );
     assert(String(dragged).includes("drop-right"), `a text cell drags onto a block's edge: ${dragged}`);
     await expectShape("the dropped cell is the right column", "[A|T] / para / intro / Notes on [[G141 Target]] zephyr / tail");
     await until("the moved cell keeps its text", cellText, (t) => t === "G141 para");

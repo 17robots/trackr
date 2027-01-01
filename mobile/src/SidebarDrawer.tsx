@@ -1445,19 +1445,6 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: "600",
   },
-  footerActions: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 2,
-  },
-  footerIconBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    minHeight: 36,
-    paddingHorizontal: 8,
-    borderRadius: 7,
-  },
   footerCountTxt: {
     fontSize: 11,
     fontWeight: "600",

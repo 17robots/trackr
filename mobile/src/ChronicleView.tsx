@@ -1258,6 +1258,15 @@ export function ChronicleView({
                 const accent = eraAccentColor(currentItem.era || cluster.era);
                 const px = Math.round(cluster.px);
                 const pillLabel = spotlight ? currentItem.dateLabel : cluster.label;
+                const onClusterPress = () => {
+                  void Haptics.selectionAsync();
+                  if (isStack && !spotlight) {
+                    setStackSheetClusterId(cluster.id);
+                    centerOnPx(cluster.px, true);
+                  } else {
+                    selectAndFocusNode(currentItem.node.id, true, true);
+                  }
+                };
 
                 if (isHorizontal) {
                   const isUp = cluster.side === "a";
@@ -1282,15 +1291,7 @@ export function ChronicleView({
                             zIndex: spotlight ? 12 : 6,
                           },
                         ]}
-                        onPress={() => {
-                          void Haptics.selectionAsync();
-                          if (isStack && !spotlight) {
-                            setStackSheetClusterId(cluster.id);
-                            centerOnPx(cluster.px, true);
-                          } else {
-                            selectAndFocusNode(currentItem.node.id, true, true);
-                          }
-                        }}
+                        onPress={onClusterPress}
                       >
                         {isStack && !spotlight && (
                           <Text
@@ -1345,15 +1346,7 @@ export function ChronicleView({
                                   marginTop: 5,
                                 },
                               ]}
-                              onPress={() => {
-                                void Haptics.selectionAsync();
-                                if (isStack && !spotlight) {
-                                  setStackSheetClusterId(cluster.id);
-                                  centerOnPx(cluster.px, true);
-                                } else {
-                                  selectAndFocusNode(currentItem.node.id, true, true);
-                                }
-                              }}
+                              onPress={onClusterPress}
                             >
                               <Text
                                 style={[
@@ -1383,15 +1376,7 @@ export function ChronicleView({
                                   marginBottom: 5,
                                 },
                               ]}
-                              onPress={() => {
-                                void Haptics.selectionAsync();
-                                if (isStack && !spotlight) {
-                                  setStackSheetClusterId(cluster.id);
-                                  centerOnPx(cluster.px, true);
-                                } else {
-                                  selectAndFocusNode(currentItem.node.id, true, true);
-                                }
-                              }}
+                              onPress={onClusterPress}
                             >
                               <Text
                                 style={[
@@ -1436,15 +1421,7 @@ export function ChronicleView({
                           zIndex: spotlight ? 12 : 6,
                         },
                       ]}
-                      onPress={() => {
-                        void Haptics.selectionAsync();
-                        if (isStack && !spotlight) {
-                          setStackSheetClusterId(cluster.id);
-                          centerOnPx(cluster.px, true);
-                        } else {
-                          selectAndFocusNode(currentItem.node.id, true, true);
-                        }
-                      }}
+                      onPress={onClusterPress}
                     >
                       {isStack && !spotlight && (
                         <Text
@@ -1495,15 +1472,7 @@ export function ChronicleView({
                             marginBottom: 4,
                           },
                         ]}
-                        onPress={() => {
-                          void Haptics.selectionAsync();
-                          if (isStack && !spotlight) {
-                            setStackSheetClusterId(cluster.id);
-                            centerOnPx(cluster.px, true);
-                          } else {
-                            selectAndFocusNode(currentItem.node.id, true, true);
-                          }
-                        }}
+                        onPress={onClusterPress}
                       >
                         <Text
                           style={[
@@ -1656,17 +1625,6 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  axisChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 7,
-    borderWidth: 1,
-    maxWidth: 175,
-  },
-  axisChipTxt: { fontSize: 12, fontWeight: "700", flexShrink: 1 },
   unplacedBtn: {
     minHeight: 40,
     paddingHorizontal: 10,
@@ -1687,24 +1645,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  segmentWrap: {
-    flexDirection: "row",
-    borderRadius: 8,
-    borderWidth: 1,
-    padding: 2,
-    gap: 2,
-  },
-  segmentBtn: {
-    minHeight: 40,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 6,
-    borderWidth: 1,
-    borderColor: "transparent",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  segmentTxt: { fontSize: 12, fontWeight: "600" },
   searchPanel: {
     paddingHorizontal: 10,
     paddingVertical: 8,
@@ -2022,21 +1962,6 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   zoomReadoutTxt: { fontSize: 12.5, fontWeight: "700", minWidth: 40, textAlign: "center" },
-  sheetBody: { paddingHorizontal: 14, paddingBottom: 18, gap: 10 },
-  slotTabsRow: { flexDirection: "row", gap: 6 },
-  slotTab: {
-    flex: 1,
-    minHeight: 44,
-    borderWidth: 1,
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 7,
-    gap: 2,
-    justifyContent: "center",
-  },
-  slotTabLbl: { fontSize: 12, fontWeight: "700", textTransform: "uppercase" },
-  slotTabVal: { fontSize: 12.5, fontWeight: "600" },
-  slotHint: { fontSize: 12.5, lineHeight: 18 },
   fieldOptRow: {
     flexDirection: "row",
     alignItems: "center",
@@ -2049,18 +1974,6 @@ const styles = StyleSheet.create({
   },
   fieldOptTitle: { fontSize: 14, fontWeight: "600" },
   fieldOptSample: { fontSize: 12, marginTop: 1 },
-  toggleRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    minHeight: 44,
-    borderWidth: 1,
-    borderRadius: 9,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  togglePill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
-  togglePillTxt: { color: "#fff", fontSize: 12, fontWeight: "800" },
   unpackBtn: {
     minHeight: 40,
     paddingHorizontal: 12,

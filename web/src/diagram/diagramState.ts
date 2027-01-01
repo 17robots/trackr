@@ -338,10 +338,6 @@ export function createDiagramState(deps: DiagramDeps) {
     onCleanup(disposeViewport);
   }
 
-  function invalidateViewportRect() {
-    cachedViewportRect = null;
-  }
-
   function getViewportRect(forceRefresh = false): DOMRect | null {
     if (!viewportEl) return null;
     if (forceRefresh || !cachedViewportRect) {
@@ -673,7 +669,7 @@ export function createDiagramState(deps: DiagramDeps) {
     viewportSize,
     canUndo, canRedo,
     titleSet, titleMap, nodeById, orderedNodes, pickerNodes,
-    attachViewport, disposeViewport, viewport, focusViewport, getViewportRect, invalidateViewportRect,
+    attachViewport, disposeViewport, viewport, focusViewport, getViewportRect,
     flushSaveNow, pushUndo, commitDoc, updateDocLive, patchNodeLive,
     handleUndo, handleRedo, syncFromProps,
     screenToWorld, viewportCenterWorld, zoomToFit, panToNode, zoomByFactor, resetZoom,

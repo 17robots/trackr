@@ -129,7 +129,6 @@ export function splitAskVaultWikilinks(
 export type MobileRightTab =
   | "outline"
   | "backlinks"
-  | "links"
   | "tags"
   | "graph"
   | "ai"
@@ -1070,7 +1069,7 @@ export const RightInspectorDrawer = memo(function RightInspectorDrawer({
     setOutgoingDisplayLimit(25);
   }, [currentNode?.id]);
 
-  const isLinksTab = activeTab === "backlinks" || activeTab === "links";
+  const isLinksTab = activeTab === "backlinks";
 
   const headings = useMemo(() => {
     const body = resolveEffectiveNodeBody(currentNode);
@@ -1256,8 +1255,7 @@ export const RightInspectorDrawer = memo(function RightInspectorDrawer({
                   contentContainerStyle={styles.tabRow}
                 >
                   {primaryTabs.map((t) => {
-                    const active =
-                      activeTab === t.id || (t.id === "backlinks" && activeTab === "links");
+                    const active = activeTab === t.id;
                     return (
                       <Pressable
                         key={t.id}
@@ -1474,7 +1472,7 @@ export const RightInspectorDrawer = memo(function RightInspectorDrawer({
             </View>
           )}
 
-          {(activeTab === "backlinks" || activeTab === "links") && (
+          {isLinksTab && (
             <View style={{ gap: 12 }}>
               {/* 1. Linked Mentions */}
               <View style={{ gap: 6 }}>

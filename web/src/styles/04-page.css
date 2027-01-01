@@ -734,19 +734,6 @@
   min-width: 126px;
 }
 
-.date-time-field,
-.inline-time-input {
-  width: auto;
-  min-width: 98px;
-  max-width: 126px;
-}
-
-.date-range-arrow {
-  font-size: 12px;
-  color: var(--muted);
-  user-select: none;
-}
-
 .date-range-toggle {
   background: transparent;
   border: 1px dashed var(--border-strong);
@@ -834,7 +821,7 @@
   opacity: 1;
 }
 
-.page-header.in-peek .page-header.title-hidden {
+.page-header.title-hidden {
   gap: 0;
 }
 
@@ -842,20 +829,12 @@
   min-height: 22px;
 }
 
-.page-header-bar {
+.page-header.in-peek .page-header-bar {
   opacity: 0.85;
 }
 
 .page-header.in-peek:hover .page-header-bar,
-.page-header.in-peek:focus-within .page-header.title-hidden {
-  gap: 0;
-}
-
-.page-header.title-hidden .page-header-bar {
-  min-height: 22px;
-}
-
-.page-header-bar {
+.page-header.in-peek:focus-within .page-header-bar {
   opacity: 1;
 }
 

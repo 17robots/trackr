@@ -78,8 +78,6 @@ export interface CalendarViewProps {
   onChangeSummary?: (col: string, agg: ColumnSummaryAgg) => void;
   onExitUp?: () => void;
   onExitDown?: () => void;
-  /** Optional live /calendar.ics subscription URL for Apple/Google Calendar. */
-  icsFeedUrl?: string;
 }
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -190,7 +188,6 @@ export function CalendarView(props: CalendarViewProps) {
       }
     },
   );
-  const [icsCopied, setIcsCopied] = createSignal(false);
   const [draggingId, setDraggingId] = createSignal<number | null>(null);
   const [dragOverDate, setDragOverDate] = createSignal<string | null>(null);
   const [addingDate, setAddingDate] = createSignal<string | null>(null);
@@ -553,14 +550,7 @@ export function CalendarView(props: CalendarViewProps) {
     syncMonthToIso(nextIso);
   }
 
-  function exportOrCopyIcs(e: MouseEvent) {
-    if (props.icsFeedUrl && !e.shiftKey) {
-      void navigator.clipboard?.writeText(props.icsFeedUrl).then(() => {
-        setIcsCopied(true);
-        window.setTimeout(() => setIcsCopied(false), 2200);
-      });
-      return;
-    }
+  function exportIcs() {
     const endField = props.endDateField && props.endDateField !== props.dateField ? props.endDateField : "";
     const ics = buildIcsCalendar(props.nodes, props.dateField, endField, props.addLabel || "Trackr Calendar");
     const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
@@ -1349,14 +1339,10 @@ export function CalendarView(props: CalendarViewProps) {
           <button
             type="button"
             class="ghost-tool"
-            onClick={(e) => exportOrCopyIcs(e)}
-            title={
-              props.icsFeedUrl
-                ? "Copy live iCal (.ics) feed URL for Apple/Google Calendar · Shift+click to download .ics file"
-                : "Download iCal (.ics) file"
-            }
+            onClick={() => exportIcs()}
+            title="Download iCal (.ics) file"
           >
-            {icsCopied() ? "✓ .ics URL" : ".ics"}
+            .ics
           </button>
           <button
             type="button"

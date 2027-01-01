@@ -1,5 +1,5 @@
 import "../styles/08-settings.css";
-import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Show } from "solid-js";
 import {
   encodeFlatDcf,
   parseCsvIds,
@@ -25,9 +25,56 @@ import {
   type CollectionPermMode,
 } from "../app/access";
 import { focusInput } from "./dcfFields";
+import { CustomSourcePicker, toggleInList } from "./blockSourceHelpers";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import { IconLock, IconZap, IconX } from "../Icons";
 import { NO_VALUE_OPS } from "../filterEval";
+
+const DATE_FILTER_OPTIONS: ReadonlyArray<readonly [string, string]> = [
+  ["is_today", "is today"],
+  ["is_today_or_overdue", "today or overdue"],
+  ["this_week", "this week"],
+  ["this_month", "this month"],
+  ["last_week", "last week"],
+  ["last_month", "last month"],
+  ["is_overdue", "overdue"],
+];
+
+const BASE_FILTER_OPTIONS: ReadonlyArray<readonly [string, string]> = [
+  ["is", "is"],
+  ["is_not", "is not"],
+  ["is_any_of", "is any of"],
+  ["is_none_of", "is none of"],
+  ["contains", "contains"],
+];
+
+const METRIC_FILTER_OPTIONS: ReadonlyArray<readonly [string, string]> = [
+  ...BASE_FILTER_OPTIONS,
+  ["gt", ">"],
+  ["lt", "<"],
+  ["is_today", "today"],
+  ...DATE_FILTER_OPTIONS.slice(1),
+  ["is_empty", "empty"],
+  ["is_not_empty", "filled"],
+];
+
+const QUERY_FILTER_OPTIONS: ReadonlyArray<readonly [string, string]> = [
+  ...BASE_FILTER_OPTIONS,
+  ...DATE_FILTER_OPTIONS,
+  ["before", "before"],
+  ["after", "after"],
+  ["is_empty", "empty"],
+  ["is_not_empty", "filled"],
+];
+
+const TASKS_FILTER_OPTIONS: ReadonlyArray<readonly [string, string]> = [
+  ...DATE_FILTER_OPTIONS,
+  ...BASE_FILTER_OPTIONS,
+  ["before", "before"],
+  ["after", "after"],
+  ["is_empty", "empty"],
+  ["is_not_empty", "filled"],
+];
 
 type CollectionSettingsTab = "data" | "permissions" | "forms_actions";
 
@@ -351,10 +398,7 @@ export function BlockSettingsModal(props: {
         (a.trigger.kind === "manual" && Boolean(a.trigger.pageContext)),
     );
   };
-  function toggleRowAction(id: number) {
-    const cur = selectedRowActions();
-    setSelectedRowActions(cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
-  }
+  const toggleRowAction = (id: number) => setSelectedRowActions((cur) => toggleInList(cur, id));
   const [buttonAction, setButtonAction] = createSignal<"create" | "automation" | "report">(
     initial.action === "automation"
       ? "automation"
@@ -419,24 +463,13 @@ export function BlockSettingsModal(props: {
   const [formSubmitLabel, setFormSubmitLabel] = createSignal(initial.submit_label || "");
   const [formResetAfter, setFormResetAfter] = createSignal(initial.reset_after !== "false");
 
-  function toggleModel(name: string) {
-    const cur = selectedModels();
-    setSelectedModels(cur.includes(name) ? cur.filter((x) => x !== name) : [...cur, name]);
-  }
-
-  function toggleSourceContainer(id: number) {
-    const cur = sourceContainers();
-    setSourceContainers(cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
-  }
-
-  function toggleSourceCollection(id: number) {
-    const cur = sourceCollections();
-    setSourceCollections(cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]);
-  }
+  const toggleModel = (name: string) => setSelectedModels((cur) => toggleInList(cur, name));
+  const toggleSourceContainer = (id: number) => setSourceContainers((cur) => toggleInList(cur, id));
+  const toggleSourceCollection = (id: number) => setSourceCollections((cur) => toggleInList(cur, id));
 
   const titleId = createUniqueId();
   let dialogRef: HTMLFormElement | undefined;
-  useDialogA11y(() => dialogRef);
+  useDialogA11y(() => dialogRef, { onEscape: () => void requestClose() });
 
   function buildNextConfigDcf(): string {
     const cfg: Record<string, string> = { ...initial };
@@ -586,18 +619,40 @@ export function BlockSettingsModal(props: {
     props.onClose();
   }
 
-  onSettled(() => {
-    const onWinKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      const modals = document.querySelectorAll('[aria-modal="true"]');
-      if (modals.length > 0 && modals[modals.length - 1] !== dialogRef) return;
-      e.preventDefault();
-      e.stopPropagation();
-      void requestClose();
-    };
-    window.addEventListener("keydown", onWinKey);
-    return () => window.removeEventListener("keydown", onWinKey);
-  });
+  function WidgetFilterConditionField(fProps: {
+    width: string;
+    options: ReadonlyArray<readonly [string, string]>;
+  }) {
+    return (
+      <div class="field">
+        <label><span>Condition</span></label>
+        <div class="row" style="gap: 4px">
+          <select
+            class="input"
+            style={`width: ${fProps.width}`}
+            value={widgetFilterOp()}
+            onChange={(e) => setWidgetFilterOp(e.currentTarget.value)}
+          >
+            <For each={fProps.options}>
+              {([val, label]) => <option value={val}>{label}</option>}
+            </For>
+          </select>
+          <Show when={!NO_VALUE_OPS.has(widgetFilterOp())}>
+            <input
+              class="input"
+              value={widgetFilterValue()}
+              onInput={(e) => setWidgetFilterValue(e.currentTarget.value)}
+              placeholder={
+                widgetFilterOp() === "is_any_of" || widgetFilterOp() === "is_none_of"
+                  ? "a, b, c"
+                  : "value, {{self}}, {{user}}"
+              }
+            />
+          </Show>
+        </div>
+      </div>
+    );
+  }
 
   async function submit(ev: SubmitEvent) {
     ev.preventDefault();
@@ -802,61 +857,19 @@ export function BlockSettingsModal(props: {
           </div>
 
           <Show when={scope() === "custom"}>
-            <div class="sources-box">
-              <Show when={props.otherCollections.length > 0}>
-                <div class="field">
-                  <label><span>Tie in Other Collections</span><span>live union</span></label>
-                  <div class="source-chip-list">
-                    <For each={props.otherCollections}>
-                      {(col) => (
-                        <button
-                          type="button"
-                          class={
-                            sourceCollections().includes(col.block.id)
-                              ? "source-toggle active"
-                              : "source-toggle"
-                          }
-                          onClick={() => toggleSourceCollection(col.block.id)}
-                        >
-                          <span>{sourceCollections().includes(col.block.id) ? "✓" : "+"}</span>
-                          <span>{col.containerTitle} › {col.title}</span>
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                </div>
-              </Show>
-
-              <div class="field">
-                <label><span>Gather from Specific Pages</span></label>
-                <div class="source-chip-list">
-                  <For each={props.sourcePages}>
-                    {(c) => (
-                      <button
-                        type="button"
-                        class={
-                          sourceContainers().includes(c.id) ? "source-toggle active" : "source-toggle"
-                        }
-                        onClick={() => toggleSourceContainer(c.id)}
-                      >
-                        <span>{sourceContainers().includes(c.id) ? "✓" : "+"}</span>
-                        <span>▣ {c.title}</span>
-                      </button>
-                    )}
-                  </For>
-                </div>
-                <Show when={sourceContainers().length > 0}>
-                  <label class="popover-check-row" style="padding: 4px 2px">
-                    <input
-                      type="checkbox"
-                      checked={includeSubtrees()}
-                      onChange={(e) => setIncludeSubtrees(e.currentTarget.checked)}
-                    />
-                    <span>Also include nested pages</span>
-                  </label>
-                </Show>
-              </div>
-            </div>
+            <CustomSourcePicker
+              collections={props.otherCollections}
+              sourcePages={props.sourcePages}
+              selectedCollections={sourceCollections()}
+              selectedContainers={sourceContainers()}
+              includeSubtrees={includeSubtrees()}
+              onToggleCollection={toggleSourceCollection}
+              onToggleContainer={toggleSourceContainer}
+              onChangeIncludeSubtrees={setIncludeSubtrees}
+              collectionsLabel="Tie in Other Collections"
+              collectionsHint="live union"
+              pagesLabel="Gather from Specific Pages"
+            />
           </Show>
 
           <Show when={props.models.length > 0}>
@@ -1401,46 +1414,7 @@ export function BlockSettingsModal(props: {
                 placeholder="e.g. status, priority"
               />
             </div>
-            <div class="field">
-              <label><span>Condition</span></label>
-              <div class="row" style="gap: 4px">
-                <select
-                  class="input"
-                  style="width: 96px"
-                  value={widgetFilterOp()}
-                  onChange={(e) => setWidgetFilterOp(e.currentTarget.value)}
-                >
-                  <option value="is">is</option>
-                  <option value="is_not">is not</option>
-                  <option value="is_any_of">is any of</option>
-                  <option value="is_none_of">is none of</option>
-                  <option value="contains">contains</option>
-                  <option value="gt">&gt;</option>
-                  <option value="lt">&lt;</option>
-                  <option value="is_today">today</option>
-                  <option value="is_today_or_overdue">today or overdue</option>
-                  <option value="this_week">this week</option>
-                  <option value="this_month">this month</option>
-                  <option value="last_week">last week</option>
-                  <option value="last_month">last month</option>
-                  <option value="is_overdue">overdue</option>
-                  <option value="is_empty">empty</option>
-                  <option value="is_not_empty">filled</option>
-                </select>
-                <Show when={!NO_VALUE_OPS.has(widgetFilterOp())}>
-                  <input
-                    class="input"
-                    value={widgetFilterValue()}
-                    onInput={(e) => setWidgetFilterValue(e.currentTarget.value)}
-                    placeholder={
-                      widgetFilterOp() === "is_any_of" || widgetFilterOp() === "is_none_of"
-                        ? "a, b, c"
-                        : "value, {{self}}, {{user}}"
-                    }
-                  />
-                </Show>
-              </div>
-            </div>
+            <WidgetFilterConditionField width="96px" options={METRIC_FILTER_OPTIONS} />
           </div>
 
           <div class="field-grid">
@@ -1597,46 +1571,7 @@ export function BlockSettingsModal(props: {
                 placeholder="e.g. Date, Status"
               />
             </div>
-            <div class="field">
-              <label><span>Condition</span></label>
-              <div class="row" style="gap: 4px">
-                <select
-                  class="input"
-                  style="width: 112px"
-                  value={widgetFilterOp()}
-                  onChange={(e) => setWidgetFilterOp(e.currentTarget.value)}
-                >
-                  <option value="is">is</option>
-                  <option value="is_not">is not</option>
-                  <option value="is_any_of">is any of</option>
-                  <option value="is_none_of">is none of</option>
-                  <option value="contains">contains</option>
-                  <option value="is_today">is today</option>
-                  <option value="is_today_or_overdue">today or overdue</option>
-                  <option value="this_week">this week</option>
-                  <option value="this_month">this month</option>
-                  <option value="last_week">last week</option>
-                  <option value="last_month">last month</option>
-                  <option value="is_overdue">overdue</option>
-                  <option value="before">before</option>
-                  <option value="after">after</option>
-                  <option value="is_empty">empty</option>
-                  <option value="is_not_empty">filled</option>
-                </select>
-                <Show when={!NO_VALUE_OPS.has(widgetFilterOp())}>
-                  <input
-                    class="input"
-                    value={widgetFilterValue()}
-                    onInput={(e) => setWidgetFilterValue(e.currentTarget.value)}
-                    placeholder={
-                      widgetFilterOp() === "is_any_of" || widgetFilterOp() === "is_none_of"
-                        ? "a, b, c"
-                        : "value, {{self}}, {{user}}"
-                    }
-                  />
-                </Show>
-              </div>
-            </div>
+            <WidgetFilterConditionField width="112px" options={QUERY_FILTER_OPTIONS} />
           </div>
         </Show>
 
@@ -1671,59 +1606,21 @@ export function BlockSettingsModal(props: {
           </div>
 
           <Show when={scope() === "custom"}>
-            <div class="sources-box">
-              <Show when={props.otherCollections.length > 0}>
-                <div class="field">
-                  <label><span>Pull Tasks from Collections</span><span>includes hidden</span></label>
-                  <div class="source-chip-list">
-                    <For each={props.otherCollections}>
-                      {(col) => (
-                        <button
-                          type="button"
-                          class={
-                            sourceCollections().includes(col.block.id)
-                              ? "source-toggle active"
-                              : "source-toggle"
-                          }
-                          onClick={() => toggleSourceCollection(col.block.id)}
-                        >
-                          <span>{sourceCollections().includes(col.block.id) ? "✓" : "+"}</span>
-                          <span>{col.containerTitle} › {col.title}</span>
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                </div>
-              </Show>
-
-              <div class="field">
-                <label><span>Pull Tasks from Specific Pages</span><span>optional</span></label>
-                <div class="source-chip-list">
-                  <For each={props.sourcePages}>
-                    {(c) => (
-                      <button
-                        type="button"
-                        class={sourceContainers().includes(c.id) ? "source-toggle active" : "source-toggle"}
-                        onClick={() => toggleSourceContainer(c.id)}
-                      >
-                        <span>{sourceContainers().includes(c.id) ? "✓" : "+"}</span>
-                        <span>▣ {c.title}</span>
-                      </button>
-                    )}
-                  </For>
-                </div>
-                <Show when={sourceContainers().length > 0}>
-                  <label class="popover-check-row" style="padding: 4px 2px">
-                    <input
-                      type="checkbox"
-                      checked={includeSubtrees()}
-                      onChange={(e) => setIncludeSubtrees(e.currentTarget.checked)}
-                    />
-                    <span>Also include nested sub-pages</span>
-                  </label>
-                </Show>
-              </div>
-            </div>
+            <CustomSourcePicker
+              collections={props.otherCollections}
+              sourcePages={props.sourcePages}
+              selectedCollections={sourceCollections()}
+              selectedContainers={sourceContainers()}
+              includeSubtrees={includeSubtrees()}
+              onToggleCollection={toggleSourceCollection}
+              onToggleContainer={toggleSourceContainer}
+              onChangeIncludeSubtrees={setIncludeSubtrees}
+              collectionsLabel="Pull Tasks from Collections"
+              collectionsHint="includes hidden"
+              pagesLabel="Pull Tasks from Specific Pages"
+              pagesHint="optional"
+              subtreesLabel="Also include nested sub-pages"
+            />
           </Show>
 
           <div class="field-grid">
@@ -1736,46 +1633,7 @@ export function BlockSettingsModal(props: {
                 placeholder="e.g. Date, Status"
               />
             </div>
-            <div class="field">
-              <label><span>Condition</span></label>
-              <div class="row" style="gap: 4px">
-                <select
-                  class="input"
-                  style="width: 112px"
-                  value={widgetFilterOp()}
-                  onChange={(e) => setWidgetFilterOp(e.currentTarget.value)}
-                >
-                  <option value="is_today">is today</option>
-                  <option value="is_today_or_overdue">today or overdue</option>
-                  <option value="this_week">this week</option>
-                  <option value="this_month">this month</option>
-                  <option value="last_week">last week</option>
-                  <option value="last_month">last month</option>
-                  <option value="is_overdue">overdue</option>
-                  <option value="is">is</option>
-                  <option value="is_not">is not</option>
-                  <option value="is_any_of">is any of</option>
-                  <option value="is_none_of">is none of</option>
-                  <option value="contains">contains</option>
-                  <option value="before">before</option>
-                  <option value="after">after</option>
-                  <option value="is_empty">empty</option>
-                  <option value="is_not_empty">filled</option>
-                </select>
-                <Show when={!NO_VALUE_OPS.has(widgetFilterOp())}>
-                  <input
-                    class="input"
-                    value={widgetFilterValue()}
-                    onInput={(e) => setWidgetFilterValue(e.currentTarget.value)}
-                    placeholder={
-                      widgetFilterOp() === "is_any_of" || widgetFilterOp() === "is_none_of"
-                        ? "a, b, c"
-                        : "value, {{self}}, {{user}}"
-                    }
-                  />
-                </Show>
-              </div>
-            </div>
+            <WidgetFilterConditionField width="112px" options={TASKS_FILTER_OPTIONS} />
           </div>
 
           <div class="field-grid">

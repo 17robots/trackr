@@ -14,37 +14,89 @@ permissions:
   contents: read
 
 jobs:
-  build-linux:
+  web-bundle:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
-      - uses: jdx/mise-action@v2
-      - name: Install Linux desktop dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libsqlite3-dev file
-      - name: Install web dependencies & run checks
-        run: |
-          cd web
-          bun install --frozen-lockfile
-          bun run typecheck
-          bun run test
-      - name: Install mobile dependencies & run checks
-        run: |
-          cd mobile
-          bun install --frozen-lockfile
-          bun run typecheck
-          bun test
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-web-${{ hashFiles('web/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-web-
       - name: Build web UI & pack embedded bundle
         run: |
           cd web
+          bun install --frozen-lockfile
           bun run build
           cd ..
           bun web/scripts/pack-ui.ts
           test "$(stat -c%s server/ui_bundle.bin)" -gt 100000
           test "$(stat -c%s core/report_renderer.mjs.gz)" -gt 10000
           test "$(stat -c%s cli/mcp_server.mjs.gz)" -gt 5000
+      - uses: actions/upload-artifact@v4
+        with:
+          name: embedded-ui
+          path: |
+            server/ui_bundle.bin
+            core/report_renderer.mjs.gz
+            cli/mcp_server.mjs.gz
+          retention-days: 1
+
+  check-web:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-web-${{ hashFiles('web/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-web-
+      - name: Install web dependencies & run checks
+        run: |
+          cd web
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run test
+
+  check-mobile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-mobile-${{ hashFiles('mobile/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-mobile-
+      - name: Install mobile dependencies & run checks
+        run: |
+          cd mobile
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun test
+
+  build-linux:
+    needs: web-bundle
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: embedded-ui
+          path: .
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libsqlite3-dev file
       - name: Check & test Dyn
         run: |
           mise exec -- dyn check .
@@ -81,23 +133,21 @@ jobs:
           retention-days: 1
 
   build-macos:
+    needs: web-bundle
     runs-on: macos-15
+    timeout-minutes: 15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
       - uses: jdx/mise-action@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: embedded-ui
+          path: .
       - name: Install SQLite development library
         run: brew install sqlite
-      - name: Build web UI & pack embedded bundle
-        run: |
-          cd web
-          bun install --frozen-lockfile
-          bun run build
-          cd ..
-          bun web/scripts/pack-ui.ts
-          test "$(stat -f%z server/ui_bundle.bin)" -gt 100000
-          test "$(stat -f%z core/report_renderer.mjs.gz)" -gt 10000
-          test "$(stat -f%z cli/mcp_server.mjs.gz)" -gt 5000
       - name: Build native Cocoa + WKWebView bridge
         run: python3 deps/kit/webview/native/build.py --output build/libkit_webview.dylib
       - name: Build release binaries
@@ -112,7 +162,7 @@ jobs:
           if [[ "$RAW_VER" =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
             VERSION="$RAW_VER"
           else
-            VERSION="$(bun -e 'const p = await Bun.file("web/package.json").json(); console.log(p.version)')"
+            VERSION="$(python3 -c 'import json; print(json.load(open("web/package.json"))["version"])')"
           fi
           VERSION="$VERSION" bash packaging/macos/build-dmg.sh
       - uses: actions/upload-artifact@v4
@@ -122,45 +172,55 @@ jobs:
           retention-days: 1
 
   build-windows:
+    needs: web-bundle
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: embedded-ui
+          path: .
+      - name: Cache Dyn SDK for Windows
+        id: dyn-sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: dyn-sdk
+          key: win-dyn-sdk-0.1.0-preview.101-25444b1e
       - name: Install Dyn SDK for Windows
         shell: pwsh
         run: |
-          $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.101/dyn-0.1.0-preview.101-windows-x86_64.zip"
-          $expected = "25444b1e432a2600bf5773c860df305d07092f5a4725ae38e3d600d910665a83"
-          Invoke-WebRequest -Uri $url -OutFile dyn-sdk.zip
-          $actual = (Get-FileHash -Path dyn-sdk.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $expected) { throw "dyn-sdk.zip SHA-256 mismatch: expected $expected, got $actual" }
-          Expand-Archive -Path dyn-sdk.zip -DestinationPath dyn-sdk -Force
+          if ("${{ steps.dyn-sdk-cache.outputs.cache-hit }}" -ne "true") {
+            $url = "https://github.com/17robots/dyn/releases/download/v0.1.0-preview.101/dyn-0.1.0-preview.101-windows-x86_64.zip"
+            $expected = "25444b1e432a2600bf5773c860df305d07092f5a4725ae38e3d600d910665a83"
+            Invoke-WebRequest -Uri $url -OutFile dyn-sdk.zip
+            $actual = (Get-FileHash -Path dyn-sdk.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "dyn-sdk.zip SHA-256 mismatch: expected $expected, got $actual" }
+            Expand-Archive -Path dyn-sdk.zip -DestinationPath dyn-sdk -Force
+          }
           $bin = (Get-ChildItem -Path dyn-sdk -Filter dyn.exe -Recurse | Select-Object -First 1).Directory.FullName
           Add-Content -Path $env:GITHUB_PATH -Value $bin
           Write-Host "Installed dyn at $bin"
-      - name: Build web UI & pack embedded bundle
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd web
-          bun install --frozen-lockfile
-          bun run build
-          cd ..
-          bun web/scripts/pack-ui.ts
-          test "$(wc -c < server/ui_bundle.bin)" -gt 100000
-          test "$(wc -c < core/report_renderer.mjs.gz)" -gt 10000
-          test "$(wc -c < cli/mcp_server.mjs.gz)" -gt 5000
+      - name: Cache SQLite3 DLL with FTS5
+        id: sqlite3-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/sqlite3.dll
+            build/libsqlite3.dll.a
+          key: win-sqlite3-3490100-fts5-6cebd1d8
       - name: Build standalone SQLite3 DLL with FTS5
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path build | Out-Null
-          $expected = "6cebd1d8403fc58c30e93939b246f3e6e58d0765a5cd50546f16c00fd805d2c3"
-          Invoke-WebRequest -Uri "https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip" -OutFile sqlite.zip
-          $actual = (Get-FileHash -Path sqlite.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -ne $expected) { throw "sqlite.zip SHA-256 mismatch: expected $expected, got $actual" }
-          Expand-Archive -Path sqlite.zip -DestinationPath sqlite-src -Force
-          $src = (Get-ChildItem -Path sqlite-src -Filter sqlite3.c -Recurse | Select-Object -First 1).FullName
-          gcc -shared -static-libgcc -O2 "-DSQLITE_API=__declspec(dllexport)" -DSQLITE_ENABLE_FTS5 -DSQLITE_THREADSAFE=1 $src "-Wl,--out-implib,build/libsqlite3.dll.a" -o build/sqlite3.dll
+          if ("${{ steps.sqlite3-cache.outputs.cache-hit }}" -ne "true") {
+            $expected = "6cebd1d8403fc58c30e93939b246f3e6e58d0765a5cd50546f16c00fd805d2c3"
+            Invoke-WebRequest -Uri "https://www.sqlite.org/2025/sqlite-amalgamation-3490100.zip" -OutFile sqlite.zip
+            $actual = (Get-FileHash -Path sqlite.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) { throw "sqlite.zip SHA-256 mismatch: expected $expected, got $actual" }
+            Expand-Archive -Path sqlite.zip -DestinationPath sqlite-src -Force
+            $src = (Get-ChildItem -Path sqlite-src -Filter sqlite3.c -Recurse | Select-Object -First 1).FullName
+            gcc -shared -static-libgcc -O2 "-DSQLITE_API=__declspec(dllexport)" -DSQLITE_ENABLE_FTS5 -DSQLITE_THREADSAFE=1 $src "-Wl,--out-implib,build/libsqlite3.dll.a" -o build/sqlite3.dll
+          }
           Get-Item build/sqlite3.dll, build/libsqlite3.dll.a
       - name: Build native Win32 + WebView2 bridge
         shell: pwsh
@@ -181,7 +241,7 @@ jobs:
           retention-days: 1
 
   publish:
-    needs: [build-linux, build-macos, build-windows]
+    needs: [check-web, check-mobile, build-linux, build-macos, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
@@ -189,6 +249,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: dist-*
           path: release-files
           merge-multiple: true
       - name: Generate checksums

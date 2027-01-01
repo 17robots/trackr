@@ -10,8 +10,6 @@ import { extractNodeTime, formatMinutesLabel } from "./calendarIcal";
 import { buildDailyAgendaEntries, isAgendaNodeDone } from "./dailyAgenda";
 import { diffIsoDays, quickDeferTargets, shiftIsoDay, todayIso } from "./dates";
 
-export { buildDailyAgendaEntries };
-
 export interface DailyDueStripProps {
   /** The YYYY-MM-DD date of the Daily Note being viewed. */
   dateIso?: string;

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { withMemoryLocalStorage } from "./memoryStorage";
 import type { TrackrNode } from "../src/api";
 import {
   buildIcsCalendar,
@@ -143,27 +144,13 @@ describe("v0.5.0 Document Outline, Mermaid & Rich Media", () => {
 
 describe("v0.5.0 Offline edit queue", () => {
   test("queues and clears body and property edits cleanly", () => {
-    const origDesc = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-    const store = new Map<string, string>();
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      writable: true,
-      value: {
-        getItem: (k: string) => store.get(k) ?? null,
-        setItem: (k: string, v: string) => void store.set(k, v),
-        removeItem: (k: string) => void store.delete(k),
-      },
-    });
-    try {
+    withMemoryLocalStorage(() => {
       queueOfflineBodyEdit("http://localhost:7331", 1, 10, "offline text");
       queueOfflinePropEdit("http://localhost:7331", 1, 10, "Status", "Done");
       expect(countOfflineEditsFor("http://localhost:7331", 1)).toBe(1);
       clearOfflineBodyEdit("http://localhost:7331", 1, 10);
       // Prop edit remains queued
       expect(countOfflineEditsFor("http://localhost:7331", 1)).toBe(1);
-    } finally {
-      if (origDesc) Object.defineProperty(globalThis, "localStorage", origDesc);
-      else delete (globalThis as { localStorage?: unknown }).localStorage;
-    }
+    });
   });
 });

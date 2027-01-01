@@ -9,7 +9,7 @@ import {
   type ReportSourceFilterOp,
   type ReportSourceFilterRule,
 } from "../reportStudio";
-import type { StudioEditor } from "./studioHelpers";
+import { insertAtTextareaCursor, type StudioEditor } from "./studioHelpers";
 import { IconAlertTriangle, IconX } from "../Icons";
 
 const FILTER_OP_OPTIONS: { op: ReportSourceFilterOp; label: string; needsVal: boolean }[] = [
@@ -111,20 +111,10 @@ export function DataSourcesTab(props: { studio: StudioEditor }) {
           };
 
           let scriptEl: HTMLTextAreaElement | undefined;
-          const insertScript = (snippet: string) => {
-            const cur = src().filterScript ?? "";
-            const start = scriptEl?.selectionStart ?? cur.length;
-            const end = scriptEl?.selectionEnd ?? cur.length;
-            const next = cur.slice(0, start) + snippet + cur.slice(end);
-            patchSource(src().id, { filterScript: next });
-            queueMicrotask(() => {
-              if (scriptEl) {
-                scriptEl.focus();
-                const pos = start + snippet.length;
-                scriptEl.setSelectionRange(pos, pos);
-              }
-            });
-          };
+          const insertScript = (snippet: string) =>
+            insertAtTextareaCursor(scriptEl, src().filterScript ?? "", snippet, (filterScript) =>
+              patchSource(src().id, { filterScript }),
+            );
 
           return (
             <div class="studio-block-card open">

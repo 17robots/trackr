@@ -781,17 +781,6 @@
   color: var(--text);
 }
 
-.doc-embedded-diagram-wrap {
-  position: relative;
-  height: 460px;
-  min-height: 320px;
-  resize: vertical;
-  overflow: hidden;
-  display: flex;
-  --cd-dot: color-mix(in srgb, var(--text) 14%, transparent);
-  --cd-edge-stroke: color-mix(in srgb, var(--text) 42%, transparent);
-}
-
 /* --- Cross-Collection / Outside-Collection Drag & Drop Feedback --- */
 
 .embed-drop-target {
@@ -1158,6 +1147,9 @@
   border-radius: 10px;
   overflow: hidden;
   border: 1px solid var(--border);
+  display: flex;
+  --cd-dot: color-mix(in srgb, var(--text) 14%, transparent);
+  --cd-edge-stroke: color-mix(in srgb, var(--text) 42%, transparent);
 }
 
 .doc-embedded-diagram-resizer {

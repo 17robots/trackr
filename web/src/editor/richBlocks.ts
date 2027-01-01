@@ -86,11 +86,33 @@ function renderMermaidCachedAsync(code: string): Promise<string> {
   });
 }
 
+const EDIT_PENCIL_SVG = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
+
+function createBlockEditButton(
+  view: EditorView,
+  getRoot: () => HTMLElement,
+  opts?: { className?: string; title?: string; anchorOffset?: number },
+): HTMLButtonElement {
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = opts?.className ?? "cm-md-copy-btn";
+  editBtn.innerHTML = EDIT_PENCIL_SVG;
+  editBtn.title = opts?.title ?? "Edit markdown";
+  editBtn.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const base = view.posAtDOM(getRoot());
+    const anchor = opts?.anchorOffset
+      ? Math.min(view.state.doc.length, base + opts.anchorOffset)
+      : base;
+    view.dispatch({ selection: { anchor } });
+    view.focus();
+  });
+  return editBtn;
+}
+
 class MathBlockWidget extends WidgetType {
-  constructor(
-    readonly expr: string,
-    readonly editPos: number,
-  ) {
+  constructor(readonly expr: string) {
     super();
   }
   eq(other: MathBlockWidget) {
@@ -125,7 +147,6 @@ class MermaidBlockWidget extends WidgetType {
   constructor(
     readonly code: string,
     readonly svg: string | null,
-    readonly editPos: number,
   ) {
     super();
   }
@@ -145,7 +166,7 @@ class MermaidBlockWidget extends WidgetType {
     const editBtn = document.createElement("button");
     editBtn.type = "button";
     editBtn.className = "cm-md-copy-btn";
-    editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg> Edit`;
+    editBtn.innerHTML = `${EDIT_PENCIL_SVG} Edit`;
     head.appendChild(lbl);
     head.appendChild(editBtn);
 
@@ -190,10 +211,7 @@ class MermaidBlockWidget extends WidgetType {
 }
 
 class MediaBlockWidget extends WidgetType {
-  constructor(
-    readonly media: StandaloneMediaLine,
-    readonly editPos: number,
-  ) {
+  constructor(readonly media: StandaloneMediaLine) {
     super();
   }
   eq(other: MediaBlockWidget) {
@@ -238,11 +256,8 @@ class MediaBlockWidget extends WidgetType {
       link.textContent = "Open ↗";
       actions.appendChild(link);
     }
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "cm-md-copy-btn";
-    editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
-    editBtn.title = "Edit markdown";
+    let root!: HTMLElement;
+    const editBtn = createBlockEditButton(view, () => root);
     actions.appendChild(editBtn);
     head.appendChild(title);
     head.appendChild(actions);
@@ -273,13 +288,7 @@ class MediaBlockWidget extends WidgetType {
       iframe.referrerPolicy = "no-referrer";
       card.appendChild(iframe);
     }
-    const root = blockGap(card);
-    editBtn.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      view.dispatch({ selection: { anchor: view.posAtDOM(root) } });
-      view.focus();
-    });
+    root = blockGap(card);
     return root;
   }
   get estimatedHeight() {
@@ -293,10 +302,7 @@ class MediaBlockWidget extends WidgetType {
 }
 
 class ExternalEmbedWidget extends WidgetType {
-  constructor(
-    readonly embed: ExternalEmbedInfo,
-    readonly editPos: number,
-  ) {
+  constructor(readonly embed: ExternalEmbedInfo) {
     super();
   }
   get estimatedHeight() {
@@ -420,11 +426,8 @@ class ExternalEmbedWidget extends WidgetType {
       linkBtn.textContent = "Link";
       linkBtn.title = "Convert back to plain hyperlink";
 
-      const editBtn = document.createElement("button");
-      editBtn.type = "button";
-      editBtn.className = "cm-md-copy-btn";
-      editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
-      editBtn.title = "Edit markdown";
+      let root!: HTMLElement;
+      const editBtn = createBlockEditButton(view, () => root);
 
       actions.appendChild(linkBtn);
       actions.appendChild(editBtn);
@@ -432,17 +435,11 @@ class ExternalEmbedWidget extends WidgetType {
       card.appendChild(thumb);
       card.appendChild(actions);
 
-      const root = blockGap(card);
+      root = blockGap(card);
       linkBtn.addEventListener("mousedown", (e) => {
         e.preventDefault();
         e.stopPropagation();
         convertToPlainLink(root);
-      });
-      editBtn.addEventListener("mousedown", (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        view.dispatch({ selection: { anchor: view.posAtDOM(root) } });
-        view.focus();
       });
       return root;
     }
@@ -482,11 +479,8 @@ class ExternalEmbedWidget extends WidgetType {
     linkBtn.title = "Convert back to plain hyperlink";
     actions.appendChild(linkBtn);
 
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "cm-md-copy-btn";
-    editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
-    editBtn.title = "Edit markdown";
+    let root!: HTMLElement;
+    const editBtn = createBlockEditButton(view, () => root);
     actions.appendChild(editBtn);
 
     head.appendChild(title);
@@ -512,17 +506,11 @@ class ExternalEmbedWidget extends WidgetType {
     frameWrap.appendChild(iframe);
     card.appendChild(frameWrap);
 
-    const root = blockGap(card);
+    root = blockGap(card);
     linkBtn.addEventListener("mousedown", (e) => {
       e.preventDefault();
       e.stopPropagation();
       convertToPlainLink(root);
-    });
-    editBtn.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      view.dispatch({ selection: { anchor: view.posAtDOM(root) } });
-      view.focus();
     });
     return root;
   }
@@ -568,8 +556,6 @@ class ToggleBlockWidget extends WidgetType {
     readonly summary: string,
     readonly body: string,
     readonly open: boolean,
-    readonly from: number,
-    readonly to: number,
     readonly opts: LivePreviewCallbacks,
   ) {
     super();
@@ -899,7 +885,6 @@ class TransclusionWidget extends WidgetType {
     readonly editable: boolean,
     readonly sourceNode: TrackrNode | undefined,
     readonly blockId: string | undefined,
-    readonly editPos: number,
     readonly opts: LivePreviewCallbacks,
   ) {
     super();
@@ -1162,17 +1147,10 @@ class TransclusionWidget extends WidgetType {
       actions.appendChild(syncEditBtn);
     }
 
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "ghost-tool";
-    editBtn.innerHTML = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" class="ui-icon" aria-hidden="true"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>`;
-    editBtn.title = "Edit ![[embed]] reference";
-    editBtn.addEventListener("mousedown", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const base = view.posAtDOM(card.parentElement ?? card);
-      view.dispatch({ selection: { anchor: Math.min(view.state.doc.length, base + 3) } });
-      view.focus();
+    const editBtn = createBlockEditButton(view, () => card.parentElement ?? card, {
+      className: "ghost-tool",
+      title: "Edit ![[embed]] reference",
+      anchorOffset: 3,
     });
 
     const openBtn = document.createElement("button");
@@ -1288,10 +1266,9 @@ function parseRichBlocksInLineRange(
             const code = buf.join("\n").trim();
             const svg = renderMermaidCachedSync(code);
             if (code && svg !== "" && !touches(blockFrom, blockTo)) {
-              const editPos = closeLn > ln + 1 ? doc.line(ln + 1).from : line.to;
               decos.push(
                 Decoration.replace({
-                  widget: new MermaidBlockWidget(code, svg, editPos),
+                  widget: new MermaidBlockWidget(code, svg),
                   block: true,
                 }).range(blockFrom, blockTo),
               );
@@ -1383,10 +1360,9 @@ function parseRichBlocksInLineRange(
       const blockFrom = line.from;
       const blockTo = doc.line(blockEndLn).to;
       if (expr && !touches(blockFrom, blockTo)) {
-        const editPos = blockEndLn > ln ? doc.line(ln + 1).from : line.from + 2;
         decos.push(
           Decoration.replace({
-            widget: new MathBlockWidget(expr, editPos),
+            widget: new MathBlockWidget(expr),
             block: true,
           }).range(blockFrom, blockTo),
         );
@@ -1458,8 +1434,6 @@ function parseRichBlocksInLineRange(
                 summary,
                 bodyLines.join("\n").trim(),
                 open,
-                blockFrom,
-                blockTo,
                 opts,
               ),
               block: true,
@@ -1501,7 +1475,6 @@ function parseRichBlocksInLineRange(
             Boolean(resolved.editable),
             resolved.sourceNode,
             resolved.blockId,
-            line.from,
             opts,
           ),
           block: true,
@@ -1516,7 +1489,7 @@ function parseRichBlocksInLineRange(
     if (mediaLine && !touches(line.from, line.to)) {
       decos.push(
         Decoration.replace({
-          widget: new MediaBlockWidget(mediaLine, line.from),
+          widget: new MediaBlockWidget(mediaLine),
           block: true,
         }).range(line.from, line.to),
       );
@@ -1529,7 +1502,7 @@ function parseRichBlocksInLineRange(
     if (extEmbed && !touches(line.from, line.to)) {
       decos.push(
         Decoration.replace({
-          widget: new ExternalEmbedWidget(extEmbed, line.from),
+          widget: new ExternalEmbedWidget(extEmbed),
           block: true,
         }).range(line.from, line.to),
       );

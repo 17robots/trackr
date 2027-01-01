@@ -141,7 +141,7 @@ export const AUTOMATION_RECIPES: AutomationRecipe[] = [
           steps: [
             {
               kind: "send_webhook",
-              preset: "outlook_calendar",
+              preset: "generic",
               method: "POST",
               connection: conn,
               url: "https://graph.microsoft.com/v1.0/me/events",

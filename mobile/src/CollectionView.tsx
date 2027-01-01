@@ -2307,7 +2307,10 @@ export const CollectionView = memo(function CollectionView({
           ? "updated_at"
           : rawSortField;
     const sortSpec = serverSortField
-      ? fieldsByName.get(serverSortField.toLowerCase())
+      ? fieldsByName.get(serverSortField) ??
+        Array.from(fieldsByName.values()).find(
+          (f) => f.name.toLowerCase() === serverSortField.toLowerCase(),
+        )
       : undefined;
     const hasUnsupportedSort =
       sortRules.length > 1 ||
@@ -2894,11 +2897,97 @@ export const CollectionView = memo(function CollectionView({
   const sortLabel =
     sortRules.length > 1 ? `${baseSortLabel} +${sortRules.length - 1}` : baseSortLabel;
 
-  const shiftMonth = (delta: number) => {
-    void Haptics.selectionAsync();
-    const dt = new Date(calYear, calMonth + delta, 1);
-    setCalYear(dt.getFullYear());
-    setCalMonth(dt.getMonth());
+  const renderCollectionGroupHeader = (
+    g: NonNullable<typeof explicitGroups>[number],
+    isSelectGrp: boolean,
+    grpField: DerivedField | undefined,
+    variant: "default" | "table" = "default",
+  ) => {
+    const isClosed = Boolean(collapsedGroups[g.key]);
+    const grpSums = computeGroupSummaries(g.items);
+    const pillColors =
+      isSelectGrp && g.key !== "__none__"
+        ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
+        : null;
+    const isTable = variant === "table";
+    const visibleSums = isTable ? grpSums : grpSums.slice(0, 2);
+    return (
+      <Pressable
+        style={
+          isTable
+            ? [
+                styles.tableGroupRow,
+                { backgroundColor: theme.surfaceHover, borderBottomColor: theme.rowSep },
+              ]
+            : [
+                styles.groupHeaderBtn,
+                { backgroundColor: theme.bgElevated, borderColor: theme.border },
+              ]
+        }
+        onPress={() => {
+          void Haptics.selectionAsync();
+          setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }));
+        }}
+      >
+        {isClosed ? (
+          <IconChevronRight size={13} color={theme.textMuted} />
+        ) : (
+          <IconChevronDown size={13} color={theme.textMuted} />
+        )}
+        {pillColors ? (
+          <View
+            style={[
+              styles.pill,
+              { backgroundColor: pillColors.bg, borderColor: pillColors.border },
+            ]}
+          >
+            <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
+              {g.label}
+            </Text>
+          </View>
+        ) : (
+          <Text
+            style={[
+              styles.groupHeaderLabel,
+              isTable ? { flex: 0, color: theme.text } : { color: theme.text },
+            ]}
+            numberOfLines={1}
+          >
+            {g.label}
+          </Text>
+        )}
+        <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
+          {g.items.length}
+        </Text>
+        {visibleSums.map((gs) => (
+          <View
+            key={gs.col}
+            style={[
+              styles.groupSummaryChip,
+              { backgroundColor: theme.bg, borderColor: theme.border },
+            ]}
+          >
+            <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
+              {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
+            </Text>
+          </View>
+        ))}
+        {!isTable && <View style={{ flex: 1 }} />}
+        {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
+          <Pressable
+            hitSlop={6}
+            accessibilityLabel={`Add item in ${g.label}`}
+            style={styles.groupAddMiniBtn}
+            onPress={(e) => {
+              e.stopPropagation();
+              openGroupQuickAdd(g);
+            }}
+          >
+            <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
+          </Pressable>
+        )}
+      </Pressable>
+    );
   };
 
   const jumpToday = () => {
@@ -3275,22 +3364,22 @@ export const CollectionView = memo(function CollectionView({
     spec: CollectionFieldSpec,
     prevName?: string,
     choiceRenames?: Record<string, string>,
-  ) => {
+  ): boolean => {
     if (isViewLocked) {
       Alert.alert("View locked", "Unlock this view to modify properties.");
-      return;
+      return false;
     }
     const cleanName = spec.name.trim().replace(/,/g, "");
-    if (!cleanName || !block || !onUpdateBlock || isViewer) return;
+    if (!cleanName || !block || !onUpdateBlock || isViewer) return false;
     const reserved = new Set(["title", "kind", "view", "updated_at", "page", "collection"]);
     if (reserved.has(cleanName.toLowerCase())) {
       Alert.alert("Reserved name", `"${cleanName}" is reserved. Choose another property name.`);
-      return;
+      return false;
     }
     const existingAll = new Set(fields.map((f) => f.name));
     if (prevName && prevName !== cleanName && existingAll.has(cleanName)) {
       Alert.alert("Duplicate property", `A property named "${cleanName}" already exists.`);
-      return;
+      return false;
     }
 
     const matchName = prevName || cleanName;
@@ -3384,6 +3473,7 @@ export const CollectionView = memo(function CollectionView({
         }
       }
     }
+    return true;
   };
 
   const handleDeleteFieldSpec = (fieldName: string) => {
@@ -5243,82 +5333,6 @@ export const CollectionView = memo(function CollectionView({
             );
           };
 
-          const renderListGroupHeader = (
-            g: NonNullable<typeof explicitGroups>[number],
-            isSelectGrp: boolean,
-            grpField: DerivedField | undefined,
-          ) => {
-            const isClosed = Boolean(collapsedGroups[g.key]);
-            const grpSums = computeGroupSummaries(g.items);
-            const pillColors =
-              isSelectGrp && g.key !== "__none__"
-                ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
-                : null;
-            return (
-              <Pressable
-                style={[
-                  styles.groupHeaderBtn,
-                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
-                ]}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }));
-                }}
-              >
-                {isClosed ? (
-                  <IconChevronRight size={13} color={theme.textMuted} />
-                ) : (
-                  <IconChevronDown size={13} color={theme.textMuted} />
-                )}
-                {pillColors ? (
-                  <View
-                    style={[
-                      styles.pill,
-                      { backgroundColor: pillColors.bg, borderColor: pillColors.border },
-                    ]}
-                  >
-                    <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
-                      {g.label}
-                    </Text>
-                  </View>
-                ) : (
-                  <Text style={[styles.groupHeaderLabel, { color: theme.text }]} numberOfLines={1}>
-                    {g.label}
-                  </Text>
-                )}
-                <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
-                  {g.items.length}
-                </Text>
-                {grpSums.slice(0, 2).map((gs) => (
-                  <View
-                    key={gs.col}
-                    style={[
-                      styles.groupSummaryChip,
-                      { backgroundColor: theme.bg, borderColor: theme.border },
-                    ]}
-                  >
-                    <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
-                      {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
-                    </Text>
-                  </View>
-                ))}
-                <View style={{ flex: 1 }} />
-                {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
-                  <Pressable
-                    hitSlop={6}
-                    style={styles.groupAddMiniBtn}
-                    onPress={(e) => {
-                      e.stopPropagation();
-                      openGroupQuickAdd(g);
-                    }}
-                  >
-                    <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
-                  </Pressable>
-                )}
-              </Pressable>
-            );
-          };
-
           if (primaryScroll) {
             const grpField = explicitGroups?.length
               ? fieldsByName.get(explicitGroupFieldName)
@@ -5333,7 +5347,7 @@ export const CollectionView = memo(function CollectionView({
                 getItemLayout={isUniformListRowHeight ? listRowGetItemLayout : undefined}
                 renderItem={({ item }) =>
                   item.kind === "group" ? (
-                    renderListGroupHeader(item.group, isSelectGrp, grpField)
+                    renderCollectionGroupHeader(item.group, isSelectGrp, grpField)
                   ) : (
                     <MemoCollectionCell
                       node={item.entry.node}
@@ -5379,7 +5393,7 @@ export const CollectionView = memo(function CollectionView({
                   const isClosed = Boolean(collapsedGroups[g.key]);
                   return (
                     <View key={g.key}>
-                      {renderListGroupHeader(g, isSelectGrp, grpField)}
+                      {renderCollectionGroupHeader(g, isSelectGrp, grpField)}
                       {!isClosed &&
                         buildMobileSubItemTree(g.visibleItems, activeSubItemField, expandedSubParents).map(
                           (entry) => renderListRow(entry.node, entry),
@@ -6099,82 +6113,6 @@ export const CollectionView = memo(function CollectionView({
                 );
               };
 
-              const renderTableGroupHeader = (
-                g: NonNullable<typeof explicitGroups>[number],
-                isSelectGrp: boolean,
-                grpField: DerivedField | undefined,
-              ) => {
-                const isClosed = Boolean(collapsedGroups[g.key]);
-                const grpSums = computeGroupSummaries(g.items);
-                const pillColors =
-                  isSelectGrp && g.key !== "__none__"
-                    ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
-                    : null;
-                return (
-                  <Pressable
-                    style={[
-                      styles.tableGroupRow,
-                      { backgroundColor: theme.surfaceHover, borderBottomColor: theme.rowSep },
-                    ]}
-                    onPress={() => {
-                      void Haptics.selectionAsync();
-                      setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }));
-                    }}
-                  >
-                    {isClosed ? (
-                      <IconChevronRight size={13} color={theme.textMuted} />
-                    ) : (
-                      <IconChevronDown size={13} color={theme.textMuted} />
-                    )}
-                    {pillColors ? (
-                      <View
-                        style={[
-                          styles.pill,
-                          { backgroundColor: pillColors.bg, borderColor: pillColors.border },
-                        ]}
-                      >
-                        <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
-                          {g.label}
-                        </Text>
-                      </View>
-                    ) : (
-                      <Text style={[styles.groupHeaderLabel, { flex: 0, color: theme.text }]} numberOfLines={1}>
-                        {g.label}
-                      </Text>
-                    )}
-                    <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
-                      {g.items.length}
-                    </Text>
-                    {grpSums.map((gs) => (
-                      <View
-                        key={gs.col}
-                        style={[
-                          styles.groupSummaryChip,
-                          { backgroundColor: theme.bg, borderColor: theme.border },
-                        ]}
-                      >
-                        <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
-                          {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
-                        </Text>
-                      </View>
-                    ))}
-                    {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
-                      <Pressable
-                        hitSlop={6}
-                        accessibilityLabel={`Add item in ${g.label}`}
-                        style={styles.groupAddMiniBtn}
-                        onPress={(e) => {
-                          e.stopPropagation();
-                          openGroupQuickAdd(g);
-                        }}
-                      >
-                        <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
-                      </Pressable>
-                    )}
-                  </Pressable>
-                );
-              };
-
               if (primaryScroll) {
                 const grpField = explicitGroups?.length
                   ? fieldsByName.get(explicitGroupFieldName)
@@ -6189,7 +6127,7 @@ export const CollectionView = memo(function CollectionView({
                     getItemLayout={isFixedTableRowHeight ? tableRowGetItemLayout : undefined}
                     renderItem={({ item }) =>
                       item.kind === "group" ? (
-                        renderTableGroupHeader(item.group, isSelectGrp, grpField)
+                        renderCollectionGroupHeader(item.group, isSelectGrp, grpField, "table")
                       ) : (
                         <MemoCollectionCell
                           node={item.entry.node}
@@ -6234,7 +6172,7 @@ export const CollectionView = memo(function CollectionView({
                   const isClosed = Boolean(collapsedGroups[g.key]);
                   return (
                     <React.Fragment key={g.key}>
-                      {renderTableGroupHeader(g, isSelectGrp, grpField)}
+                      {renderCollectionGroupHeader(g, isSelectGrp, grpField, "table")}
                       {!isClosed &&
                         buildSubRows(g.visibleItems).map((entry) => renderTableDataRow(entry.node, entry))}
                     </React.Fragment>
@@ -6259,78 +6197,6 @@ export const CollectionView = memo(function CollectionView({
             ? fieldsByName.get(explicitGroupFieldName)
             : undefined;
           const isSelectGrp = grpField?.kind === "select";
-          const renderCardsGroupHeader = (g: NonNullable<typeof explicitGroups>[number]) => {
-            const isClosed = Boolean(collapsedGroups[g.key]);
-            const grpSums = computeGroupSummaries(g.items);
-            const pillColors =
-              isSelectGrp && g.key !== "__none__"
-                ? pillColorsForOption(g.label, theme.mode, grpField?.choiceColors)
-                : null;
-            return (
-              <Pressable
-                style={[
-                  styles.groupHeaderBtn,
-                  { backgroundColor: theme.bgElevated, borderColor: theme.border },
-                ]}
-                onPress={() => {
-                  void Haptics.selectionAsync();
-                  setCollapsedGroups((prev) => ({ ...prev, [g.key]: !prev[g.key] }));
-                }}
-              >
-                {isClosed ? (
-                  <IconChevronRight size={13} color={theme.textMuted} />
-                ) : (
-                  <IconChevronDown size={13} color={theme.textMuted} />
-                )}
-                {pillColors ? (
-                  <View
-                    style={[
-                      styles.pill,
-                      { backgroundColor: pillColors.bg, borderColor: pillColors.border },
-                    ]}
-                  >
-                    <Text style={[styles.pillTxt, { color: pillColors.fg }]} numberOfLines={1}>
-                      {g.label}
-                    </Text>
-                  </View>
-                ) : (
-                  <Text style={[styles.groupHeaderLabel, { color: theme.text }]} numberOfLines={1}>
-                    {g.label}
-                  </Text>
-                )}
-                <Text style={[styles.groupCountBadge, { color: theme.textMuted }]}>
-                  {g.items.length}
-                </Text>
-                {grpSums.slice(0, 2).map((gs) => (
-                  <View
-                    key={gs.col}
-                    style={[
-                      styles.groupSummaryChip,
-                      { backgroundColor: theme.bg, borderColor: theme.border },
-                    ]}
-                  >
-                    <Text style={[styles.groupSummaryChipTxt, { color: theme.textMuted }]} numberOfLines={1}>
-                      {gs.col}: <Text style={{ color: theme.textSoft, fontWeight: "600" }}>{gs.text}</Text>
-                    </Text>
-                  </View>
-                ))}
-                <View style={{ flex: 1 }} />
-                {canCreateRow && canQuickAddInGroup && g.key !== "__none__" && (
-                  <Pressable
-                    hitSlop={6}
-                    accessibilityLabel={`Add item in ${g.label}`}
-                    style={styles.groupAddMiniBtn}
-                    onPress={(e) => {
-                      e.stopPropagation();
-                      openGroupQuickAdd(g);
-                    }}
-                  >
-                    <IconPlus size={13} color={theme.textMuted} strokeWidth={2.2} />
-                  </Pressable>
-                )}
-              </Pressable>
-            );
-          };
 
           if (primaryScroll) {
             return (
@@ -6341,7 +6207,7 @@ export const CollectionView = memo(function CollectionView({
                 }
                 renderItem={({ item }) =>
                   item.kind === "group" ? (
-                    renderCardsGroupHeader(item.group)
+                    renderCollectionGroupHeader(item.group, isSelectGrp, grpField)
                   ) : (
                     <MemoCollectionCell
                       node={item.node}
@@ -6387,7 +6253,7 @@ export const CollectionView = memo(function CollectionView({
                   const isClosed = Boolean(collapsedGroups[g.key]);
                   return (
                     <View key={g.key} style={{ gap: 8 }}>
-                      {renderCardsGroupHeader(g)}
+                      {renderCollectionGroupHeader(g, isSelectGrp, grpField)}
                       {!isClosed && g.visibleItems.map((node) => renderCard(node, true))}
                     </View>
                   );
@@ -9060,11 +8926,6 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     fontVariant: ["tabular-nums"],
   },
-  propCountPillTxt: {
-    fontSize: 11,
-    fontWeight: "600",
-    fontVariant: ["tabular-nums"],
-  },
   tableAddColCell: {
     width: 44,
     paddingVertical: 10,
@@ -9102,19 +8963,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     borderRadius: 6,
     borderWidth: 1,
-  },
-  addViewPillBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    borderWidth: 1,
-  },
-  addViewPillTxt: {
-    fontSize: 11.5,
-    fontWeight: "600",
   },
   rowActionsWrap: {
     flexDirection: "row",
@@ -9156,25 +9004,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 2,
   },
-  viewTabsRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingRight: 4,
-  },
-  viewTabPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: 7,
-    borderWidth: 1,
-  },
-  viewTabTxt: {
-    fontSize: 12.5,
-    fontWeight: "500",
-  },
   newBtn: {
     flexDirection: "row",
     alignItems: "center",
@@ -9207,20 +9036,6 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 13.5,
     paddingVertical: 0,
-  },
-  sortBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    height: 34,
-    paddingHorizontal: 10,
-    borderRadius: 7,
-    borderWidth: 1,
-    maxWidth: 130,
-  },
-  sortBtnTxt: {
-    fontSize: 12,
-    fontWeight: "500",
   },
   filterChipsRow: {
     flexDirection: "row",
@@ -9303,15 +9118,6 @@ const styles = StyleSheet.create({
   },
   tableCellTxt: {
     fontSize: 13,
-  },
-  tableSelectTxt: {
-    fontSize: 12.5,
-    fontWeight: "500",
-  },
-  tableRelTxt: {
-    fontSize: 12.5,
-    fontWeight: "400",
-    textDecorationLine: "underline",
   },
   cardsGrid: { gap: 8 },
   cardItem: {
@@ -9760,17 +9566,6 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  relMiniPill: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 999,
-    borderWidth: StyleSheet.hairlineWidth,
-    maxWidth: 112,
-  },
-  relMiniPillTxt: {
-    fontSize: 11.5,
-    fontWeight: "500",
-  },
   depthBar: {
     flexDirection: "row",
     alignItems: "center",
@@ -9853,12 +9648,6 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     alignItems: "center",
     justifyContent: "center",
-  },
-  activeFiltersStrip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingVertical: 2,
   },
   filterJoinBadge: {
     fontSize: 11,

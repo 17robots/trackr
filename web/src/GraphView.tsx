@@ -63,7 +63,6 @@ function colorHex(name: string): string {
 
 export const GRAPH_SVG_NODE_CAP = 500;
 export const GRAPH_SVG_EDGE_CAP = 1200;
-export { GRAPH_CANVAS_EDGE_THRESHOLD, GRAPH_CANVAS_NODE_THRESHOLD };
 
 export function GraphView(props: GraphViewProps) {
   const [selectedId, setSelectedId] = createSignal<number | null>(null);
@@ -537,30 +536,22 @@ export function GraphView(props: GraphViewProps) {
     },
   );
 
-  function handleNodePointerDown(e: PointerEvent, id: number, baseX: number, baseY: number) {
-    e.stopPropagation();
-    setSelectedId(id);
-    if (e.button !== 0 || !svgRef) return;
+  function startRafPointerDrag(
+    onMoveRaw: (ev: PointerEvent) => boolean,
+    onFrame: () => void,
+    onEnd?: () => void,
+  ) {
     cleanupPointerDrag?.();
-    const rect = svgRef.getBoundingClientRect();
-    const scaleX = graph().width / Math.max(1, rect.width) / zoom();
-    const scaleY = graph().height / Math.max(1, rect.height) / zoom();
-    const start = posOf(id, baseX, baseY);
-    const sx = e.clientX;
-    const sy = e.clientY;
     let rafId = 0;
-    let latestNx = start.x;
-    let latestNy = start.y;
     const onMove = (ev: PointerEvent) => {
-      latestNx = Math.max(40, Math.min(graph().width - 40, start.x + (ev.clientX - sx) * scaleX));
-      latestNy = Math.max(40, Math.min(graph().height - 40, start.y + (ev.clientY - sy) * scaleY));
-      if (rafId) return;
+      if (!onMoveRaw(ev) || rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        setOffsets((prev) => ({ ...prev, [id]: { x: latestNx, y: latestNy } }));
+        onFrame();
       });
     };
     const onUp = () => {
+      onEnd?.();
       if (rafId) {
         cancelAnimationFrame(rafId);
         rafId = 0;
@@ -576,6 +567,28 @@ export function GraphView(props: GraphViewProps) {
     window.addEventListener("pointercancel", onUp);
   }
 
+  function handleNodePointerDown(e: PointerEvent, id: number, baseX: number, baseY: number) {
+    e.stopPropagation();
+    setSelectedId(id);
+    if (e.button !== 0 || !svgRef) return;
+    const rect = svgRef.getBoundingClientRect();
+    const scaleX = graph().width / Math.max(1, rect.width) / zoom();
+    const scaleY = graph().height / Math.max(1, rect.height) / zoom();
+    const start = posOf(id, baseX, baseY);
+    const sx = e.clientX;
+    const sy = e.clientY;
+    let latestNx = start.x;
+    let latestNy = start.y;
+    startRafPointerDrag(
+      (ev) => {
+        latestNx = Math.max(40, Math.min(graph().width - 40, start.x + (ev.clientX - sx) * scaleX));
+        latestNy = Math.max(40, Math.min(graph().height - 40, start.y + (ev.clientY - sy) * scaleY));
+        return true;
+      },
+      () => setOffsets((prev) => ({ ...prev, [id]: { x: latestNx, y: latestNy } })),
+    );
+  }
+
   function handleStagePointerDown(e: PointerEvent) {
     if (e.button !== 0 || pinchState) return;
     const target = e.target as HTMLElement | null;
@@ -588,46 +601,33 @@ export function GraphView(props: GraphViewProps) {
         e.stopPropagation();
         setSelectedId(hit.node.id);
         canvasDragId = hit.node.id;
-        cleanupPointerDrag?.();
         const start = posOf(hit.node.id, hit.x, hit.y);
         const pt0 = screenToGraphPoint(e.clientX, e.clientY);
-        if (!pt0) return;
+        if (!pt0) {
+          cleanupPointerDrag?.();
+          return;
+        }
         const gW = graph().width;
         const gH = graph().height;
-        let rafId = 0;
         let latestX = start.x;
         let latestY = start.y;
-        const onMove = (ev: PointerEvent) => {
-          const pt = screenToGraphPoint(ev.clientX, ev.clientY);
-          if (!pt) return;
-          latestX = Math.max(40, Math.min(gW - 40, start.x + (pt.x - pt0.x)));
-          latestY = Math.max(40, Math.min(gH - 40, start.y + (pt.y - pt0.y)));
-          if (rafId) return;
-          rafId = requestAnimationFrame(() => {
-            rafId = 0;
-            setOffsets((prev) => ({ ...prev, [hit.node.id]: { x: latestX, y: latestY } }));
-          });
-        };
-        const onUp = () => {
-          canvasDragId = null;
-          if (rafId) {
-            cancelAnimationFrame(rafId);
-            rafId = 0;
-          }
-          window.removeEventListener("pointermove", onMove);
-          window.removeEventListener("pointerup", onUp);
-          window.removeEventListener("pointercancel", onUp);
-          cleanupPointerDrag = null;
-        };
-        cleanupPointerDrag = onUp;
-        window.addEventListener("pointermove", onMove);
-        window.addEventListener("pointerup", onUp);
-        window.addEventListener("pointercancel", onUp);
+        startRafPointerDrag(
+          (ev) => {
+            const pt = screenToGraphPoint(ev.clientX, ev.clientY);
+            if (!pt) return false;
+            latestX = Math.max(40, Math.min(gW - 40, start.x + (pt.x - pt0.x)));
+            latestY = Math.max(40, Math.min(gH - 40, start.y + (pt.y - pt0.y)));
+            return true;
+          },
+          () => setOffsets((prev) => ({ ...prev, [hit.node.id]: { x: latestX, y: latestY } })),
+          () => {
+            canvasDragId = null;
+          },
+        );
         return;
       }
     }
 
-    cleanupPointerDrag?.();
     const sx = e.clientX;
     const sy = e.clientY;
     const init = pan();
@@ -636,32 +636,16 @@ export function GraphView(props: GraphViewProps) {
       ? computeFitTransform(graph().width, graph().height, rect.width, rect.height).baseScale
       : 1;
     const invBase = 1 / Math.max(0.05, baseScale);
-    let panRafId = 0;
     let nextPanX = init.x;
     let nextPanY = init.y;
-    const onMove = (ev: PointerEvent) => {
-      nextPanX = init.x + (ev.clientX - sx) * invBase;
-      nextPanY = init.y + (ev.clientY - sy) * invBase;
-      if (panRafId) return;
-      panRafId = requestAnimationFrame(() => {
-        panRafId = 0;
-        setPan({ x: nextPanX, y: nextPanY });
-      });
-    };
-    const onUp = () => {
-      if (panRafId) {
-        cancelAnimationFrame(panRafId);
-        panRafId = 0;
-      }
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      cleanupPointerDrag = null;
-    };
-    cleanupPointerDrag = onUp;
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    startRafPointerDrag(
+      (ev) => {
+        nextPanX = init.x + (ev.clientX - sx) * invBase;
+        nextPanY = init.y + (ev.clientY - sy) * invBase;
+        return true;
+      },
+      () => setPan({ x: nextPanX, y: nextPanY }),
+    );
   }
 
   function handleCanvasPointerMove(e: PointerEvent) {

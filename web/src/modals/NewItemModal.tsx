@@ -227,16 +227,6 @@ export function NewItemModal(props: {
   }
 
   function handleModalKeyDown(e: KeyboardEvent) {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      if (locOpen()) {
-        closeLocationPicker(true);
-      } else {
-        props.onClose();
-      }
-      return;
-    }
     if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "l") {
       e.preventDefault();
       if (locOpen()) closeLocationPicker(true);

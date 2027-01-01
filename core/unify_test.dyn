@@ -569,6 +569,7 @@ fn test_insert_template_puts_its_text_and_block_copies_at_the_offset() {
         testing.expect(last_error(eng).len > 0, "a page can't take itself")
         break
       }
+      testing.expect(false, "a page can't take itself")
     }
   }
 }

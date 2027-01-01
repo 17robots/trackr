@@ -264,9 +264,6 @@ export function InsertTemplateModal(props: InsertTemplateModalProps) {
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
                 stepSelection(-1);
-              } else if (e.key === "Escape") {
-                e.preventDefault();
-                props.onClose();
               }
             }}
             placeholder="Search templates…"

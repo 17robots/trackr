@@ -168,6 +168,15 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
     void persistDesktopState({ servers: buildSavedServersPayload(next) });
   }
 
+  function showWorkspaceMgmtError(e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    showToast(
+      msg.toLowerCase().includes("not found") || msg.includes("404")
+        ? `${msg} — restart ./build/trackr serve to enable workspace management`
+        : msg,
+    );
+  }
+
   async function handleCreateWorkspace(rawName: string) {
     const clean = rawName.trim();
     if (!clean || !connected()) return;
@@ -179,12 +188,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       await connectTo(activeUrl(), created.id);
       showToast(`Created workspace "${created.name}"`);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      showToast(
-        msg.toLowerCase().includes("not found") || msg.includes("404")
-          ? `${msg} — restart ./build/trackr serve to enable workspace management`
-          : msg,
-      );
+      showWorkspaceMgmtError(e);
     }
   }
 
@@ -199,12 +203,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       if (workspace()?.id === updated.id) setWorkspace(updated);
       showToast(`Renamed workspace to "${updated.name}"`);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      showToast(
-        msg.toLowerCase().includes("not found") || msg.includes("404")
-          ? `${msg} — restart ./build/trackr serve to enable workspace management`
-          : msg,
-      );
+      showWorkspaceMgmtError(e);
     }
   }
 
@@ -218,12 +217,7 @@ export function createVaultConnectionActions(deps: VaultConnectionDeps) {
       }
       showToast(`Deleted workspace "${ws.name}"`);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      showToast(
-        msg.toLowerCase().includes("not found") || msg.includes("404")
-          ? `${msg} — restart ./build/trackr serve to enable workspace management`
-          : msg,
-      );
+      showWorkspaceMgmtError(e);
     }
   }
 

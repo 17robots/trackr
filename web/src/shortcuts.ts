@@ -1,5 +1,5 @@
 // Shared keyboard focus & modal guard helpers used across Trackr views.
-import { formatHotkeyDisplay, hotkeyHint } from "./hotkeys";
+import { formatHotkeyDisplay } from "./hotkeys";
 
 export function isTextInput(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
@@ -103,29 +103,16 @@ export function kbdFocusedBlockEl(): HTMLElement | null {
 /* --- Single shortcut metadata registry (shared by CommandPalette & ShortcutsModal) --- */
 
 export const COMMAND_SHORTCUTS = {
-  get move() { return hotkeyHint("movePage"); },
   get renamePage() { return formatHotkeyDisplay("Shift+R"); },
   togglePin: "*",
   get deletePage() { return formatHotkeyDisplay("Shift+Del"); },
-  get daily() { return hotkeyHint("dailyNote"); },
   get toggleReadingMode() { return formatHotkeyDisplay("Mod+E"); },
-  get split() { return hotkeyHint("splitView"); },
   splitFocus: "Alt+\\",
   get swapSplit() { return formatHotkeyDisplay("Alt+Shift+S"); },
-  get newTab() { return hotkeyHint("newTab"); },
-  get closeTab() { return hotkeyHint("closeTab"); },
-  get reopenTab() { return hotkeyHint("reopenTab"); },
-  get newChildPage() { return hotkeyHint("newPage"); },
   get addCollection() { return formatHotkeyDisplay("Shift+C"); },
   get addPage() { return formatHotkeyDisplay("Shift+D"); },
   get addButton() { return formatHotkeyDisplay("Shift+B"); },
   get addSubtreeCollection() { return formatHotkeyDisplay("Shift+H"); },
-  get toggleSidebar() { return hotkeyHint("toggleSidebar"); },
-  get toggleRightSidebar() { return hotkeyHint("toggleRightSidebar"); },
-  get toggleZenMode() { return hotkeyHint("zenMode"); },
-  get appSettings() { return hotkeyHint("appSettings"); },
-  get globalSearch() { return hotkeyHint("globalSearch"); },
-  get graph() { return hotkeyHint("graph"); },
   get historyBack() { return formatHotkeyDisplay("Mod+Alt+ArrowLeft"); },
   get historyForward() { return formatHotkeyDisplay("Mod+Alt+ArrowRight"); },
   shortcuts: "?",

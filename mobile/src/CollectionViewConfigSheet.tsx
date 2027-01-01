@@ -5028,22 +5028,36 @@ export function RichPropertyWidget({
     );
   }
 
-  // 4. URL (MOB-SEC-03: validated external URL)
-  if (field.type === "url") {
+  // 4-5b. URL / Email / Phone (validated external link pill + inline editor)
+  if (
+    field.type === "url" ||
+    field.type === "email" ||
+    (field.type as string) === "phone"
+  ) {
+    const isUrl = field.type === "url";
+    const isEmail = field.type === "email";
     const trimmed = strVal.trim();
-    const openUrl = () => {
+    const openLink = () => {
       if (!trimmed) return;
-      void openSafeExternalUrl(trimmed);
+      if (isUrl) {
+        void openSafeExternalUrl(trimmed);
+      } else if (isEmail) {
+        void openSafeExternalUrl(`mailto:${trimmed}`);
+      } else {
+        const cleaned = trimmed.replace(/[^\d+*#().\s-]/g, "");
+        if (cleaned) void openSafeExternalUrl(`tel:${cleaned.replace(/\s+/g, "")}`);
+      }
     };
+    const LinkIcon = isUrl ? IconExternalLink : IconLink;
     return (
       <View style={styles.richCol}>
         {trimmed && !editingLink ? (
           <View style={styles.linkDisplayRow}>
             <Pressable
               style={[styles.linkPill, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
-              onPress={openUrl}
+              onPress={openLink}
             >
-              <IconExternalLink size={13} color={theme.accent} />
+              <LinkIcon size={13} color={theme.accent} />
               <Text style={[styles.linkPillText, { color: theme.accent }]} numberOfLines={1}>
                 {trimmed}
               </Text>
@@ -5072,142 +5086,13 @@ export function RichPropertyWidget({
                 if (!editingLink) setEditingLink(true);
                 onChange(txt.trim() ? txt : null);
               }}
-              placeholder="https://example.com"
+              placeholder={
+                isUrl ? "https://example.com" : isEmail ? "name@example.com" : "+1 (555) 123-4567"
+              }
               placeholderTextColor={theme.textDim}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              keyboardAppearance={theme.mode}
-              onBlur={() => setEditingLink(false)}
-            />
-            {editingLink && (
-              <Pressable
-                style={[styles.miniIconBtn, { borderColor: theme.accentBorder, backgroundColor: theme.accentBg }]}
-                onPress={() => setEditingLink(false)}
-              >
-                <IconCheck size={13} color={theme.accent} />
-              </Pressable>
-            )}
-          </View>
-        )}
-      </View>
-    );
-  }
-
-  // 5. Email (MOB-SEC-03: strictly validated mailto:)
-  if (field.type === "email") {
-    const trimmed = strVal.trim();
-    const openMail = () => {
-      if (!trimmed) return;
-      void openSafeExternalUrl(`mailto:${trimmed}`);
-    };
-    return (
-      <View style={styles.richCol}>
-        {trimmed && !editingLink ? (
-          <View style={styles.linkDisplayRow}>
-            <Pressable
-              style={[styles.linkPill, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
-              onPress={openMail}
-            >
-              <IconLink size={13} color={theme.accent} />
-              <Text style={[styles.linkPillText, { color: theme.accent }]} numberOfLines={1}>
-                {trimmed}
-              </Text>
-            </Pressable>
-            {!readonly && (
-              <Pressable
-                style={[styles.miniIconBtn, { borderColor: theme.border }]}
-                onPress={() => setEditingLink(true)}
-              >
-                <IconEdit size={13} color={theme.textSoft} />
-              </Pressable>
-            )}
-          </View>
-        ) : (
-          <View style={styles.linkDisplayRow}>
-            <TextInput
-              style={[
-                styles.textInput,
-                { flex: 1, backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
-              ]}
-              editable={!readonly}
-              autoFocus={editingLink}
-              value={strVal}
-              onFocus={() => setEditingLink(true)}
-              onChangeText={(txt) => {
-                if (!editingLink) setEditingLink(true);
-                onChange(txt.trim() ? txt : null);
-              }}
-              placeholder="name@example.com"
-              placeholderTextColor={theme.textDim}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="email-address"
-              keyboardAppearance={theme.mode}
-              onBlur={() => setEditingLink(false)}
-            />
-            {editingLink && (
-              <Pressable
-                style={[styles.miniIconBtn, { borderColor: theme.accentBorder, backgroundColor: theme.accentBg }]}
-                onPress={() => setEditingLink(false)}
-              >
-                <IconCheck size={13} color={theme.accent} />
-              </Pressable>
-            )}
-          </View>
-        )}
-      </View>
-    );
-  }
-
-  // 5b. Phone (tel: link pill + phone-pad editor)
-  if ((field.type as string) === "phone") {
-    const trimmed = strVal.trim();
-    const openPhone = () => {
-      if (!trimmed) return;
-      const cleaned = trimmed.replace(/[^\d+*#().\s-]/g, "");
-      if (cleaned) void openSafeExternalUrl(`tel:${cleaned.replace(/\s+/g, "")}`);
-    };
-    return (
-      <View style={styles.richCol}>
-        {trimmed && !editingLink ? (
-          <View style={styles.linkDisplayRow}>
-            <Pressable
-              style={[styles.linkPill, { backgroundColor: theme.accentBg, borderColor: theme.accentBorder }]}
-              onPress={openPhone}
-            >
-              <IconLink size={13} color={theme.accent} />
-              <Text style={[styles.linkPillText, { color: theme.accent }]} numberOfLines={1}>
-                {trimmed}
-              </Text>
-            </Pressable>
-            {!readonly && (
-              <Pressable
-                style={[styles.miniIconBtn, { borderColor: theme.border }]}
-                onPress={() => setEditingLink(true)}
-              >
-                <IconEdit size={13} color={theme.textSoft} />
-              </Pressable>
-            )}
-          </View>
-        ) : (
-          <View style={styles.linkDisplayRow}>
-            <TextInput
-              style={[
-                styles.textInput,
-                { flex: 1, backgroundColor: theme.bgInput, borderColor: theme.borderStrong, color: theme.text },
-              ]}
-              editable={!readonly}
-              autoFocus={editingLink}
-              value={strVal}
-              onFocus={() => setEditingLink(true)}
-              onChangeText={(txt) => {
-                if (!editingLink) setEditingLink(true);
-                onChange(txt.trim() ? txt : null);
-              }}
-              placeholder="+1 (555) 123-4567"
-              placeholderTextColor={theme.textDim}
-              keyboardType="phone-pad"
+              autoCapitalize={isUrl || isEmail ? "none" : undefined}
+              autoCorrect={isUrl || isEmail ? false : undefined}
+              keyboardType={isUrl ? "url" : isEmail ? "email-address" : "phone-pad"}
               keyboardAppearance={theme.mode}
               onBlur={() => setEditingLink(false)}
             />

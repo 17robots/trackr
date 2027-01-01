@@ -22,7 +22,6 @@
   --accent-fg: #0d1526;
   --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --mono: var(--font-mono);
   --green: #4dab7a;
   --danger: #e06c75;
   --input-bg: rgba(255, 255, 255, 0.045);
@@ -290,7 +289,6 @@
   --cell-py: 6px;
   --cell-px: 10px;
   --card-min: 228px;
-  --board-min: 248px;
 }
 
 :root[data-scale="compact"] {
@@ -306,7 +304,6 @@
   --cell-py: 4px;
   --cell-px: 8px;
   --card-min: 198px;
-  --board-min: 218px;
 }
 
 :root[data-scale="spacious"] {
@@ -322,7 +319,6 @@
   --cell-py: 9px;
   --cell-px: 13px;
   --card-min: 264px;
-  --board-min: 282px;
 }
 
 * {
@@ -1676,16 +1672,4 @@ select option {
 
 .url-prop-chip {
   padding-right: 5px;
-}
-
-.danger-outline-btn {
-  color: var(--danger);
-  border-color: transparent;
-  background: transparent;
-}
-
-.danger-outline-btn:hover {
-  background: color-mix(in srgb, var(--danger) 13%, transparent);
-  border-color: transparent;
-  color: var(--danger);
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { withMemoryLocalStorage } from "./memoryStorage";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import {
@@ -11,7 +12,6 @@ import {
 } from "../src/api";
 import {
   indentListLine,
-  outdentListLine,
   toggleCommentLine,
   toggleTaskLine,
   toggleWrapSelection,
@@ -353,7 +353,7 @@ describe("Editor commands: multi-line indent, task toggle, comment toggle, highl
     expect(view.state.selection.main.from).toBe(0);
     expect(view.state.selection.main.to).toBe(view.state.doc.length);
 
-    outdentListLine(view);
+    indentListLine(view, true);
     expect(view.state.doc.toString()).toBe(doc);
     expect(view.state.selection.main.from).toBe(0);
     expect(view.state.selection.main.to).toBe(doc.length);
@@ -522,25 +522,12 @@ describe("List folding, incremental fold commands, persisted folds, and Vim Ex/f
   });
 
   it("persists and loads fold line state cleanly", () => {
-    const store = new Map<string, string>();
-    const prevStorage = (globalThis as Record<string, unknown>).localStorage;
-    (globalThis as Record<string, unknown>).localStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        store.set(k, v);
-      },
-      removeItem: (k: string) => {
-        store.delete(k);
-      },
-    };
-    try {
+    withMemoryLocalStorage(() => {
       saveFoldState(42, [9, 2, 5, 2]);
       expect(loadFoldState(42)).toEqual([2, 5, 9]);
       saveFoldState(42, []);
       expect(loadFoldState(42)).toEqual([]);
-    } finally {
-      (globalThis as Record<string, unknown>).localStorage = prevStorage;
-    }
+    });
   });
 
   it("registers Vim Ex commands (:q/:wq/:sp/:vsp) and fold motions (za/zo/zc/zM/zR)", () => {
@@ -595,14 +582,7 @@ describe("List folding, incremental fold commands, persisted folds, and Vim Ex/f
 
 describe("Wave 2 Web Editor Polish", () => {
   it("updates hotkeyHint and hotkeyKeyCaps live when shortcuts are rebound", () => {
-    const store = new Map<string, string>();
-    const prevStorage = (globalThis as Record<string, unknown>).localStorage;
-    (globalThis as Record<string, unknown>).localStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => store.set(k, v),
-      removeItem: (k: string) => store.delete(k),
-    };
-    try {
+    withMemoryLocalStorage(() => {
       saveCustomHotkeys({});
       expect(hotkeyHint("quickOpen", true)).toBe("⌘O");
       expect(hotkeyHint("quickOpen", false)).toBe("Ctrl+O");
@@ -618,9 +598,7 @@ describe("Wave 2 Web Editor Polish", () => {
       saveCustomHotkeys({});
       expect(hotkeyHint("quickOpen", true)).toBe("⌘O");
       expect(hotkeyHint("quickOpen", false)).toBe("Ctrl+O");
-    } finally {
-      (globalThis as Record<string, unknown>).localStorage = prevStorage;
-    }
+    });
   });
 
   it("builds a collapsible nested #parent/child tag tree with aggregate parent counts", () => {
@@ -646,33 +624,17 @@ describe("Wave 2 Web Editor Polish", () => {
   });
 
   it("persists global readable line length preference (default true)", () => {
-    const store = new Map<string, string>();
-    const prevStorage = (globalThis as Record<string, unknown>).localStorage;
-    (globalThis as Record<string, unknown>).localStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => store.set(k, v),
-      removeItem: (k: string) => store.delete(k),
-    };
-    try {
+    withMemoryLocalStorage(() => {
       expect(loadReadableLineLength()).toBe(true);
       saveReadableLineLength(false);
       expect(loadReadableLineLength()).toBe(false);
       saveReadableLineLength(true);
       expect(loadReadableLineLength()).toBe(true);
-    } finally {
-      (globalThis as Record<string, unknown>).localStorage = prevStorage;
-    }
+    });
   });
 
   it("supports typed bookmarks (node/page, heading, block, search) and bookmark folders", () => {
-    const store = new Map<string, string>();
-    const prevStorage = (globalThis as Record<string, unknown>).localStorage;
-    (globalThis as Record<string, unknown>).localStorage = {
-      getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => store.set(k, v),
-      removeItem: (k: string) => store.delete(k),
-    };
-    try {
+    withMemoryLocalStorage(() => {
       setStorageVault("http://127.0.0.1:7331", 1);
       saveBookmarkFolders([
         {
@@ -697,9 +659,7 @@ describe("Wave 2 Web Editor Polish", () => {
       const removed = toggleRootBookmark({ kind: "heading", nodeId: 10, subpath: "#Intro" });
       expect(removed.added).toBe(false);
       expect(loadRootBookmarks().length).toBe(0);
-    } finally {
-      (globalThis as Record<string, unknown>).localStorage = prevStorage;
-    }
+    });
   });
 
   it("supports 1 to 4 hop depth in extractLocalSubgraph", () => {

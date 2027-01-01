@@ -1,5 +1,5 @@
 import "../styles/08-settings.css";
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { backdropCloser, useDialogA11y } from "./backdropCloser";
 import {
   formatModelDisplayName,
@@ -223,8 +223,6 @@ export interface ModelFieldRename {
 export function ModelEditorModal(props: {
   initial?: Model | null;
   initialName?: string;
-  scopeNode?: TrackrNode | null;
-  initialScopeNodeId?: number | null;
   autoAddField?: boolean;
   initialForm?: ModelForm;
   existingModels: Model[];
@@ -249,7 +247,7 @@ export function ModelEditorModal(props: {
   const [mode, setMode] = createSignal<"visual" | "code">("visual");
   const [dcfDirty, setDcfDirty] = createSignal(false);
   const [visualDirty, setVisualDirty] = createSignal(false);
-  useDialogA11y(() => dialogRef);
+  useDialogA11y(() => dialogRef, { onEscape: () => void requestClose() });
   const [name, setName] = createSignal(props.initial?.name ?? props.initialName ?? "");
   const extendMatch = (props.initial?.schema_dcf ?? "").match(/^extend\s+([A-Za-z0-9_./-]+)/m);
   const [extendBase, setExtendBase] = createSignal<string>(extendMatch ? extendMatch[1] : "");
@@ -476,19 +474,6 @@ export function ModelEditorModal(props: {
     }
     props.onClose();
   }
-
-  onSettled(() => {
-    const onWinKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      const modals = document.querySelectorAll('[aria-modal="true"]');
-      if (modals.length > 0 && modals[modals.length - 1] !== dialogRef) return;
-      e.preventDefault();
-      e.stopPropagation();
-      void requestClose();
-    };
-    window.addEventListener("keydown", onWinKey);
-    return () => window.removeEventListener("keydown", onWinKey);
-  });
 
   async function doSave() {
     if (saving()) return;
